@@ -26,18 +26,18 @@ class TestSession(unittest.TestCase):
 
     def test_system_last_context(self):
         sm = SpringMass(Fa=0, u=5)
-        sm.run(dxdt=0, combos="time")
+        sm.solve(dxdt=0, combos="time", revert=True)
         ssid = sm.last_context.session_id
-        sm.run(dxdt=0, combos="time")
+        sm.solve(dxdt=0, combos="time", revert=True)
         trid = sm.last_context.session_id
         self.assertNotEqual(ssid, trid, "Session ID should change after a run")
 
     def test_system_change_context(self):
         sm = SpringMass(Fa=0, u=5)
-        sm.run(dxdt=0, combos="time")
+        sm.solve(dxdt=0, combos="time", revert=True)
         ssid = sm.last_context.session_id
-        trsm, df = sm.simulate(dt=0.01, endtime=0.1, return_all=True)
-        trid = trsm.last_context.session_id
+        sm.simulate(dt=0.01, endtime=0.1)
+        trid = sm.last_context.session_id
         self.assertNotEqual(ssid, trid, "Session ID should change after a run")
 
     def test_slide_crank_empty(self):
@@ -236,10 +236,9 @@ class TestSession(unittest.TestCase):
 
     def test_slide_crank_add_var(self):
         sc = SliderCrank()
-        out = sc.run(
+        out = sc.solve(
             combos="design,speed_goal,range_goal",
             slv_vars="*",
-            revert_last=False,
             add_vars="*gear*",
             both_match=False,
         )

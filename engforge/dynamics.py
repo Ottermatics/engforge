@@ -20,7 +20,6 @@ from engforge.system_reference import Ref
 from engforge.problem_context import ProblemExec
 from engforge.solveable import (
     SolveableMixin,
-    refmin_solve,
     refset_get,
     refset_input,
 )
@@ -149,7 +148,13 @@ class DynamicsMixin(Configuration, SolveableMixin):
 
     @property
     def time(self):
-        # convience function
+        """the clock: the running problem's when it answers for this object (a system in a slot
+        follows its parent's transient), else that of the last problem this object took part in"""
+        sesh = getattr(ProblemExec.class_cache, "session", None)
+        if sesh is not None:
+            tree = getattr(sesh, "_tree", None)
+            if tree is not None and id(self) in tree:
+                return sesh._time
         ctx = getattr(self, "last_context", None)
         if ctx:
             time = getattr(ctx, "_time", 0)
@@ -548,135 +553,68 @@ class GlobalDynamics(DynamicsMixin):
             if isinstance(conf, DynamicsMixin) and conf.is_dynamic:
                 conf.create_dynamic_matricies(**kwargs)
 
-    def sim_matrix(self, eval_kw=None, sys_kw=None, **kwargs):
-        """simulate the system over the course of time.
-        return a dictionary of dataframes
-        """
-        #
-        # from engforge.solver import SolveableMixin
-
-        dt = kwargs.pop("dt", 0.001)
-        endtime = kwargs.pop("endtime", 10)
-
-        with ProblemExec(
-            # copy_system=False: the per-point sim episodes isolate themselves
-            # (a simmtx COPY while sim() ran simulate() on the ORIGINAL raised
-            #  IllegalArgument "change of comp!" — sim_matrix was unusable)
-            self, kwargs, level_name="simmtx", dxdt=True, copy_system=False
-        ) as pbx:
-            if isinstance(self, SolveableMixin):
-                # adapt simulate to use the solver
-                sim = lambda Xo, *args, **kw: self.simulate(
-                    dt, endtime, Xo, eval_kw=eval_kw, sys_kw=sys_kw, **kw
-                )
-                out = self._iterate_input_matrix(
-                    sim,
-                    eval_kw=eval_kw,
-                    sys_kw=sys_kw,
-                    return_results=True,
-                    **kwargs,
-                )
-            else:
-                out = self.simulate(dt, endtime, eval_kw=eval_kw, sys_kw=sys_kw)
-        return out
-
-    # TODO: swap between vars and constraints depending on dxdt=True
     def simulate(
         self,
         dt,
         endtime,
-        X0=None,
-        cb=None,
-        eval_kw=None,
-        sys_kw=None,
-        min_kw=None,
+        inputs=None,
+        *,
+        revert=True,
+        carry=False,
         run_solver=False,
-        return_system=False,
-        return_data=False,
-        return_all=False,
-        debug_fail=False,
+        min_kw=None,
+        sequence=None,
         **kwargs,
-    ) -> pandas.DataFrame:
-        """runs a simulation over the course of time, and returns a dataframe of the results.
+    ):
+        """march the integrated states from the system's clock to ``endtime`` (rows every ``dt``),
+        once per point of the input matrix, and return a `Result`: one Case per point, its rows the
+        time series (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
 
-        A copy of this system is made, and the simulation is run on the copy, so as to not affect the state of the original system.
+        Inputs work like `solve`: scalar values set the starting state, lists sweep (one transient
+        per point), and the selection options (``combos``, ...) pick the integrators and solver
+        declarations. ``run_solver=True`` solves the problem's unknowns at every rate evaluation.
+        Called inside another problem (e.g. from a procedure) it is its own problem.
 
-        #TODO:
+        :param revert: put back every field and the clock when the verb ends (default True);
+            ``revert=False`` keeps the last transient's state and clock, so a second simulate
+            continues from there
+        :param carry: each transient starts from what the previous one left (default False: each
+            starts from the state the verb started with). The clock never carries: every transient
+            of a sweep covers the same time span.
         """
-        min_kw_dflt = {"method": "SLSQP"}
-        #'tol':1e-6,'options':{'maxiter':100}}
-        # min_kw_dflt = {'doset':True,'reset':False,'fail':True}
-        if min_kw is None:
-            min_kw = min_kw_dflt.copy()
-        else:
-            min_kw_dflt.update(min_kw)
-        mkw = min_kw_dflt
+        merged = dict(inputs or {})
+        merged.update(kwargs)
+        merged.setdefault("opt_fail", False)  # a failed point records its rows and the verb goes on
+        with ProblemExec(
+            self,
+            merged,
+            level_name="simulate",
+            dxdt=True,
+            root=True,
+            revert=revert,
+            run_solver=run_solver,
+            min_kw=min_kw,
+        ):
+            march = lambda pbx, final: self._march(pbx, dt, endtime, final)
+            return self._iterate_input_matrix(
+                march, revert=revert, carry=carry, sequence=sequence, **merged
+            )
 
-        # force transient
-        kwargs["dxdt"] = True
-
-        # variables if failed
-        pbx, system = None, self
-        case = None
-        episode = None
+    def _march(self, pbx, dt, endtime, final=False) -> pandas.DataFrame:
+        """one transient, from the state its point left, inside the `simulate` problem. The clock
+        goes back to where it started unless this is the transient the verb keeps (`final`). Rows go
+        to the active Case; returns them as a dataframe."""
+        sesh = pbx.sesh
+        clock = (sesh._time, sesh._last_time, sesh._dt)
+        case = sesh.active_case
         try:
-            # Time Iteration Context — an EPISODE: brackets itself with an
-            # explicit SystemState (fields + clock restored on exit) and owns
-            # its rows via its own Case. No shared/keyed-by-time row store,
-            # no scattered restore logic.
-            from engforge.state import SystemState
+            self._sim_ans = pbx.integrate(endtime=endtime, dt=dt)
+        except BaseException:
+            sesh._time, sesh._last_time, sesh._dt = clock
+            raise
+        if not final:
+            sesh._time, sesh._last_time, sesh._dt = clock
 
-            data = []
-            with ProblemExec(
-                system,
-                kwargs,
-                level_name="sim",
-                dxdt=True,
-                copy_system=True,
-                run_solver=run_solver,
-                post_callback=cb,
-            ) as pbx:
-                episode = SystemState.capture(pbx)
-                case = pbx.begin_case(dict(X0) if X0 else {})
-                self._sim_ans = pbx.integrate(
-                    endtime=endtime,
-                    dt=dt,
-                    X0=X0,
-                    eval_kw=eval_kw,
-                    sys_kw=sys_kw,
-                    **kwargs,
-                )
-                system = pbx.system  # hello copy
-
-                # data = [{"time": k, **v} for k, v in  pbx.data.items()]
-
-                # this will affect the context copy, not self
-                pbx.exit_to_level("sim", False)
-
-            # restore the episode state (fields AND clock) explicitly
-            if episode is not None and pbx is not None:
-                episode.apply(pbx, restore_time=True)
-
-            # this episode's rows only, formatted
-            df = case.dataframe
-            self.format_columns(df)
-
-            # the episode ran on a COPY, so its context never attaches to this
-            # system: hand the Result back explicitly so `self.last_result`
-            # reaches the episode's cases either way (see tabulation.last_result)
-            self._last_result = getattr(pbx.sesh, "_result", None)
-
-            # TODO: move to context
-            if return_all:
-                return system, (data if return_data else df)
-            if return_system:
-                return system
-            if return_data:
-                return data
-            return df
-
-        except Exception as e:
-            self.error(e, f"simulation failed, return (sys,prob)")
-            if debug_fail:
-                return system, pbx
-            raise e
+        df = case.dataframe
+        self.format_columns(df)
+        return df

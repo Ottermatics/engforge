@@ -18,8 +18,6 @@ import attrs
 from contextlib import contextmanager
 import inspect
 
-import matplotlib.pylab as pylab
-
 list_check = attrs.validators.instance_of(list)
 
 
@@ -36,10 +34,11 @@ def make_reporter_check(type_to_check):
 
 @forge
 class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
-    """Analysis takes a system and many reporters, runs the system, adds its own system properties to the dataframe and post processes the results
+    """Analysis takes a system and many reporters, runs one of the system's verbs, then makes its
+    plots and hands the results to its reporters.
 
+    run() runs the verb (solve by default), then make_plots() and report_results()
     make_plots() makes plots from the analysis, and stores figure
-    post_process()  but can be overriden
     report_results() writes to reporters
     """
 
@@ -62,21 +61,19 @@ class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
     def uploaded(self):
         return self._uploaded
 
-    def run(self, *args, **kwargs):
-        """Analysis.run() passes inputs to the assigned system and saves data via the system.run(cb=callback), once complete `Analysis.post_process()` is run also being passed input arguments, then plots & reports are made"""
-        self.info(f"running analysis {self.identity} with input {args} {kwargs}")
-        cb = lambda *args, **kw: self.system.last_context.save_data(force=True)
-        out = self.system.run(*args, **kwargs, cb=cb)
-        self.post_process(*args, **kwargs)
+    def run(self, verb="solve", revert=True, **inputs):
+        """run `verb` (``eval``, ``solve``, ``search`` or ``simulate``) on the system with the inputs,
+        then make the plots and report the results. Returns the verb's Result.
+
+        :param revert: put the system back when the verb ends (default True)
+        """
+        self.info(f"running analysis {self.identity} with {verb} {inputs}")
+        out = getattr(self.system, verb)(revert=revert, **inputs)
 
         self._stored_plots = {}
         self.make_plots(analysis=self, store_figures=self._stored_plots)
         self.report_results()
         return out
-
-    def post_process(self, *args, **kwargs):
-        """A user customizeable function"""
-        pass
 
     def cli(self, args=None):
         """Command-line entry point for this analysis — JSON input sets in,
@@ -127,6 +124,18 @@ class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
             "--save-mode", choices=save_modes, help="row recording mode"
         )
         parser.add_argument(
+            "--verb",
+            choices=("eval", "solve", "search", "simulate"),
+            default=None,
+            help="what to run at each point (default solve, or the file's 'verb' setting; simulate "
+            "takes --set dt=.. --set endtime=..)",
+        )
+        parser.add_argument(
+            "--keep",
+            action="store_true",
+            help="keep what the run changed on the system (default: put it back)",
+        )
+        parser.add_argument(
             "--no-plots", action="store_true", help="skip plot display"
         )
         parser.add_argument(
@@ -161,7 +170,15 @@ class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
         if opts.no_plots:
             self.show_plots = False
 
-        return self.run(**inputs, **settings)
+        # the file may name the verb and whether to keep; the command line wins. Pull both out of
+        # the sets first (unconditionally, so they never reach run() twice), then let the flags win.
+        file_verb = settings.pop("verb", None) or inputs.pop("verb", None)
+        file_revert = settings.pop("revert", None)
+        if file_revert is None:
+            file_revert = inputs.pop("revert", True)
+        verb = opts.verb or file_verb or "solve"
+        revert = False if opts.keep else file_revert
+        return self.run(verb=verb, revert=revert, **inputs, **settings)
 
     def report_results(self):
         self.info(f"report results")
@@ -231,10 +248,6 @@ class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
 #     """Override me!"""
 #     return self.iterator
 
-# def post_process(self):
-#     """override me!"""
-#     pass
-#
 #     def reset_analysis(self):
 #         self.reset_data()
 #         self._solved = False

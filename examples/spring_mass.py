@@ -66,7 +66,31 @@ class SpringMass(System):
 
 
 if __name__ == "__main__":
-    # Run The System, Compare damping `u`=0 & 0.1
-    sm = SpringMass(x=0.0)
-    trdf = sm.simulate(dt=0.01, endtime=10, u=[0.0, 0.1], combos="*", slv_vars="*")
-    trdf.groupby("run_id").plot("time", "x")
+    # Compare damping u=0 vs u=0.1 in free vibration.
+    #
+    # simulate() runs one transient per input point: a list input sweeps.
+    # The Result maps {"input_sets": {i: point}, "output": {i: dataframe}}.
+    DT, END = 0.01, 10.0
+
+    sm = SpringMass(x=0.5, v=0.0, Fa=0)  # free vibration about x_eq
+    res = sm.simulate(dt=DT, endtime=END, u=[0.0, 0.1])
+
+    pts, outs = res["input_sets"], res["output"]
+    print(f"\nran {len(pts)} transients (one per damping value):\n")
+    print(f"{'case':>4} {'u':>5} {'late amplitude':>15}")
+
+    amp = {}
+    for i in sorted(pts):
+        df = outs[i]
+        x = df["x"].values
+        late = x[int(0.75 * len(x)) :]  # last quarter of the march
+        a = float(late.max() - late.min())
+        amp[pts[i]["u"]] = a
+        print(f"{i:>4} {pts[i]['u']:>5} {a:>15.5f}")
+
+    # friction must bleed amplitude out: the damped case oscillates less late on
+    assert amp[0.1] < amp[0.0], f"damping should decay the oscillation: {amp}"
+    print(
+        f"\nOK: damped late amplitude {amp[0.1]:.5f} < undamped {amp[0.0]:.5f}"
+        f" ({len(pts)} transients via simulate, one dataframe each)."
+    )

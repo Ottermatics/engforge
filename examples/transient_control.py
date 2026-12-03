@@ -109,7 +109,7 @@ if __name__ == "__main__":
     loop = ControlLoop(pid=PID(), profile=StepProfile())
 
     # the grouped sweep: gain SETS zipped (2 rows) x profile cases (2) = 4 runs
-    res = loop.sim_matrix(
+    res = loop.simulate(
         dt=DT,
         endtime=END,
         **{

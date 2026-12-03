@@ -4,12 +4,13 @@ names follows that chain to the context's own root rather than the process
 global. This is the structural step toward multi-root coexistence.
 """
 
+import threading
 import unittest
 
 from engforge import System, forge, field
 from engforge.attr_solver import Solver
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec
+from engforge.problem_context import ProblemExec, IllegalArgument
 
 
 @forge
@@ -76,6 +77,26 @@ class TestMultiRoot(unittest.TestCase):
             with ProblemExec(b, {}, root=True) as pb:
                 self.assertNotEqual(pa._problem_id, pb._problem_id)
 
+    def test_a_second_thread_is_refused(self):
+        """problems are process-wide: a run from another thread while this one has a problem
+        open is refused, instead of replacing the open problem mid-solve."""
+        a, b = RootSys(name="A"), RootSys(name="B")
+        errors = []
+
+        def other_thread():
+            try:
+                b.solve()
+            except IllegalArgument as e:
+                errors.append(str(e))
+
+        with ProblemExec(a, {}):
+            t = threading.Thread(target=other_thread)
+            t.start()
+            t.join()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("thread", errors[0])
+        self.assertFalse(ProblemExec.cls_is_active())
+
 
 @forge
 class DualScope(System):
@@ -103,6 +124,23 @@ class TestChildRescope(unittest.TestCase):
                 self.assertTrue(inner.is_root)
                 self.assertEqual(set(inner.sesh.Xref), {"N"})  # different unknown
             self.assertEqual(set(outer.sesh.Xref), {"A"})  # restored
+
+
+class TestClockIsolation(unittest.TestCase):
+    """a nested root advances its own clock; the outer clock, and what `system.time` reports, are
+    untouched when it exits"""
+
+    def test_nested_root_clock_is_independent(self):
+        s = RootSys()
+        with ProblemExec(s, {}, level_name="plant") as plant:
+            plant.set_time(5.0, 0.1)
+            with ProblemExec(s, {}, level_name="horizon", root=True) as hz:
+                self.assertEqual(hz.sesh._time, 5.0)  # the clock is the system's: it starts there
+                hz.set_time(99.0, 0.1)
+                self.assertEqual(hz.sesh._time, 99.0)
+                self.assertIsNot(plant.sesh, hz.sesh)  # independent roots
+            self.assertEqual(plant.sesh._time, 5.0)
+            self.assertEqual(s.time, 5.0)
 
 
 if __name__ == "__main__":

@@ -58,11 +58,11 @@ class TestDeep(unittest.TestCase):
         comp = DeepComp(comp=None)
         sys = DeepSys(comp=comp)
 
-        sys.run(combos="default", slv_vars="*")
+        sys.solve(combos="default", slv_vars="*", revert=True)
 
 
 if __name__ == "__main__":
     comp = DeepComp(comp=None)
     sys = DeepSys(comp=comp)
     # sys.change_all_log_lvl(1)
-    sys.run(combos="default", slv_vars="*")
+    sys.solve(combos="default", slv_vars="*", revert=True)

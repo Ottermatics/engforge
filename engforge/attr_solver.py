@@ -19,6 +19,11 @@ import itertools
 
 INTEGRATION_MODES = ["euler", "trapezoid", "implicit"]
 
+#: function attribute set by ``@Solver.procedure``: ``(combos or None, mode)``
+PROCEDURE_ATTR = "__engforge_procedure__"
+#: when a procedure runs: with the pre signals, with the post signals, or both
+PROCEDURE_MODES = ("pre", "post", "both")
+
 
 class AttrSolverLog(LoggingMixin):
     pass
@@ -73,7 +78,13 @@ class SolverInstance(AttributeInstance):
                 self.rhs = self.solver.rhs
 
             m = " = " if self.solver.slvtype == "eq" else " >= "
-            self.system.debug(f"solving {self.lhs}{m}{self.rhs}")
+            self.system.debug(f"solving {self.lhs}{m}{getattr(self, 'rhs', None)}")
+
+            declared_rhs = isinstance(self.solver.rhs, str) or callable(self.solver.rhs)
+            if self.lhs is None or (declared_rhs and self.rhs is None):
+                # a side reaches into an empty slot: nothing to evaluate until it is filled
+                self.const_f = None
+                return
 
             if hasattr(self, "rhs") and self.rhs is not None:
                 mult = 1
@@ -109,6 +120,9 @@ class SolverInstance(AttributeInstance):
 
         elif self.solver.slvtype == "obj":
             self.obj_ref = self.system.locate_ref(self.solver.obj)
+            if self.obj_ref is None:
+                self.obj = None  # it reaches into an empty slot
+                return
             if self.solver.kind == "max":
                 mult = None
                 bias = None
@@ -209,6 +223,28 @@ class Solver(ATTR_BASE):
     attr_prefix = "Solver"
     active: bool
     instance_class = SolverInstance
+
+    @staticmethod
+    def procedure(fn=None, *, combos=None, mode="pre"):
+        """Tag a method as a procedure: code a component runs as part of every evaluation.
+
+        ``mode="pre"`` (default) runs it after the pre signals and before anything is read, on every
+        evaluation. ``mode="post"`` runs it after the post signals: once at the answer of a steady
+        point, at the end of each rate evaluation of a transient. ``mode="both"`` runs it in both.
+
+        ``@Solver.procedure`` runs in every problem. ``@Solver.procedure(combos="design")`` runs only
+        when one of its combos is selected (``solve(combos="design")``), like any other declaration.
+        The method takes no arguments besides ``self``; a pre procedure must give the same result
+        when it runs again from the same inputs (the solver evaluates the system many times).
+        """
+        assert mode in PROCEDURE_MODES, f"mode must be one of {PROCEDURE_MODES}, got {mode!r}"
+        tags = (ATTR_BASE.process_combos(combos) if combos is not None else None, mode)
+
+        def mark(f):
+            setattr(f, PROCEDURE_ATTR, tags)
+            return f
+
+        return mark(fn) if fn is not None else mark
 
     @classmethod
     def configure_for_system(cls, name, config_class, cb=None, **kwargs):

@@ -3,9 +3,6 @@
 import attrs
 import uuid
 import numpy as np
-import seaborn as sns
-import matplotlib.pylab as pylab
-from matplotlib.font_manager import get_font_names
 import inspect
 
 import typing
@@ -15,7 +12,34 @@ from engforge.properties import *
 from engforge.logging import LoggingMixin
 from engforge.env_var import EnvVariable
 from engforge.attributes import ATTR_BASE, AttributeInstance
-from matplotlib.backends.backend_pdf import PdfPages
+
+# matplotlib + seaborn are OPTIONAL. They are imported lazily on first plotting
+# use so `import engforge` never forces them — keeping core a lightweight
+# problem-response layer. Install plotting with: pip install engforge[viz]
+sns = None
+pylab = None
+PdfPages = None
+_VIZ_LOADED = False
+
+
+def _require_viz():
+    """Lazily import seaborn + matplotlib the first time plotting runs, and
+    configure seaborn once. Raises a clear error if the viz extra is missing."""
+    global sns, pylab, PdfPages, _VIZ_LOADED
+    if not _VIZ_LOADED:
+        try:
+            import seaborn as _sns
+            import matplotlib.pylab as _pylab
+            from matplotlib.backends.backend_pdf import PdfPages as _PdfPages
+        except ImportError as e:
+            raise ImportError(
+                "engforge plotting (Plot/Trace) needs matplotlib + seaborn — "
+                "install with `pip install engforge[viz]`"
+            ) from e
+        sns, pylab, PdfPages = _sns, _pylab, _PdfPages
+        _VIZ_LOADED = True
+        _install_seaborn()
+    return sns, pylab
 
 
 class PlotLog(LoggingMixin):
@@ -43,14 +67,17 @@ def conv_theme(theme):
 
 # Color Maps
 SEABORN_COLORMAPS = ["deep", "musted", "bright", "pastel", "dark", "colorblind"]
-SEABORN_COLORMAPS += list(pylab.colormaps.keys())
 SEABORN_COLORMAPS += ["husl", "hls"]
+# matplotlib colormaps are added lazily in conv_maps once viz is loaded.
 # TODO: handle other seaboorn options
 
 
 def conv_maps(map):
-    if map.lower() not in SEABORN_COLORMAPS:
-        raise ValueError(f"theme must be one of {SEABORN_COLORMAPS}")
+    maps = set(SEABORN_COLORMAPS)
+    if pylab is not None:  # viz loaded -> accept any matplotlib colormap too
+        maps |= set(pylab.colormaps.keys())
+    if map.lower() not in maps:
+        raise ValueError(f"theme must be one of {sorted(maps)}")
     return str(map.lower())
 
 
@@ -112,7 +139,7 @@ PLOT_KINDS = {
 
 
 # Install Seaborn Themes
-def install_seaborn(rc_override=None, **kwargs):
+def _install_seaborn(rc_override=None, **kwargs):
     default = dict(
         context=SEABORN_CONTEXT.secret,
         style=SEABORN_THEME.secret,
@@ -126,7 +153,8 @@ def install_seaborn(rc_override=None, **kwargs):
         sns.set_theme(**default)
 
 
-install_seaborn()
+# back-compat alias; _require_viz() loads+configures seaborn on first plot use
+install_seaborn = _install_seaborn
 
 
 def save_all_figures_to_pdf(
@@ -144,6 +172,7 @@ def save_all_figures_to_pdf(
     :return: The PdfPages object if return_pdf is True, else None.
     :rtype: PdfPages or None
     """
+    _require_viz()
     if pdf is None:
         pp = PdfPages(filename)
     else:
@@ -243,6 +272,12 @@ class PlottingMixin:
         return imgstore
 
 
+# Columns every result dataframe carries that are NOT system references: the
+# transient clock. Trace's default x is "time", so without this every Trace
+# declaration warned "bad plot vars: {'time'}" (the old TODO below).
+CONTEXT_PLOT_VARS = frozenset({"time"})
+
+
 class PlotInstance(AttributeInstance):
     """combine plotclass vars with system info"""
 
@@ -261,16 +296,11 @@ class PlotInstance(AttributeInstance):
         diff = set()
         varss = set()
         for k, vers in self.plot_cls.plot_vars().items():
-            if isinstance(vers, list):
-                for v in vers:
-                    if v not in sys_refs:
-                        diff.add(v)
-                    else:
-                        varss.add(v)
-            elif vers not in sys_refs:
-                diff.add(vers)
-            else:
-                varss.add(vers)
+            for v in vers if isinstance(vers, list) else [vers]:
+                if v in sys_refs:
+                    varss.add(v)
+                elif v not in CONTEXT_PLOT_VARS:
+                    diff.add(v)
 
         if self.system.log_level < 10:
             log.debug(f"system references: {sys_refs}")
@@ -278,8 +308,11 @@ class PlotInstance(AttributeInstance):
                 log.warning(f"has diff {diff}| found: {varss}| possible: {sys_refs}")
 
         if diff:
-            # raise KeyError(f"has system diff: {diff} found: {vars}| from: {sys_ref}")
-            log.warning(f"has system diff: {diff} found: {vars}| from: {sys_refs}")
+            # `varss`, not the builtin `vars` (the old message printed
+            # "<built-in function vars>")
+            log.warning(
+                f"has system diff: {diff} found: {varss}| from: {set(sys_refs)}"
+            )
 
         self.refs = {k: sys_refs[k] for k in varss}
 
@@ -393,22 +426,15 @@ class PlotBase(ATTR_BASE):
 
         diff = set()
         for k, vers in cls.plot_vars().items():
-            if isinstance(vers, list):
-                for v in vers:
-                    if v not in valid:
-                        diff.add(v)
-            elif vers not in valid:
-                diff.add(vers)
+            for v in vers if isinstance(vers, list) else [vers]:
+                if v not in valid and v not in CONTEXT_PLOT_VARS:
+                    diff.add(v)
 
         if log.log_level <= 10:
             log.debug(f"{cls.__name__} has vars: {attr_keys} and bad input: {diff}")
 
         if diff:
             log.warning(f"bad plot vars: {diff} do not exist in system: {valid}")
-            # TODO: fix time being defined on components
-            # raise KeyError(
-            #     f"bad plot vars: {diff} do not exist in system: {valid}"
-            # )
 
     @classmethod
     def handle_instance(cls, canidate):
@@ -418,7 +444,10 @@ class PlotBase(ATTR_BASE):
     @classmethod
     def create_instance(cls, system: "System") -> PlotInstance:
         cls.validate_plot_args(system)
-        return PlotInstance(system, cls)
+        # cls.instance_class, NOT PlotInstance: Trace declares TraceInstance, and
+        # hard-coding the base made every Trace fail collect_attr_inst's
+        # isinstance check -> silently dropped with a warning (Trace never ran).
+        return cls.instance_class(system, cls)
 
 
 trace_type = typing.Union[str, list]
@@ -589,6 +618,7 @@ class Trace(PlotBase):
         :param y2label: the x label, by default the capitalized var
         """
 
+        _require_viz()
         if x is None or y is None:
             raise ValueError(f"x and y must both be input")
 
@@ -746,6 +776,7 @@ class Plot(PlotBase):
         :param title: this title will be applied to the figure.suptitle()
         """
 
+        _require_viz()
         # Validate Plot
         assert _type in PLOT_KINDS, f"type {_type} must be in {PLOT_KINDS.keys()}"
         kinds = PLOT_KINDS[_type]

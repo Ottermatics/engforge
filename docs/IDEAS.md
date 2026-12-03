@@ -1,0 +1,425 @@
+# engforge ideas ledger
+
+What is in engforge 1.0, what is designed for later and what was dropped, with the reason and the
+measurement behind each. Written 2026-12-02 from the 1.0 planning sessions. Numbers marked *measured*
+were run on the 1.0 branch before the core rework, on Python 3.11.
+
+The 1.0 core rework is referred to by phase:
+
+| phase | what it does |
+|---|---|
+| P1 | a problem logs the fields it changes and undoes exactly those; one change hook |
+| P2 | declarations are built once per problem and follow slot swaps |
+| P3 | one evaluation per distinct x; the recorded row is the answer |
+| P4 | the verbs `eval` / `solve` / `search` / `simulate` with `revert` and `carry`; procedure modes |
+| P5 | removals and documentation |
+| P6 | XDSM file export |
+
+Sections 1 to 9 define the topics. Section 10 is the ledger: what landed, what is in the core, what is
+shelved and what would bring it back, and what was dropped.
+
+## 1. Recaching: interaction sites, exceptions, options
+
+**Writes.** One place sees every field write with its old and new value: the attrs hook
+`property_changed` (`engforge/configuration.py:168`). `Ref.set_value`, signals and the solver all
+write through it. attrs does not run it during `__init__` (measured). Three other write sites exist:
+collection membership (`engforge/component_collections.py:75,216`), the clock
+(`engforge/problem_context.py:1292`), and an explicit `mark_changed()` for state kept outside fields.
+
+**Reads.** Nothing sees a read. A field read is a dict lookup (20 ns measured), and a getter body is
+arbitrary Python. Reads can only be learned by inspecting getter bytecode, by nudging inputs and
+watching outputs, or by tracing one evaluation. So yes for writes, and after P1 the callback is
+exact. No for reads: inspection covers the simple shapes and was wrong on 68 of 254 adversarial ones
+when we tried to make it complete.
+
+**What is cached today**
+
+| cache | where | valid while |
+|---|---|---|
+| `cached_system_property`, `solver_cached` | `engforge/properties.py:258,319` | the instance's subtree token has not moved |
+| `instance_cached` | `engforge/properties.py:366` | forever (never invalidated) |
+| component and ref tables `_prv_*` | `engforge/solveable.py:136-192,566-615` | until asked with `recache=True` |
+| the problem's refs, constraints, procedures | `engforge/problem_context.py:810-915` | rebuilt at every context entry |
+| refs inside declarations | `engforge/attr_signals.py:31`, `engforge/attr_solver.py:61` | forever |
+| dynamics matrices | `engforge/dynamics.py:228-275` | the session flag |
+| row de-duplication | `engforge/problem_context.py:1205` | the system's subtree token |
+| model-level, hand-rolled | thermo `fluid_material.py:103` (CoolProp state), structures `quad_info` | their own rule |
+
+**Exceptions: where the write site does not tell the truth**
+
+| exception | status after the 1.0 core |
+|---|---|
+| In-place change of a field's value (`self.a[0] = 1`, `self.items.append(x)`) | not seen, and not undone either: the log holds the old object, which is the changed one (today's snapshots have the same hole). The designed answer is item broadcast (section 3); plain arrays become read-only (section 5) so the write raises. |
+| Attributes that are not fields (`self._costs = ...`, a bare annotation without `field()`) | not seen; call `mark_changed()` |
+| `object.__setattr__`, `__dict__` writes | not seen, by definition |
+| `Options(...)` fields | fixed in P1 |
+| Components attached after construction, collection members | fixed in P1 |
+| A `System` held in a slot has no `parent` | tokens still stop there; the engine's own checks use the global counter, so rows and compiles are right. Documented. |
+| Collection mutators other than `__setitem__` / `append` | caught once per point in P2 |
+| Declarations bound to a swapped-out component | fixed in P2 |
+| Dynamics flag cleared by an unrelated write | fixed in P1 |
+| A cached getter that reads outside its own subtree: `self.parent`, a back-reference, the clock, an external solver's results | not covered by the subtree token. Real cases: structures `Beam.von_mises_stress_l` reads `self.structure.frame` and can go stale after a new FEA solve; `cache_dXdt` reads the clock (`engforge/dynamics.py:476`). The audit switch below finds these. |
+| Stochastic properties | always recomputed, by design |
+
+**Options, with the recommendation**
+
+| | option | evidence | verdict |
+|---|---|---|---|
+| R1 | Build declarations once, rebuild on a structure change | 1.9–3.0× measured | P2 |
+| R2 | Remember evaluations by x within one solve | 26 calls → 6 evaluations | P3 |
+| R3 | Keep per-instance tokens, with the write site made sound | the fixes above | P1 |
+| R4 | Audit switch (`ENGFORGE_CACHE_AUDIT=1`): every cache hit also recomputes and compares, raises on a mismatch naming the property, counts hits and misses | about 40 lines; turns every exception above into a test failure | first after the core |
+| R5 | Key each cached getter on exactly the objects it reads, from bytecode inspection, accepting only a whitelist of simple shapes; everything else stays on R3 | removes 35–52% of property evaluations in the earlier prototype, but wall clock was 0.74–1.03× because getters cost 0.06–0.12 µs; it pays above about 1 µs per getter. A cache hit costs 2 µs today against 0.3 µs to recompute a trivial getter, and no model class uses `cached_system_property`. | shelved until R4's counters show an expensive getter recomputing on unrelated writes |
+| R6 | Push dirtiness through a full dependency graph | needs complete read and write maps | shelved behind R5 |
+| R7 | Trace reads at run time | exact for one path, unsound across a branch unless re-traced on every recompute | shelved |
+
+The map of a problem that can be trusted is the observed one: the write log gives exactly which
+fields each signal and procedure wrote, and nudging an unknown shows which outputs respond. The
+problem card (section 4, shelved) prints that map.
+
+## 2. Ref addresses and the problem's state vector
+
+**Today.** A ref's address is a path resolved to `(object, field)`. The engine finds refs by name on
+every evaluation: it builds a `{name: value}` dict from x (`engforge/solver_utils.py:61,198`), then
+copies two ref dicts and builds a key set to write it (`engforge/problem_context.py:2555`,
+`engforge/system_reference.py:28`). Measured on the Spool (17 refs in the tree): writing a 2-unknown
+x by name costs 6 µs more than writing it by position, and that part grows with the tree.
+
+**The design.** A ref has an *address*: where its value lives. A problem's *state vector* is an
+ordered list of addresses, resolved once when the problem is built: its unknowns, its integrator
+states, later its recorded columns. `gather()` returns the vector and `scatter(x)` writes it, by
+position. The engine works on the vector; only the addresses know where the values are. To move the
+state you change the address.
+
+| address | the value lives in | status |
+|---|---|---|
+| field | `object.name` (today's path key) | today |
+| dict item, function | a dict entry, a callable | today (`engforge/system_reference.py:162-242`) |
+| item | a position in a container that a field holds, `object.name[i]` (array position on a key) | designed. The write has to be seen, so it needs read-only arrays (section 5) or item broadcast (section 3). It gives array unknowns. |
+| cell | a row and column of a 2-D array the problem holds | designed |
+
+**A problem-held array.** With cell addresses the problem owns a table whose columns are its state
+vector and whose rows are states: the current one, trial points, sweep points, the perturbations of a
+Jacobian, the recorded rows. Holding alternates is free.
+
+**The one limit.** Model getters read `self.x` from the object (20 ns). Turning fields into views of
+an outside array costs 123–198 ns on every read (measured). So an alternate state is *evaluated* by
+putting it on the objects: one row with `scatter`, or all rows at once as columns. The second was
+measured on the Spool: 1,000 points in 0.22 ms against 51 ms one at a time, equal to 2e-16, and a
+getter that is not elementwise fails loudly (`math.sqrt`, an `if` on a value, Python `max`). The
+objects stay the only authority while the model runs, so there is no second representation to keep in
+step.
+
+**In the 1.0 core (P3):** `Layout` is the state vector with positional `gather` and `scatter`, and
+`Ref` gets a write accessor beside its read accessor plus an `address` identity. Two places compare
+ref identities (`engforge/solveable.py:746,776`) and constraint labels use `ref.comp`
+(`engforge/problem_context.py:1844-1938`); with those on `address`, a new kind is a pair of
+accessors and an identity. Item and cell addresses are not built.
+
+## 3. Item broadcast for container fields (designed, not built)
+
+**The gap.** The hook sees `obj.items = value`. It does not see `obj.items.append(x)`,
+`obj.table[k] = v` or `obj.u[3] = 1.0`. Such a change moves no token and a revert cannot undo it.
+
+**The interface.** A container that a field holds implements `ItemBroadcast`:
+- It has one owner, `(object, field)`. The owner binds it at construction, on assignment, and after
+  a copy or an unpickle. A container already bound to another owner is copied first. The binding
+  itself is never copied or pickled.
+- Before its first in-place change inside a problem, it gives the problem's log a copy of its
+  contents.
+- After every change it calls the same sink as a field write, with the key that changed (tokens and
+  counters; the structure counter when its items are components).
+- Restore puts the contents back in place and puts the container back on the field.
+- Only the container the field holds reports. A list inside a list is not tracked.
+
+**Implementers.** `BroadcastList`, `BroadcastDict`, `BroadcastArray` (an ndarray subclass).
+`ComponentDict` and `ComponentIterator` do this today for membership through `__setitem__` and
+`append` only; they become the first two full implementers.
+
+**Prototype and an attack on it, measured:**
+- A list and an array changed in place are logged once per problem and undone exactly, including
+  writes through a view of the array.
+- The attack changed the design in three places. Restore must also put the container back: an
+  in-place change followed by assigning a new container left the new one on the field. A copy of an
+  array must not report, only a view: with every derived array reporting, six of ten operations were
+  wrong (`copy`, `astype`, fancy indexing, `np.sort`, `flatten`, `u * 2`); with views only, none.
+  And the binding must be dropped on copy: a deep copy rebuilds a list through `append`, which fired
+  on a half-built owner, and a copied or pickled array comes back unbound.
+- Lists and dicts can be made airtight, but only by wrapping every mutator: a dict subclass does not
+  route `update`, `setdefault` or `|=` through `__setitem__`.
+- An array cannot be made airtight. Seen: index assignment, in-place operators, `out=`, writes
+  through its views. Closable with overrides: `fill`, `sort`, `put`, `partition`, `np.put`,
+  `np.place`, `np.putmask`, `np.copyto`. Never seen: `.flat`, a plain `np.asarray(u)` view, the
+  buffer protocol, compiled code.
+- Cost: an element write is 0.9 µs (1.3 µs inside a problem) against 0.08 µs. A numpy call on the
+  array inside a getter costs about 2 µs more (`u * 2`: 3.5 against 1.5 µs; a slice: 1.4 against
+  0.2 µs).
+
+**How it fits.**
+- It is opt-in by type: `u: BroadcastArray = field(...)`. A plain `np.ndarray` field gets the
+  read-only copy of section 5, which is airtight and costs nothing. That stays the default for arrays.
+- An item address (section 2) writes through the container, so the write is seen and undone.
+
+**In the 1.0 core:** nothing is built. P1 keeps the logging and token code in one function so a
+container can call it.
+
+## 4. XDSM export (P6), and the introspection that is shelved
+
+**It is a file-format export.** XDSM is a diagram of a problem. XDSMjs renders a JSON file
+(`nodes`, `edges`, `workflow`, `optpb`) in a browser, and pyXDSM writes TikZ. P6 is one function,
+`system.xdsm(path, combos=...)`, that writes that JSON from the built problem. It reads declarations
+only and does not run the model. The JSON is plain text, so it can be read and diffed and a test can pin
+it.
+
+| engforge | XDSM |
+|---|---|
+| `solve` / `search` with an objective | node `optimization` |
+| `solve` with equations only; `simulate` | node `mda` |
+| a verb over an input list | node `doe` around it |
+| each component that owns an unknown, an equation, a limit, an objective or a signal end | node `function` |
+| each selected procedure | node `function` |
+| an unknown | edge driver → its owner |
+| a signal | edge source owner → target owner, named by the target field |
+| an equation, limit or objective | edge its owner → driver |
+| the engine's order: driver, components, procedures, loop | `workflow` |
+| unknowns with bounds, equations, limits, objective, unknowns minus equations | `optpb` text |
+
+**What a declared-only diagram lacks.** What a getter reads and what a procedure writes are not
+declared. So there is no edge from a component into the equations that read it, and a verb started
+inside a procedure is not expanded. Those need one observed evaluation.
+
+**Shelved: the problem card.** One observed evaluation gives which fields each signal
+and procedure wrote, which equation responds to which unknown, the degrees of freedom, the structural
+rank and the smallest dependent blocks. From that: findings in plain sentences (an unknown nothing
+responds to, an equation no unknown moves, two writers of one field, an unknown a signal overwrites,
+propagation that needs a second pass), the missing XDSM edges, and a `System.jacobian()` service. A
+prototype of the response pattern on `examples/design_offdesign.py` (the patterns and the degrees of
+freedom are measured; the block counts are read off the patterns):
+
+```
+Spool  combos='design'              DOF 0   two 1×1 blocks
+                 turb.A_t  turb.S_t
+   r_flow           x         .
+   r_shaft          .         x
+Spool  combos='offdesign'           DOF 0   one 2×2 block
+                 comp.N    comp.W
+   r_flow           x         x
+   r_shaft          x         x
+Spool  combos='design,offdesign'    DOF +2  (4 unknowns, 2 equations: the case SLSQP reports as success)
+```
+
+## 5. Arrays and gradients
+
+**Today, measured.** An ndarray field constructs, is a settable ref, and lands in rows as an object.
+An in-place write is invisible. `run(u=np.ones(3))` raises. `declare_var` on an array is accepted and
+scipy then raises `'x0' must only have one dimension`. `@system_property -> np.ndarray` is refused at
+class creation. `Time.integrate` refuses an array. `record_sparse` and `split_dataframe` crash on
+arrays. Under the class-level hook, attrs converters and validators do not run on assignment.
+
+**A1. Array-safe writes:**
+- Assigning to a plain array field stores a float copy marked read-only. An in-place write then
+  raises; you change the array by assigning a new one. Defaults are frozen at construction. scipy
+  mutates the x arrays it hands out (6 of 22 in one run), which is why the copy is needed. A field
+  typed `BroadcastArray` (section 3) allows element writes instead.
+- The change test is by value: identity, then shape and dtype, then elementwise.
+- An ndarray given to a verb for an array field is one point; a list of arrays sweeps. An ndarray
+  given for a scalar field stays a sweep, as today (`engforge/solveable.py:471`).
+- Arrays never enter the scalar row. They are kept per row beside it; `Result.array(name)` stacks
+  them (points × shape). `@system_property -> np.ndarray` is allowed and recorded the same way.
+
+**A2. Array unknowns, equations and states:**
+- `Solver.declare_var("u")` on an array field adds `u.size` unknowns: the state vector gives it a
+  slice, through item addresses (section 2). Bounds are a scalar or an array of the same shape.
+- `Solver.con_eq("r", 0)` on an array property adds `r.size` equations. scipy's SLSQP accepts a
+  vector constraint with a matrix Jacobian (checked on scipy 1.13, 1.15, 1.17). The objective must be
+  scalar, checked when the problem is built.
+- `Time.integrate("T", "dTdt")` on arrays packs them into the integrator's state vector.
+- Degrees of freedom count sizes. Small arrays get `name[i]` columns, fixed per run.
+
+**A3. Gradients:** a `System.jacobian(of=, wrt=)` service by finite differences through the solver's
+own `evaluate` (shelved with the problem card, section 4). With a problem-held array it costs one batched
+pass instead of n + 1. A component supplying its own partials is in the ledger.
+
+**A4. Operations** on array fields are plain numpy inside getters (`np.gradient`, `np.trapz`,
+`A @ x`). engforge does not wrap numpy. It adds arrays as state (A1), as unknowns and residuals (A2),
+derivatives of outputs with respect to them (A3), and the sparsity of array residuals (section 6).
+
+**Extensible** means: the state vector (unknown → slice of x) and its twin for equations are the only
+places that know shapes. A new kind of unknown (an array, a member vector, a control trajectory) is
+one more address there.
+
+## 6. Blocks, sparsity and coloring, JAX
+
+- **Blocks** (the smallest dependent groups): the problem card (section 4) reports them from the observed
+  pattern, with degrees of freedom and structural rank. Using them to drive the solve (each block in
+  order, with a root solver instead of the `1 + r²` objective) is shelved. The old BlockPlan was right
+  as a diagnostic and never drove a solve.
+- **Sparsity and coloring:** perturb together the unknowns that share no equation, so a Jacobian
+  costs colors + 1 evaluations instead of n + 1. In the matrix attempt this cut residual evaluations
+  50–100× on banded systems of 100–500 unknowns. On today's examples (n ≤ 4) it gains nothing: scipy
+  made 58 calls at 16 distinct x and P3 already removes the repeats. Two cautions from a design review: a
+  dense objective row cancels the coloring, so color the equations and take the objective gradient
+  separately (for the `1 + r²` objective it is `2·Jᵀr`, free); and a pattern from a few points can
+  miss an entry (`max(z, 0)`), so compare against a full Jacobian at every exit and re-run dense on a
+  mismatch. Trigger: the first model with 8 or more unknowns and sparse coupling. OpenMDAO does the
+  same for total derivatives (`declare_coloring`, pattern from repeated random evaluations).
+- **Where a 10× comes from here:** P2 and P3 give 7–10× on today's problems by removing overhead.
+  Coloring and batch evaluation are what give it on large ones.
+- **JAX:** it needs a pure function from x to residuals. Immediate mode evaluates by writing live
+  objects through a hook, signals and procedures, which JAX cannot trace; the stand-in attempt failed
+  on exactly this. OpenMDAO can do it because a component declares its inputs and outputs and opts in.
+  The route here is the same opt-in per component: it supplies partials for its own outputs, written
+  by hand or with `jax.jacfwd` on a pure function it owns, and the engine chains them. Shelved until
+  a component has an expensive gradient worth supplying.
+
+## 7. Continuum operations (defined, not built)
+
+A domain, fields on it, and operators.
+
+- **Domains:** `Grid` (structured: shape and spacing or coordinates), `Mesh` (points and cells, from
+  meshio / PyNite / sectionproperties), `Graph` (nodes and edges; the thermo pipe network already
+  uses networkx).
+- **Fields:** arrays on the points or cells, held as array fields (A1) on the component that owns the
+  domain.
+- **Operators**, each a function of arrays that also returns its sparse matrix, so the Jacobian
+  pattern is known without probing:
+  - `slope(f, axis)` and `grad(f)`: central differences inside, one-sided at the edges on a Grid;
+    least squares per cell on a Mesh.
+  - `div(F)`, `curl(F)` (a scalar in 2-D, a vector in 3-D), `laplacian(f)`.
+  - `sub(f, region)`: the field restricted to a slice, a mask or a named boundary, with the matching
+    sub-domain. ("sub" is read here as restriction to a region.)
+  - `sample(f, points)`: interpolation at arbitrary points or along a line; `integrate(f, region)`.
+  - `refine(domain, indicator)`: a finer Grid or an h-refined Mesh plus `transfer(f, old, new)`.
+    Refinement changes array sizes, so it is a structure change and problems recompile.
+  - Boundary conditions are equations: `sub(T, "left") - 300 = 0`.
+- **In the system:** a PDE residual is an array equation (A2), a transient field is an array state,
+  the operators' matrices feed section 6.
+- **Where it lives:** a sibling toolbox on numpy and scipy, not core.
+- **Why it waits:** no repo has any spatial operator today; FEA is wrapped (PyNite), and wrapping
+  stays the rule for CFD and FEA. Trigger: a field that has to be solved together with the system
+  (1-D or 2-D conduction, the pipe network as declared residuals).
+- **Scale:** one object per cell does not reach N ≫ 1,000. The answer to "extracted state inside the
+  class hierarchy" is a collection whose members are views on arrays the collection owns
+  (`cells.T` is the array, `cells[i].T` reads element i). The state stays on the objects.
+
+## 8. Units and conversion (defined, not built)
+
+- **U1 metadata:** `field(default=18.0, units="m")` and `@system_property(units="Pa")`. Values stay
+  plain floats in the declared unit, with no run-time cost. `engforge.field` becomes a thin wrapper
+  over `attrs.field`.
+- **U2 results:** `Result.units` maps each column to its unit; the CSV reporter writes a units row.
+- **U3 checks when a problem is built:** a signal whose two ends declare different units is an error
+  naming both paths; with pint installed, convertible units are accepted and dimensions are checked
+  for integrators and equations.
+- **U4 conversion at the edges** (pint, optional extra): a `Quantity` given to a verb, the
+  constructor or an assignment is converted once to the field's unit, inside the hook. A signal
+  between compatible units gets a factor and offset applied in `SignalInstance.apply`
+  (`engforge/attr_signals.py:36`). Temperature differences need delta units. `Result.to({...})`
+  converts columns.
+- **Measured or known costs:** pint arithmetic is about 40× a float operation, so it never enters the
+  loop. pint has no currency, so econ defines its own. Converters do not run on assignment under the
+  class hook, so conversion has to live in the hook.
+- **Found while surveying:** thermo uses 288, 293 and 273.15-based standard temperatures in different
+  files and two standard pressures; `Pin` is commented as °C and holds Pa; pipes hard-codes 9.81.
+- U1–U3 with exact-match checks need no dependency and are additive. U4 follows. Inferring units from
+  getters is shelved with equation tracing.
+
+## 9. Black-box learning (defined, not built)
+
+- **What:** an expensive procedure (FEA, CFD, a nested solve) gets a learned stand-in. Every real run
+  is recorded; a surrogate is fitted; inside the observed domain it predicts with an error estimate;
+  predictions are audited against real runs on a schedule; outside the observed hull it refuses and
+  runs the real thing.
+- **What it maps:** the problem's unknowns and inputs → the fields the procedure wrote. Both sides
+  are known exactly without any read inference: the problem knows what it varies, and the write log
+  knows what the procedure wrote.
+- **Uses:** gradients from the stand-in with values from the truth at accepted iterates; error
+  statistics per output; a report of where the model has been evaluated.
+- **Prior art:** `engforge_structures/prediction.py` (records, running statistics,
+  `check_out_of_domain`, `train_compare`, `observe_and_predict`).
+- **Trigger:** a procedure costing 100 ms or more inside a solve. A toolbox, not core.
+
+## 10. The ledger
+
+**A. Landed and staying**
+
+| idea | why we had it |
+|---|---|
+| Toolboxes out of core (econ, thermo, structures, data) | core carried cost and database knowledge and their dependencies |
+| `Result` / `Case` own the rows, one Case per point | rows piled up as a side effect in a dict keyed by time; transients overwrote each other |
+| Input matrix: grouped keys, `sequence=`, JSON and CLI input sets, `count_points` | partial factorials and file-driven runs |
+| `RunConfig(method, tol, options)` | optimizer settings had no home |
+| Save modes, including `prob` and `sparse` | 58% fewer stored values on a 2,012-row transient |
+| One naming authority for unknowns, `on_missing` | a dotted unknown "succeeded" at its start value |
+| Independent nested problems (`root=True`) | this is what lets verbs nest |
+| Change tokens instead of a tree walk | made sound at the write site in P1 |
+| One context per integration | it was rebuilt on every rate evaluation |
+| Cache decorator fixes | a dead stochastic flag, a crash on first access, aliases that pointed at the uncached version |
+| Procedures as tagged methods | `update()` ran 2 + 2 + 3N times per solve, in declaration order |
+
+**B. In the 1.0 core:** the problem-owned change log (P1); one sound change hook and sink (P1);
+declarations built once and following slot swaps (P2); one evaluation per x, with the row equal to
+the answer (P3); the state vector `Layout` and ref write accessors as the seam for addresses (P3);
+`eval` / `solve` / `search` / `simulate` with `revert` and `carry` (P4); procedure modes and no
+callbacks (P4); the XDSM file export (P6).
+
+**C. Shelved, with what would bring it back**
+
+| idea | why we had it | what we tried or know | waiting for |
+|---|---|---|---|
+| Cache audit switch | make stale caches loud | defined in section 1 | first after the core |
+| Array-safe writes (A1) | arrays as fields half-work today | behaviors measured in section 5 | next; it changes what assigning an array means, so before anyone relies on mutation |
+| Item-broadcast containers | in-place changes of lists, dicts and arrays are neither seen nor undone | prototyped and attacked (section 3): lists and dicts can be airtight, arrays cannot; 0.9 µs per element write. The P4 review measured both gaps: a member a procedure adds to a collection is not put back (a `carry=False` sweep's second row read 13 where 3 is right), and `self.acc += x` on an array is neither refused by the settle check nor put back (the row depended on the number of passes) | with A1; the sink is ready after P1 |
+| Item addresses; array unknowns, equations, states (A2); set refs over a collection | trajectories, fields, member vectors | specified; ten blockers listed in the archived note | the first model with a vector unknown |
+| A problem-held array (cell addresses): alternates, batch evaluation, rows as the result table | many points in one pass; fewer lookups | 1,000 points in 0.22 ms against 51 ms on the Spool, exact | after A1 |
+| Problem card, findings, observed XDSM edges, `System.jacobian()` | introspection and validation | the response pattern was prototyped on the Spool (section 4) | when introspection is taken up again |
+| Units metadata and checks; pint conversion | dimensional bugs, reports with units | no unit code exists anywhere | additive; after the above |
+| Colored sparse Jacobian | fewer evaluations per gradient | 50–100× on banded systems in the matrix attempt; nothing at n ≤ 4 | a model with ≥ 8 unknowns and sparse coupling |
+| Block-by-block solve; a real root solve instead of `1 + r²`; per-block solver choice | use the structure; robustness | BlockPlan never drove a solve; the spike's root strategy needed four fallbacks | the problem card showing ≥ 2 blocks on a model the flat solve cannot do |
+| Post-solve root check (`accept_root`) | scipy reports success on wrong answers | written in the matrix attempt: it rejects a rootless residual scaled by 1e-8, a near-singular coupling and a rank-deficient system | the first false success in a real model; it sits on the Jacobian service |
+| Scaling (`ref`, `ref0`, residual scale) | a 1e-6 variable gets a 1.5% finite-difference step | not built | the first badly scaled model; comes with units |
+| Exact derivatives: JAX, dual numbers, complex step, component-supplied partials, derivatives through a nested solve | finite-difference noise through nested solves (6e-8 floor against a 1.5e-8 step) | none built; complex step returns zero through `abs()` | a component with an expensive gradient worth supplying |
+| Dependency-keyed property caches, dirty-push evaluation, early cut-off | recompute only what changed | 35–52% fewer evaluations, wall clock 0.74–1.03× | the audit counters showing an expensive getter recomputing on unrelated writes |
+| Compiled graph engine (flat vector, plan, everything as a residual, plan cache) | the OpenMDAO / Modelica-style compile | never reached the code as a whole; its pieces are the scanner, the matrix and BlockPlan | not coming back as an engine; pieces return one at a time through the real path |
+| Value tracer, exact affine rows, equation synthesis, symbols and LaTeX, unit inference | exact structure and readable equations | a stand-in `self` matched 659 of 659 reads at 6–20× the cost per read; it breaks on helpers, collections and branches | only as a per-component opt-in |
+| Collections as full problem members (member unknowns and equations, indexed signals) | rocket stages, branch networks | member declarations are ignored today; a procedure fans out instead (`balanced_network`). Members' own procedures do not run either (P4 review: rows recorded their defaults, and nothing says so) | a model that needs per-member unknowns; arrives as set refs |
+| Continuum toolbox; array-backed collections | field problems solved with the system | section 7 | A2 and the sparse path |
+| Parallel points (processes, Ray), actors for heavy components, a content-addressed result cache | wall time on sweeps and on FEA / CFD | about 3 ms per task, 1.8–4.4 s warm-up per process, pays above about 300 ms per point; a pool on light points ran at 0.12–0.17× | a point costing ≥ 300 ms. `carry=False` gives the independent points it needs. |
+| Thread-local sessions | simultaneous problems | prototype: 25 of 25 correct with copied systems | when threads are wanted; a second thread is refused loudly today |
+| Stochastic design: common random numbers, engine-owned draws, statistics as the objective | unseeded finite differences are noise (spread 109 against a true −2.0; seeded −2.0256 five times) | hand seeding works today | a stochastic design problem; arrives as batch evaluation over draws |
+| Multipoint design (one design, many sites) | multi-site problems | expressible today with a procedure and a collection | set refs, batch evaluation |
+| Trajectory unknowns, MPC, time-expanded problems | optimize a control sequence | the MPC example was cut: it hand-stitched episodes | A2 |
+| Dynamics rework: outputs as properties, a linearize service, implicit integrators, sample-time actions, measured inputs | stiff systems, sampled control, system identification | five engine bugs noted while building the spike; the stale-matrix one is fixed in P1 | the first stiff or sampled model |
+| Selector grammar (`@group`, `-item`), `groups=`, `Solver.group`, objective functions (sum, minimax, target, lexicographic, Pareto) | readable selection; the combos traps | built only inside the dropped kernel | after the verbs have been used; the XDSM export shows what a selection kept |
+| Selecting an unknown brings its equation | `slv_vars` filters every declaration kind by name | not built | the XDSM export's unknown and equation counts make the trap visible first |
+| Signals ordered by dependency | chains mis-order silently | graph-ordered updates raised on false cycles | P3's settle check firing in a real model |
+| Declarations that reach a sibling or a parent | declare a coupling where it lives | raises today; declare at the common parent | a model that cannot |
+| Dropping `data_dict` and `system.dataframe` | two result surfaces | 26 uses outside tests, 18 inside | nothing; no capability gain |
+| Black-box learning | section 9 | prior art in structures | a procedure ≥ 100 ms inside a solve |
+| Continuing an inner solve from the last accepted iterate | cheaper nested solves | 56 ms against 49 ms restarting and 41 ms today on the nested test | an inner solve expensive enough that restarts dominate |
+| Rows recorded at Runge-Kutta stages | (how transients record today) | unchanged | a complaint; `save_mode` already thins rows |
+| Dependency slimming, numpy ≥ 2, repo template and CI, the business track | packaging and scale | not engine work | separate |
+
+**D. Dropped**
+
+| idea | why we had it | why it is gone |
+|---|---|---|
+| Static function scanner (7.8k lines) | know every function's reads and writes from its bytecode | 68 of 254 adversarial shapes were mapped complete but wrong, and a wrong map is a silent wrong number; 17 of 76 tests failed on Python 3.9 / 3.10 |
+| Ask/tell kernel, worker thread, `on(system)` verbs, `with` / `for` / `def` spellings, the `map` noun, Plan and Universe (about 10k lines) | programs that yield problems | never wired into `run()`; each adversarial round found wrong numbers reported as success (12, 19, 17, 6, 3) |
+| State-matrix engine with a stand-in `self` | sparse Jacobians, vectorized sweeps | right to 1e-15 and fast where it applied, but the stand-in must answer every attribute access exactly like the object; collections, procedure writes, `None` fields and branching getters were unsupported. Its wins return through the problem-held array and the problem card. |
+| Extracted state as a second authority (per problem, or a global store) | a matrix as the authority | two representations of one state. The useful part returns as addresses into a problem-held array (section 2), where the objects stay the authority while the model runs. |
+| `SystemState` / `ProblemState` snapshots | explicit state objects | they copy every settable ref at every context entry; the problem only needs what it changed |
+| Event bus | change notifications | its one engine use was a flag; 0.37 µs per write with nobody listening; replaced by a counter. Item-level notification returns as item broadcast (section 3), into the same sink. |
+| Static dependency graph, cycle check, graph-ordered updates, the BlockPlan gate | ordering and structural errors before a solve | false cycles could raise; the scan cannot see aliases, `getattr`, method calls or parent chains |
+| `depends=` / `opaque=`, `capture_state` / `apply_state` | hand-declared dependencies, opaque-state checkpoints | built, never used, removed |
+| Local solve with a subtree prune | a component that solves itself | at least two re-roots per parent evaluation, noisy outer gradients, no users |
+| `update()` / `post_update()` hooks, and the guard that refused them | per-evaluation code | procedures replace the hooks; the guard was not asked for |
+| `run` as a solver verb; run callbacks, `cb=`, `post_callback`, `Analysis.post_process`, `pre_exec` / `post_exec` | | `solve` replaces `run`; procedures with `mode=` replace the hooks |
+| Role decorators (`@objective`, `@constraint`), derived parameters | | roles are selections; rejected in the third draft |
+| Bounded Nelder-Mead and Powell | derivative-free fallbacks | reported success 7e-2 away from the optimum |
+| Rewriting CFD / FEA as engforge cells | | wrap, do not reimplement |
+| CasADi, sympy, cvxpy or mandatory JAX as the model representation | exact structure | no truth value for `if`, heavy dependencies |
+| Hand-declared dependency lists | | forty hand-kept lists would end the declaration style |
+| A bug-compatible alias layer over a new kernel | keep the old tests green | exact compatibility was impossible |
+| A process pool by default | | 0.12–0.17× on light points |
+| Examples `aeroelastic_blackbox`, `mpc_transient`, `state_variations` | | no black box in it; hand-stitched episodes; built on `SystemState` and events |

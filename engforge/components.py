@@ -15,7 +15,6 @@ import inspect
 
 # import pathlib
 import random
-import matplotlib.pyplot as plt
 
 
 @forge
@@ -27,23 +26,15 @@ class SolveableInterface(Configuration, TabulationMixin, SolveableMixin):
 
     @property
     def last_context(self):
-        """get the last context run, or the parent's"""
-        if hasattr(self, "_last_context"):
-            # cleanup parent context
-            if hasattr(self, "_parent_context") and not self.parent.last_context:
-                del self._last_context
-                del self._parent_context
-            else:
-                return self._last_context
-        elif (
-            hasattr(self, "parent")
-            and self.parent
-            and (ctx := self.parent.last_context)
-        ):
-            self._last_context = ctx
-            self._parent_context = True
-            return ctx
-        return None
+        """the problem this object is the system of, else its owner's CURRENT one.
+
+        Never cached from the owner: a nested problem (its own root) replaces the owner's
+        context and restores it on exit, and a child must read whichever is active."""
+        own = self.__dict__.get("_last_context")
+        if own is not None:
+            return own
+        parent = getattr(self, "parent", None)
+        return parent.last_context if parent is not None else None
 
 
 # NOTE: components / systems not interchangable, systems are like components but are have solver capabilities

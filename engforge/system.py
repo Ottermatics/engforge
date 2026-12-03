@@ -17,7 +17,7 @@ Component's data flow is established via `SignalS` that are defined:
 
 update description to include solver
 
-A system calculates its state upon calling `System.run()`. This executes `pre_execute()` first which will directly update any attributes based on their `Signal` definition between `Slot` components. Once convergence is reached target_attr's are updated in `post_execute()` for cyclic SignalS.
+A system calculates its state when one of its verbs runs (`eval`, `solve`, `search`, `simulate`). This executes `pre_execute()` first which will directly update any attributes based on their `Signal` definition between `Slot` components. Once convergence is reached target_attr's are updated in `post_execute()` for cyclic SignalS.
 
 If the system encounters a subsystem in its solver routine, the subsystem is evald() and its results used as static in that iteration,ie it isn't included in the system level dependents if cyclic references are found.
 
@@ -68,8 +68,6 @@ class System(SolverMixin, SolveableInterface, PlottingMixin, GlobalDynamics):
     dynamic_state_vars: list = attrs.field(factory=list)
     dynamic_output_vars: list = attrs.field(factory=list)
 
-    _anything_changed_ = True
-
     # Properties!
     @system_property
     def converged(self) -> int:
@@ -112,6 +110,14 @@ class System(SolverMixin, SolveableInterface, PlottingMixin, GlobalDynamics):
         """returns a clone of this system, often used to iterate the system without affecting the input values at the last convergence step."""
         return copy.deepcopy(self)
 
+    def xdsm(self, path=None, **selection) -> dict:
+        """the XDSM of this system's problem for `selection` (``combos=``, ``slv_vars=``, ... and
+        inputs, where a list draws the sweep), as an XDSMjs JSON document written to `path` when
+        given. Read from the declarations: nothing runs. See `engforge.xdsm`."""
+        from engforge.xdsm import xdsm
+
+        return xdsm(self, path, **selection)
+
     @property
     def identity(self):
         if self.run_id:
@@ -119,22 +125,3 @@ class System(SolverMixin, SolveableInterface, PlottingMixin, GlobalDynamics):
         else:
             return f"{self.name}"
 
-    @property
-    def _anything_changed(self):
-        """looks at internal components as well as flag for anything chagned."""
-        if self._anything_changed_:
-            return True
-        elif any([c.anything_changed for k, c in self.comp_references().items()]):
-            return True
-        return False
-
-    @_anything_changed.setter
-    def _anything_changed(self, inpt):
-        """allows default functionality with new property system"""
-        self.mark_all_comps_changed(inpt)
-
-    def mark_all_comps_changed(self, inpt: bool):
-        """mark all components as changed, useful for forcing a re-run of the system, or for marking data as saved"""
-        self._anything_changed_ = inpt
-        for k, c in self.comp_references().items():
-            c._anything_changed = inpt

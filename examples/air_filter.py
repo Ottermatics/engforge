@@ -1,9 +1,16 @@
+"""The flow-balance hello-world: a fan and a filter find the airflow `w` where
+pressure rises and losses cancel (`sum_dP == 0`), swept over throttle.
+
+Coupling is declared (two Signals), the unknown is declared (`w`), and the
+closure is one equality residual -- no update() anywhere.
+
+Plotting + the CSV/plot reporters are OPTIONAL ([viz] extra) and only used by
+__main__; the model itself imports core-only.
+"""
+
 from engforge.analysis import Analysis
-from engforge.reporting import CSVReporter, DiskPlotReporter
 from engforge.properties import system_property
 from engforge import *
-
-from matplotlib.pylab import *
 
 import numpy as np
 import os, pathlib
@@ -61,20 +68,20 @@ class Airfilter(System):
 
 @forge
 class AirfilterAnalysis(Analysis):
-    """Does post processing on a system"""
+    """Reports the air filter's results with its clean air delivery rate"""
 
-    efficiency = attrs.field(default=0.95)
+    efficiency: float = attrs.field(default=0.95)
 
     @system_property
     def clean_air_delivery_rate(self) -> float:
         return self.system.w * self.efficiency
 
-    def post_process(self, *run_args, **run_kwargs):
-        pass
-        # TODO: something custom!
-
 
 if __name__ == "__main__":
+    # viz-only imports stay in __main__ so the model imports core-only
+    from matplotlib.pylab import subplots
+    from engforge.reporting import CSVReporter, DiskPlotReporter
+
     this_dir = str(pathlib.Path(__file__).parent)
     this_dir = os.path.join(this_dir, "airfilter_report")
     if not os.path.exists(this_dir):
@@ -102,9 +109,20 @@ if __name__ == "__main__":
     sa.run(throttle=list(np.arange(0.1, 1.1, 0.1)), combos="*")
 
     # CSV's & Plots available in ./airfilter_report!
-    af.run(throttle=list(np.arange(0.1, 1.1, 0.1)), combos="*")
+    af.solve(throttle=list(np.arange(0.1, 1.1, 0.1)), combos="*")
 
     df = af.dataframe
+
+    # the physics check: opening the throttle must raise the balanced flow,
+    # and every point must actually close its pressure residual
+    w = df.w.values
+    assert (np.diff(w) > 0).all(), f"flow should rise with throttle: {w}"
+    resid = df["fan.dp_fan"].values - df.dp_parasitic.values - df["filt.dp_filter"].values
+    assert np.abs(resid).max() < 1e-6, f"pressure residual not closed: {resid}"
+    print(
+        f"\nOK: {len(w)} throttle points, flow {w.min():.4f} -> {w.max():.4f}, "
+        f"max |sum_dP| = {np.abs(resid).max():.2e}"
+    )
 
     fig, (ax, ax2) = subplots(2, 1)
     # component columns are DOTTED (`filt.dp_filter`), so they need bracket

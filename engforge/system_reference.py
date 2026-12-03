@@ -128,7 +128,7 @@ class Ref:
 
     The key can be a callable of (*args,**kw) only in which case Ref.value(*args,**kw) will take input, and the ref will be evaluated as the result of the callable (allow_set=False), this renders the component unused, and disables the ability to set the value of the reference.
 
-    The ability to set this ref with another on key input allows for creating a reference that is identical to another reference except for the component provided if it is not None.
+    A ref is an address: where its value lives (`address`), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem_context.Layout).
     """
 
     __slots__ = [
@@ -140,6 +140,7 @@ class Ref:
         "eval_f",
         "key_override",
         "_value_eval",
+        "_value_set",
         "_log_func",
         "hxd",
         "_name",
@@ -160,14 +161,7 @@ class Ref:
         self.set(comp, key, use_call, allow_set, eval_f)
 
     def set(self, comp, key, use_call=True, allow_set=True, eval_f=None):
-        # key can be a ref, in which case this ref will be identical to the other ref except for the component provided if it is not None
         from engforge.engforge_attributes import AttributedBaseMixin
-
-        if isinstance(key, Ref):
-            self.__dict__.update(key.__dict__)
-            if comp is not None:
-                self.comp = comp
-            return  # a monkey patch
 
         self.comp = comp
         if isinstance(self.comp, dict):
@@ -208,7 +202,15 @@ class Ref:
         self.setup_calls()
 
     def setup_calls(self):
-        """caches anonymous functions for value and logging speedup"""
+        """caches the accessors of this address: `_value_eval` reads it, `_value_set` writes it"""
+        comp, key = self.comp, self.key
+        if self.key_override or key == "":
+            self._value_set = None  # a function or the component itself: nothing to write
+        elif self.use_dict:
+            self._value_set = lambda val: comp.__setitem__(key, val)
+        else:
+            self._value_set = lambda val: setattr(comp, key, val)
+
         if (
             self.comp
             and isinstance(self.comp, LoggingMixin)
@@ -268,16 +270,18 @@ class Ref:
 
     def set_value(self, val):
         if self.allow_set:
-            if self.attr_type not in (str, float, int, bool):
-                if self.comp and self.comp.log_level < 10:
+            # a plain value that is already there is not written again
+            if self.attr_type not in (str, float, int, bool) or self.value() != val:
+                if not self.use_dict and self.comp and self.comp.log_level < 10:
                     self.comp.msg(f"REF[set] {self} <- {val}")
-                return setattr(self.comp, self.key, val)
-            elif self.value() != val:  # this increases perf. by reducing writes
-                if self.comp and self.comp.log_level < 10:
-                    self.comp.msg(f"REF[set] {self} <- {val}")
-                return setattr(self.comp, self.key, val)
+                return self._value_set(val)
         else:
             raise Exception(f"not allowed to set value on {self.key}")
+
+    @property
+    def address(self) -> tuple:
+        """where this ref's value lives: two refs with the same address are the same target"""
+        return (id(self.comp), self.key)
 
     @property
     def full_key(self):

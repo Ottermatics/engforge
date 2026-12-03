@@ -2,18 +2,23 @@
 
 Additionally the Solver attribute is defined to add complex behavior to a system as well as add constraints and transient integration.
 
-### A general Solver Run Will Look Like:
-0. run pre execute (signals=pre,both)
-1. add execution context with **kwargument for the signals.
-2. parse signals here (through a new Signals.parse_rtkwargs(**kw)) which will non destructively parse the signals and return all the signal candiates which are put into an ProblemExec object that resets the signals after the run depending on the revert behavior
-3. the execute method will recieve this ProblemExec object where it can update the solver references / signals so that it can handle them per the signals api
-4. with self.execution_context(**kwargs) as ctx_exe:
-    1. pre-update / signals
-    <FLEXIBLE_Exec>#self.execute(ctx_exe,**kwargs)
-    2. post-update / signals
-    > signals will be reset after the execute per the api
-5. run post update
-6. exit condition check via problem context input
+### The verbs
+- `eval(**inputs)`: per point, set the inputs, run signals and procedures, record a row. No solver.
+- `solve(**inputs)`: per point, set the inputs, solve the selected unknowns, apply the answer, record
+  a row.
+- `search(**inputs)`: as `solve`, with differential evolution over the unknowns' bounds.
+- `simulate(dt, endtime, **inputs)` (GlobalDynamics): one transient per point.
+
+Each takes `revert=` (put back every field the verb changed when it ends) and `carry=` (each point
+starts from what the previous one left, or from the state the verb started with). Defaults: eval
+reverts and carries, solve and search keep and carry, simulate reverts and does not carry.
+
+### Every evaluation of a problem:
+1. pre execute: apply the pre/both signals, then run the pre procedures (`@Solver.procedure`)
+2. read the residuals / objectives the solver asked for
+3. post execute (at the answer, before a row is recorded): apply the post/both signals, then run
+   the post procedures
+4. on exit the problem context reverts or keeps the state per its `revert` option
 """
 
 import attrs
@@ -42,6 +47,20 @@ class SolverLog(LoggingMixin):
 
 
 log = SolverLog()
+
+#: default tolerance of a solve called inside another problem (see `SolverMixin.solve`); tighter
+#: (1e-12) makes SLSQP stall near the root on the residual-sum objective
+NESTED_SOLVE_TOL = 1e-10
+
+#: options that select or configure a solver: `eval` does not solve and refuses them
+SOLVER_OPTIONS = tuple(k for k in slv_dflt_options if k != "combos") + (
+    "scope",
+    "config",
+    "run_config",
+    "min_kw",
+    "opt_fail",
+    "success_thresh",
+)
 
 
 # add to any SolvableMixin to allow solver use from its namespace
@@ -143,94 +162,103 @@ class SolverMixin(SolveableMixin):
 
         return out
 
-    def post_run_callback(self, **kwargs):
-        """user callback for when run is complete"""
-        pass
+    # Verbs: eval, solve, search (here) and simulate (GlobalDynamics). Each is its own problem: called
+    # inside another problem (e.g. from a procedure) it gets its own selection and Result, and what it
+    # keeps belongs to the enclosing problem.
+    def eval(self, inputs=None, *, revert=True, carry=True, sequence=None, **kwargs) -> "Result":
+        """set the inputs, run the signals and procedures and record a row, once per point of the
+        input matrix. No solver.
 
-    def pre_run_callback(self, **kwargs):
-        """user callback for when run is beginning"""
-        pass
-
-    def run(self, inputs=None, *, scope=None, config=None, sequence=None, **kwargs):
-        """run the steady-state solver and return a `Result`.
-
-        Input is organized into explicit buckets (all optional); the flat
-        shorthand still works and routes into the same buckets:
-
-        :param inputs: dict of the input matrix — ``field: value | [values]``,
-            comma-group keys, dotted slot paths. This is the swept STATE.
-        :param scope: dict of selection/re-scoping options (``combos``,
-            ``slv_vars``, ``activate``/``deactivate``, ``add_vars``, ...).
-        :param config: a ``RunConfig`` (or dict) of optimizer settings
-            (``method``/``tol``/``options``).
-        :param sequence: list of override-row dicts, crossed innermost.
-        :param kwargs: flat shorthand — behavior flags (``revert_last``,
-            ``save_mode``, ...) and/or any bucket key directly, e.g.
-            ``run(x=[1, 2], combos='design')``.
-
-        Matches the JSON ``{inputs, settings, sequence}`` shape so programmatic
-        and file/CLI runs share one structure.
+        :param inputs: the input matrix, ``{field: value | [values]}``; flat keywords work too
+        :param revert: put back every field the verb changed when it ends (default True)
+        :param carry: each point starts from what the previous point left (default True); else from
+            the state the verb started with
+        :param sequence: override rows crossed innermost
+        :param kwargs: inputs, ``combos`` (which signals and procedures are on), ``save_mode``.
+            A solver option raises: use `solve`.
         """
+        given = list(kwargs) + list(inputs or {})
+        bad = sorted(k for k in given if k in SOLVER_OPTIONS)
+        if bad:
+            raise IllegalArgument(f"eval does not solve: {bad} configure a solver, use solve()")
+        return self._verb("eval", self._eval_point, inputs, revert, carry, sequence, kwargs)
+
+    def solve(
+        self, inputs=None, *, revert=False, carry=True, scope=None, config=None, sequence=None, **kwargs
+    ) -> "Result":
+        """solve the selected problem at each point of the input matrix, apply the answer and record
+        a row. The answer stays on the system (``revert=False``).
+
+        :param inputs: the input matrix, ``{field: value | [values]}``; flat keywords work too
+        :param revert: put back every field the verb changed when it ends (default False)
+        :param carry: each point starts from what the previous point left, its answer the next
+            point's start (default True); else from the state the verb started with
+        :param scope: selection options as a dict (``combos``, ``slv_vars``, ``activate``, ...)
+        :param config: a ``RunConfig`` (or dict) of optimizer settings (``method``/``tol``/``options``)
+        :param sequence: override rows crossed innermost
+        :param kwargs: inputs and selection options (``combos``, ``slv_vars``, ``add_vars``,
+            ``only_*``, ``ign_*``, ``activate``, ``deactivate``, ``weights``, ``dxdt``,
+            ``save_mode``, ``opt_fail``, ...)
+
+        Inside another problem the default tolerance is ``NESTED_SOLVE_TOL``: the outer solver
+        differentiates through this answer, and scipy's default stops an inner solve before a
+        finite-difference step can move it.
+        """
+        from engforge.run_config import RunConfig
+
+        if scope:
+            assert isinstance(scope, dict), "scope must be a dict of selection options"
+            kwargs = {**scope, **kwargs}
+        if config is None:
+            config = kwargs.pop("run_config", None)  # the same settings by the problem's name
+        if ProblemExec.is_nested():
+            cfg = RunConfig.from_dict(config)
+            if cfg.tol is None and cfg.method != "differential_evolution":
+                config = RunConfig(method=cfg.method, tol=NESTED_SOLVE_TOL, options=cfg.options)
+        if config is not None:
+            kwargs["run_config"] = config
+        return self._verb("solve", self._solve_point, inputs, revert, carry, sequence, kwargs)
+
+    def search(self, inputs=None, *, config=None, **kwargs) -> "Result":
+        """global optimization of the selected problem (scipy differential evolution over the
+        unknowns' bounds, polished locally); otherwise as `solve` (the answer stays by default).
+
+        Every unknown needs a min and a max (``add_var_constraint``). ``config.options`` go to
+        `scipy.optimize.differential_evolution` (``maxiter``, ``popsize``, ``seed``, ...).
+        """
+        from engforge.run_config import RunConfig
+
+        if config is None:
+            config = kwargs.pop("run_config", None)  # the same settings by the problem's name
+        cfg = RunConfig.from_dict(config)
+        cfg = RunConfig(method="differential_evolution", tol=cfg.tol, options=cfg.options)
+        return self.solve(inputs, config=cfg, **kwargs)
+
+    def _verb(self, name, point, inputs, revert, carry, sequence, kwargs):
+        """open the verb's problem and run `point` once per point of its input matrix"""
         merged = {}
         if inputs:
             assert isinstance(inputs, dict), "inputs must be a dict of field->value(s)"
             merged.update(inputs)
-        if scope:
-            assert isinstance(scope, dict), "scope must be a dict of selection options"
-            merged.update(scope)
-        if config is not None:
-            merged["run_config"] = config
-        if sequence is not None:
-            merged["sequence"] = sequence
-        merged.update(kwargs)  # flat shorthand / behavior flags (win on collision)
-
-        if "opt_fail" not in merged:
-            merged["opt_fail"] = False
-
-        with ProblemExec(self, merged, level_name="run") as pbx:
-            # problem context removes slv/args from kwargs
+        merged.update(kwargs)
+        merged.setdefault("opt_fail", False)  # a failed point records its row and the verb goes on
+        with ProblemExec(self, merged, level_name=name, root=True, revert=revert):
+            # the problem removed its options from `merged`: what is left is the input matrix
             return self._iterate_input_matrix(
-                self.eval, return_results=True, **merged
+                point, revert=revert, carry=carry, sequence=sequence, **merged
             )
 
-    # Single Point Flow
-    def eval(self, Xo=None, eval_kw: dict = None, sys_kw: dict = None, cb=None, **kw):
-        """Evaluates the system with pre/post execute methodology
-        :param kw: kwargs come from `sys_kw` input in run ect.
-        :param cb: an optional callback taking the system as an argument of the form (self,eval_kw,sys_kw,**kw)
-        """
+    def _eval_point(self, pbx, final):
+        """a point of `eval`: its inputs are written and the system brought up to date"""
+        pbx.save_data()
 
-        # Transeint
-        from engforge.system import System
-
-        if kw.pop("refresh_references", True) and isinstance(self, System):
-            # recache is important for iterators #TODO: only with iterable comps
-            self.system_references(recache=True)
-
-        # default behavior of system is to accept non-optimal results but describe the behavior anyways
-        if "opt_fail" not in kw:
-            kw["opt_fail"] = False
-
-        self.debug(f"running with kw:{kw}")
-
-        # execute with problem context and execute signals
-        with ProblemExec(
-            self,
-            kw,
-            level_name="eval",
-            eval_kw=eval_kw,
-            sys_kw=sys_kw,
-            post_callback=cb,
-            Xnew=Xo,
-        ) as pbx:
-            out = self.execute(**kw)
-            # pbx.save_data(force=True)  # context handles checking if anything changed
+    def _solve_point(self, pbx, final):
+        """a point of `solve`: `execute` (by default `solver`) solves it and records its row"""
+        out = self.execute()
+        if not pbx.active_case.rows:  # an execute() that records nothing still gives a row
             pbx.save_data()
-            pbx.exit_to_level(level="eval", revert=False)
-
         if self.log_level >= 20:
             sys.stdout.write(".")
-
         return out
 
     def execute(self, **kw):
@@ -245,10 +273,9 @@ class SolverMixin(SolveableMixin):
         dflt.update(kw)
         return self.solver(**dflt)
 
-    # TODO: add global optimization search for objective addin, via a new  `search_optimization` method.
 
     # TODO: code options for transient integration
-    def solver(self, enter_refresh=True, save_on_exit=True, **kw):
+    def solver(self, save_on_exit=True, **kw):
         """
         runs the system solver using the current system state and modifying it. This is the default solver for the system, and it is recommended to add additional options or methods via the execute method.
 
@@ -279,20 +306,13 @@ class SolverMixin(SolveableMixin):
         self.debug(f"starting solver: {opts}")
 
         # this should be the outer context
-        with ProblemExec(
-            self,
-            opts,
-            level_name="sys_slvr",
-            enter_refresh=enter_refresh,
-            save_on_exit=save_on_exit,
-        ) as pbx:
-            # Use Solver Context to Solve
+        with ProblemExec(self, opts, level_name="sys_slvr", save_on_exit=save_on_exit) as pbx:
+            # Use Solver Context to Solve (the answer is applied by solve_min)
             out = pbx.solve_min(**opts)
             has_ans = "ans" in out
             # depending on the solver success, failure or no solution, we can exit the solver
             if has_ans and out["ans"] and out["ans"].success:
                 # this is where you want to be! <<<
-                pbx.set_ref_values(out["Xans"], scope="solvr")
                 pbx.exit_to_level("sys_slvr", False)
 
             elif has_ans and out["ans"] is None:

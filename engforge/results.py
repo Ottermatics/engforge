@@ -60,6 +60,9 @@ class Case:
                     same = v is pv
                 if not same:
                     delta[k] = v
+            for k in prior:
+                if k not in row:
+                    delta[k] = float("nan")  # gone (its slot emptied): not the last value
         self._last_dense = dict(row)
         if not delta:
             return False
@@ -95,6 +98,37 @@ class Case:
         return f"Case({len(self.rows)} rows, inputs={list(self.inputs)})"
 
 
+class ResultExporter:
+    """Base for an optional Result exporter / store / serializer.
+
+    Downstream optional installs (e.g. ``engforge-data``) subclass this and
+    implement :meth:`export`; subclassing alone registers the class in
+    :meth:`subclasses`. Core ships NO concrete exporters, so a Result with
+    nothing attached is inert — :meth:`Result.save` is a no-op. This keeps the
+    results surface dependency-free: core never imports sqlalchemy/etc.
+    """
+
+    name = "result-exporter"
+
+    def check_config(self) -> bool:
+        """return True if this exporter is usable (deps present, configured)."""
+        return True
+
+    def export(self, result: "Result"):
+        """persist/serialize the result; override in a subclass."""
+        raise NotImplementedError
+
+    @classmethod
+    def subclasses(cls, out=None) -> set:
+        """every registered exporter subclass (recursively)."""
+        if out is None:
+            out = set()
+        for scls in cls.__subclasses__():
+            out.add(scls)
+            scls.subclasses(out)
+        return out
+
+
 class Result(Mapping):
     """the cases of one run; Mapping-compatible with the legacy
     {"output": {i: ...}, "input_sets": {i: ...}} return shape"""
@@ -102,11 +136,35 @@ class Result(Mapping):
     def __init__(self, system=None):
         self.system = system
         self.cases: list = []
+        self.exporters: list = []  # attached ResultExporter instances (optional)
 
     def new_case(self, inputs: dict = None) -> Case:
         case = Case(inputs)
         self.cases.append(case)
         return case
+
+    # --- optional export seam -------------------------------------------------
+    def add_exporter(self, exporter: "ResultExporter") -> "Result":
+        """attach an exporter instance; returns self for chaining."""
+        self.exporters.append(exporter)
+        return self
+
+    def save(self) -> list:
+        """run every attached exporter defensively. No-op when none attached;
+        one exporter failing never breaks the others or the run (mirrors
+        Analysis.report_results). Returns each successful exporter's return."""
+        out = []
+        for ex in self.exporters:
+            try:
+                if ex.check_config():
+                    out.append(ex.export(self))
+            except Exception as e:  # keep results.py dependency-light
+                import logging as _logging
+
+                _logging.getLogger("engforge").warning(
+                    f"result exporter {getattr(ex, 'name', ex)!r} failed: {e}"
+                )
+        return out
 
     # --- dataframe over all cases --------------------------------------------
     @property
@@ -119,11 +177,11 @@ class Result(Mapping):
     @property
     def dataframe(self) -> "pandas.DataFrame":
         df = pandas.DataFrame(self.numeric_rows)
-        fmt = getattr(self.system, "format_columns", None)
-        if callable(fmt) and not df.empty:
-            # no bare `except: pass` here — a broken formatter must surface
-            # rather than silently yielding unformatted columns
-            fmt(df)
+        if not df.empty:
+            # pure column formatting — no callback into the system object
+            from engforge.dataframe import format_columns
+
+            format_columns(df)
         return df
 
     # --- legacy mapping contract ----------------------------------------------

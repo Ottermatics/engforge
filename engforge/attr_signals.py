@@ -45,6 +45,9 @@ class SignalInstance(AttributeInstance):
         return self.signal.mode
 
     def as_ref_dict(self) -> dict:
+        if self.target is None or self.source is None:
+            # an end reaches into an empty slot: the signal is out until it is filled
+            return dict(target=None, source=None, signal=None)
         return dict(
             target=self.target,
             source=self.source,

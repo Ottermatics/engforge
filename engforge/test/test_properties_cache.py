@@ -73,7 +73,6 @@ class TestCachedSystemProperty(unittest.TestCase):
         CachedSys._evals = 0
         _ = s.heavy
         n_first = CachedSys._evals
-        s._anything_changed = False
         _ = s.heavy
         _ = s.heavy
         self.assertEqual(CachedSys._evals, n_first)  # served from cache

@@ -1,17 +1,19 @@
 """ """
 
-import pandas, attr, numpy
+import attr, numpy
 from engforge.properties import *
 import attrs
 
-# import matplotlib.pyplot as plt
-pandas.set_option("use_inf_as_na", True)
+# NOTE: engforge used to set the global pandas option `use_inf_as_na` here.
+# It is deprecated (removed in pandas 3.0), warned on every `import engforge`,
+# no engforge code reads pandas NA semantics, and a library has no business
+# mutating the importer's global pandas config.
 
 # Type Checking
 NUMERIC_TYPES = (float, int, numpy.int64, numpy.float64)
 NUMERIC_NAN_TYPES = (float, int, type(None), numpy.int64, numpy.float64)
 STR_TYPES = (str, numpy.string_)
-TABLE_TYPES = (int, float, str, type(None), numpy.int64, numpy.float64)
+TABLE_TYPES = (int, float, str, type(None), numpy.integer, numpy.floating)
 
 
 # TODO: add min / max args & attrs boilerplate

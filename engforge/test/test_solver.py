@@ -186,7 +186,7 @@ class SingleCompSolverTest(unittest.TestCase):
         sccx, sccy, sccz = self.sc.comp.x, self.sc.comp.y, self.sc.comp.z
         vray = [scx, scy, scz, sccx, sccy, sccz]
 
-        o = self.sc.run(**extra)
+        o = self.sc.solve(**extra, revert=True)
 
         # dfray = self.sc.dataframe[['x','y','z','comp_x','comp_y','comp_z']].iloc[0].values
         # self.assertFalse(np.all(dfray==vray),msg=f'{dfray}\n{vray}')
@@ -253,8 +253,8 @@ class SingleCompSolverTest(unittest.TestCase):
             both_match=False,
         )
 
-        H = self.sc.run(**extra, weights={"hght": 1, "obj": 0})["output"][0]
-        V = self.sc.run(**extra, weights={"hght": 0, "obj": 1})["output"][0]
+        H = self.sc.solve(**extra, weights={"hght": 1, "obj": 0}, revert=True)["output"][0]
+        V = self.sc.solve(**extra, weights={"hght": 0, "obj": 1}, revert=True)["output"][0]
 
         self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
         self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
@@ -276,68 +276,21 @@ class SingleCompSolverTest(unittest.TestCase):
         self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
 
     def test_system_eval(self):
-        """check the system solver methods work as expected (objectives are optimized)"""
-        extra = dict(
-            combos="volume,height,min_len,total_*",
-            slv_vars=indep,
-            activate=[],
-            only_active=True,
-            both_match=False,
-        )
+        """eval runs the system at its inputs without solving: solver options are refused and the
+        unknowns stay where they are"""
+        from engforge.problem_context import IllegalArgument
 
-        H = self.sc.eval(**extra, weights={"hght": 1, "obj": 0})
-        V = self.sc.eval(**extra, weights={"hght": 0, "obj": 1})
-
-        self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
-        self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
+        with self.assertRaises(IllegalArgument):
+            self.sc.eval(slv_vars=indep, weights={"hght": 1, "obj": 0})
+        start = (self.sc.x, self.sc.y, self.sc.z)
+        res = self.sc.eval(combos="volume,height,min_len,total_*")
+        row = res.dataframe.iloc[0]
+        self.assertEqual((row["x"], row["y"], row["z"]), start)
+        self.assertEqual((self.sc.x, self.sc.y, self.sc.z), start)
 
 
-# TODO: rewrite these tests
-#     def test_selective_exec(self):
-#         extra = dict(combos='*fun*,goal',ign_combos=['z_sym_eq','*size*','*eff*'])
-#         o = self.sc.execute(**extra)
-#         res = self.test_results(o)
-#         self.test_selection(o,res,extra)
-#
-#     def test_runmtx(self):
-#         extra = dict(budget=[100,500,1000],max_length=[50,100,200])
-#         o = self.sc.run(**extra)
-#         res = self.test_results(o)
-#         df = self.test_dataframe(o)
-#         self.test_selection(o,res,extra)
-#
-#     def test_selective_runmtx(self):
-#         extra = dict(budget=[100,500,1000],max_length=[50,100,200],combos='*fun*,goal',ign_combos=['z_sym_eq','*size*','*eff*'])
-#         o = self.sc.run(**extra)
-#         res = self.test_results(o)
-#         df = self.test_dataframe(o)
-#         self.test_selection(o,res,extra)
-#
-#     def test_run_wildcard(self):
-#         extra = dict(combos='*fun*,goal',ign_combos='*',budget=[100,500,1000],max_length=[50,100,200])
-#         o = self.sc.run(**extra)
-#         res = self.test_results(o)
-#         df = self.test_dataframe(o)
-#         self.test_selection(o,res,extra)
-#
-#     #Checks
-#     def test_dataframe(self,results)->dict:
-#         #print(results)
-#         print(NotImplementedError("#FIXME!"))
-#
-#     def test_selection(self,results,df_res,extra):
-#         #print(results,df_res,extra)
-#         print(NotImplementedError("#FIXME!"))
-#
-#     def test_results(self,results):
-#         Ycon = results['Ycon']
-#         costmg = {k:v for k,v in Ycon.items() if 'cost' in k}
-#         lenmg = {k:v for k,v in Ycon.items() if 'len' in k}
-#
-#         #Test input equivalence of methods
-#         self.assertEqual(len(set(costmg.values())),1)
-#         self.assertEqual(len(set(lenmg.values())),1)
-#
-#         #Test inequality constraints
-#         yvals = (v >= self.inequality_min for v in Ycon.values())
-#         self.assertTrue(all(yvals))
+# NOTE: a block of commented 0.x-era SliderCrank selection/run-matrix tests used
+# to sit here. What they were reaching for is covered live now: the input matrix
+# by test_input_groups.py, selection algebra by SolverRefSelection above and
+# test_problem.py (ref_attrs selection), constraint satisfaction by
+# test_slider_crank.py.

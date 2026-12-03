@@ -13,102 +13,9 @@ class SolverUtilLog(LoggingMixin):
 log = SolverUtilLog()
 
 
-# Objective functions & Utilities
-def f_lin_min(comp, prob, Xref, Yref, weights=None, *args, **kw):
-    """
-    Creates an anonymous function with stored references to comp, Yref, weights, that returns a scipy optimize friendly function of (x, Xref, *a, **kw) x which corresponds to the order of Xref dicts, and the other inputs are up to application.
-
-    :param comp: the comp object
-    :param Xref: a dictionary of reference values for X
-    :param Yref: a dictionary of reference values for Y
-    :param weights: optional weights for Yref
-    :param args: additional positional arguments
-    :param kw: additional keyword arguments
-
-    :return: the anonymous function
-    """
-    from engforge.problem_context import ProblemExec
-
-    # TODO: move these to problem context!!!
-    mult_pos = kw.pop("mult_pos", 1)
-    exp_pos = kw.pop("exp_pos", 1)
-    mult_neg = kw.pop("mult_neg", 1)
-    exp_neg = kw.pop("exp_neg", 1)
-    gam = norm_base = kw.pop("norm_base", 1)
-    inputs = [mult_neg, exp_neg, mult_pos, exp_pos, gam, norm_base]
-    is_lin = all(v == 1 for v in inputs)
-
-    solver_ref = comp.collect_solver_refs()
-    solver_types = solver_ref.get("type", {}).get("solver", {})
-    base_dict = {
-        "comp": comp,
-        "Yref": Yref,
-        "weights": weights,
-        "args": args,
-        "kw": kw,
-    }
-    xkey = "_".join(Xref.keys())
-    ykey = "_".join(Yref.keys())
-    alias_name = kw.pop("alias_name", f"min_X_{xkey}_Y_[{ykey}]")
-
-    vars = list(Xref.keys())  # static x_basis
-    yvar = list(Yref.keys())
-    weights = weights if weights is not None else np.ones(len(Yref))
-
-    def f(x, *rt_a, **rt_kw):
-        # anonymous function
-        # get new values based x de
-        Xnext = {p: xi for p, xi in zip(vars, x)}
-
-        # with revert_X(comp,Xref,Xnext=Xnext):
-        # this will run all signals and updates selected in outer context
-        with ProblemExec(comp, {}, Xnew=Xnext, ctx_fail_new=True) as exc:
-            grp = (yvar, weights)
-            vals, pos, neg = [], [], []
-            for p, n in zip(*grp):
-                ty = solver_types.get(p, None)
-                if (
-                    ty is None
-                    or not hasattr(ty.solver, "kind")
-                    or ty.solver.kind == "min"
-                ):
-                    arry = pos
-                elif ty.solver.kind == "max":
-                    arry = neg
-                else:
-                    comp.warning(f"non minmax obj: {p} {ty.solver.kind}")
-
-                ref = Yref[p]
-                val = eval_ref(ref, ref.comp, prob) * n
-                arry.append(val)
-                vals.append(val)
-
-            if not is_lin:
-                ps = mult_pos * np.array(pos) ** exp_pos
-                # Min-Max Logic
-                if neg:
-                    ns = mult_neg * np.array(neg) ** exp_neg
-                    ns = np.sum(ns)
-                    out = np.sum(ps) ** gam - np.sum(ns) ** gam
-                else:
-                    out = mult_pos * np.sum(ps) ** gam
-
-                if comp.log_level < 5:
-                    comp.debug(f"obj {alias_name}: {x} -> {vals}")
-
-                return out  # n sized normal residual vector
-            else:
-                # the faster linear case
-                if neg:
-                    return np.sum(np.array(pos)) - np.sum(np.array(neg))
-                else:
-                    return np.sum(np.array(pos))
-
-    f.__name__ = f'min_Y_{"_".join(Yref.keys())}_X_{"_".join(Xref.keys())}]'
-
-    return f
-
-
+# Constraints of a problem. Each is ``{"type": "eq" | "ineq", "value": f}`` where ``f()`` reads
+# the constraint off the system as it is now. The problem evaluates them together with its
+# objective, once per x (ProblemExec.solve_min).
 def ref_to_val_constraint(
     system,
     comp,
@@ -134,7 +41,6 @@ def ref_to_val_constraint(
 
     # Function Case
     elif callable(val):
-        # print('ref to val con', val,kind,p)
         if kind == "min":
             fun = lambda comp, prob: p.value(comp, prob) - val(comp, prob)
         else:
@@ -155,112 +61,62 @@ def ref_to_val_constraint(
     if return_ref:
         return ref
 
-    # Make Objective
     return create_constraint(system, comp, Xrefs, contype, ref, ctx, *args, **kwargs)
 
 
-def create_constraint(
-    system, comp, Xref, contype: str, ref, prob, con_args=None, *args, **kwargs
-):
-    """creates a constraint with bounded solver input from a constraint definition in dictionary with type and value. If value is a function it will be evaluated with the extra arguments provided. If var is None, then the constraint is assumed to be not in reference to the comp x vars, otherwise lookups are made to that var.
-
-    Creates F(x_solver:array) such that the current vars of comp are reverted to after the function has returned, which is used directly by SciPy's optimize.minimize
-
-    """
+def create_constraint(system, comp, Xref, contype: str, ref, prob, *args, **kwargs):
+    """one constraint of a problem from the reference `ref` that computes it: ``value()`` is
+    ``ref.value(comp, prob)`` read off the system as it is now"""
     assert contype in (
         "eq",
         "ineq",
     ), f"bad constraint type: {contype}"
 
     if comp.log_level < 5:
-        comp.debug(f"create constraint {contype} {ref} {args} {kwargs}| {con_args}")
+        comp.debug(f"create constraint {contype} {ref} {args} {kwargs}")
 
-    # its a function
-    _fun = lambda *args, **kw: ref.value(*args, **kw)
-    _fun.__name__ = f"const_{contype}_{ref.comp.classname}_{ref.key}"
-    fun = objectify(system, _fun, comp, Xref, prob, *args, **kwargs)
-    cons = {"type": contype, "fun": fun}
-    if con_args:
-        cons["args"] = con_args
-    return cons
+    def value():
+        return ref.value(comp, prob)
+
+    value.__name__ = f"const_{contype}_{ref.comp.classname}_{ref.key}"
+    return {"type": contype, "value": value}
 
 
-# signature in solve: refmin_solve(comp,comp,Xref)
-def objectify(system, function, comp, Xrefs, prob, *args, **kwargs):
-    """converts a function f(comp,slv_info:dict) into a function that safely changes states to the desired values and then runs the function. A function is returend as f(x,*args,**kw)"""
-    from engforge.problem_context import ProblemExec
+def run_minimizer(objective, Xo, vars, constraints=(), **kw):
+    """hand a problem already written as functions of x to scipy: `scipy.optimize.minimize`, or
+    differential evolution over the bounds when ``method="differential_evolution"``
 
-    lvl_name = f'obj_{str(function.__name__.split("<function")[0])}'
-    alias_name = kwargs.pop("alias_name", lvl_name)
-
-    # hello anonymous function
-    def f_obj(x, *rt_args, **rt_kwargs):
-        new_state = {p: x[i] for i, p in enumerate(Xrefs)}
-        # Enter existing problem context
-        with ProblemExec(
-            system, {}, Xnew=new_state, ctx_fail_new=True, level_name=lvl_name
-        ) as exc:
-            out = function(comp, prob)
-
-            if comp.log_level <= 10:
-                comp.debug(f"obj {alias_name}: {x} -> {out}")
-            return out
-
-    if comp.log_level < 3:
-        comp.msg(f"obj setup {function} - > {f_obj}")
-        comp.msg(inspect.getsource(function))
-
-    fo = lambda x, *a, **kw: f_obj(x, prob, *a, **kw)
-    fo.__name__ = f"OBJ_{alias_name}"
-    return fo
-
-
-# TODO: integrate / merge with ProblemExec (all below)
-def refmin_solve(
-    comp,
-    prob,
-    Xref: dict,
-    Yref: dict,
-    Xo=None,
-    weights: np.array = None,
-    ffunc=f_lin_min,
-    **kw,
-):
-    """minimize the difference between two dictionaries of refernces, x references are changed in place, y will be solved to zero, options ensue for cases where the solution is not ideal
-
-    :param Xref: dictionary of references to the x values, or independents
-    :param Yref: dictionary of references to the value of objectives to be minimized
-    :param Xo: initial guess for the x values as a list against Xref order, or a dictionary
-    :param weights: a dictionary of values to weights the x values by, list also ok as long as same length and order as Xref
-    :param reset: if the solution fails, reset the x values to their original state, if true will reset the x values to their original state on failure overiding doset.
-    :param doset: if the solution is successful, set the x values to the solution by default, otherwise follows reset, if not successful reset is checked first, then doset
+    :param objective: f(x) to minimize
+    :param Xo: the starting x, in the order of `vars`
+    :param vars: the names of the unknowns
+    :param constraints: scipy constraint dicts, ``{"type": "eq" | "ineq", "fun": g(x)}``
     """
-    vars = list(Xref.keys())  # static x_basis
+    kw.pop("info", None)  # the constraint names travel with the problem's constraints
+    if kw.get("method") == "differential_evolution":
+        return global_search(objective, Xo, vars, constraints=constraints, **kw)
+    return sciopt.minimize(objective, Xo, constraints=constraints, **kw)
 
-    # The above code is a Python script that includes a TODO comment indicating
-    # that x-normalization needs to be incorporated into the code. The code itself
-    # is not shown, but it likely involves some operations on a variable or data
-    # TODO: incorporate x-normalization (only the Y-weights are applied today)
-    weights = handle_normalize(weights, Xref, Yref)
 
-    # make objective function
-    Fc = ffunc(comp, prob, Xref, Yref, weights)
-    Fc.__name__ = ffunc.__name__
-
-    if Xo is None:
-        Xo = [Xref[p].value() for p in vars]
-
-    elif isinstance(Xo, dict):
-        Xo = [Xo[p] for p in vars]
-
-    # TODO: IO for jacobean and state estimations (complex as function definition, requires learning)
-    comp.debug(f"minimize! {Fc.__name__,Xo,vars,kw}")
-
-    # kw.pop('prob',None)
-    kw.pop("info", None)  # info added from context constraints
-    ans = sciopt.minimize(Fc, Xo, **kw)
-
-    return ans
+def global_search(Fc, Xo, vars, bounds=None, constraints=(), tol=None, options=None, **kw):
+    """`scipy.optimize.differential_evolution` over the problem's bounds, seeded with the current
+    state and polished locally. The engine's SLSQP-style constraint dicts become NonlinearConstraints.
+    """
+    bounds = bounds or [[None, None]] * len(vars)
+    open_ = [v for v, (lo, hi) in zip(vars, bounds) if lo is None or hi is None]
+    if open_:
+        raise ValueError(f"search needs a min and a max on every unknown; missing on {open_}")
+    cons = [
+        sciopt.NonlinearConstraint(c["fun"], 0.0, 0.0 if c["type"] == "eq" else np.inf)
+        for c in constraints or ()
+    ]
+    opts = dict(options or {})
+    if tol is not None:
+        opts.setdefault("tol", tol)
+    lo, hi = np.array(bounds, dtype=float).T
+    x0 = np.clip(np.asarray(Xo, dtype=float), lo, hi)
+    return sciopt.differential_evolution(
+        Fc, bounds=bounds, x0=x0, constraints=cons or (), **opts
+    )
 
 
 def handle_normalize(norm, Xref, Yref):

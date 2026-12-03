@@ -107,14 +107,14 @@ class Slot(ATTR_BASE):
         wide: bool = True,
         dflt_kw: dict = None,
     ):
-        """taking a type of component iterator, defines an interface that can be 'wide' where all items are executed in the same row on `System.run()`.
+        """taking a type of component iterator, defines an interface that can be 'wide' where all items are executed in the same row when a verb (`System.eval()`, `solve()`, ...) runs.
 
-        Conversely if `wide` is false the system will loop over each item as if it was included in System.run(). Multiple ComponentIterators with wide=False will result in a `outer join` of the items.
+        Conversely if `wide` is false the system will loop over each item as if it was one of the verb's inputs. Multiple ComponentIterators with wide=False will result in a `outer join` of the items.
 
         :param none_ok: will allow no component on that item, otherwise will fail
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits
-        :param wide: default is true, will determine if wide dataframe format, or outerproduct format when `System.run()` is called
+        :param wide: default is true, will determine if wide dataframe format, or outerproduct format when a verb is called
         """
         from engforge.components import Component
         from engforge.component_collections import ComponentIter

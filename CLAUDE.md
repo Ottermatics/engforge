@@ -24,7 +24,7 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
    - Properties automatically track dependencies and invalidate when inputs change
 
 4. **Signal-Slot Pattern**: Data flow between components is managed via:
-   - `Signal.define(source, target, mode)`: Defines data flow connections
+   - `Signal.define(target, source, mode)`: Defines data flow connections
    - `Slot.define(ComponentType)`: Defines component mounting points
    - Supports pre/post execution modes and control signals
 
@@ -48,10 +48,20 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 - Provides solver execution with constraint handling
 
 #### Solver Framework (`engforge/solver.py`, `engforge/attr_solver.py`)
-- `SolverMixin`: Core solver capabilities using scipy optimizers
-- `Solver.define(dependent, independent)`: Defines solver equations
-- Constraint system with min/max limits and custom functions
-- Supports multiple solver combos and variable sets
+- Verbs on `System`: `eval()` (inputs, signals, procedures, a row; no solver), `solve()`,
+  `search()` (global optimization), `simulate()` (transients, `dynamics.py`). Each takes `revert=`
+  (what stays afterwards; eval and simulate put the system back, solve and search keep the answer)
+  and `carry=` (where each point starts; steady verbs carry, simulate does not). Each opens its own
+  problem (`ProblemExec(..., root=True)`) and one context per input point, so a verb called from a
+  procedure nests. `run` is gone; the table is in `docs/GUIDE.md`.
+- Declarations: `Solver.declare_var`, `Solver.constraint_equality` / `con_eq`,
+  `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`, selected by `combos=`.
+- `@Solver.procedure(combos=None, mode="pre"|"post"|"both")`: a method the problem runs with the
+  pre signals on every evaluation, or with the post signals at the answer / end of each rate
+  evaluation. Procedures must settle: a second pass of signals and procedures must change nothing.
+  `update()` is an ordinary method the engine never calls.
+- One engine: `ProblemExec` (`problem_context.py`) owns what it changed (a change log, undone
+  exactly on revert); `solver_utils.run_minimizer` / `global_search` call scipy.
 
 #### Attributes System (`engforge/attributes.py`, `engforge/attr_*.py`)
 - `ATTR_BASE`: Base attribute system with dependency tracking
@@ -93,38 +103,23 @@ The framework provides comprehensive data capture through:
 
 All component attributes and system properties are automatically captured into structured DataFrames suitable for analysis and reporting.
 
-## Engineering Domain Libraries
+## Engineering Domain Libraries — NOT IN THIS REPO
 
-### Fluid Mechanics (`engforge/eng/fluid_material.py`)
-- `FluidMaterial`: Base class for fluid property calculations
-- `CoolPropMaterial`: Integration with CoolProp thermodynamic database
-- Built-in materials: Air, Water, Steam, Hydrogen, Oxygen
-- Support for mixtures and ideal gas approximations
+`engforge/eng/*` was **removed** in the 1.0 split. Core engforge is the
+problem-response engine (declarations, solver, dynamics, results) and carries no
+domain physics and no heavy domain dependencies.
 
-### Solid Mechanics (`engforge/eng/solid_materials.py`)
-- `SolidMaterial`: Material property definitions
-- Standard materials: Steel (SS_316, ANSI_4130/4340), Aluminum, Carbon Fiber, Concrete
-- Stress/strain calculations and safety factors
+The domains live in sibling repos, each depending on engforge:
 
-### Thermodynamics (`engforge/eng/thermodynamics.py`)
-- Component models: Compressor, Turbine, Heat Exchanger, Pump
-- Cycle analysis capabilities
-- Heat transfer and pressure drop correlations
+| Domain | Package | What moved there |
+|---|---|---|
+| Fluids / thermo | `engforge-thermo` | `FluidMaterial`, CoolProp materials, compressor/turbine/HX/pump, pipe networks |
+| Structures | `engforge-structures` | beam/FEA (PyNite), section + geometric properties, solid materials |
+| Economics | `engforge-econ` | time value of money, cost categorization/breakdown |
+| Data / reporting sinks | `engforge-data` | database, google sheets/drive, cloud, distributed |
 
-### Structural Analysis (`engforge/eng/structure_beams.py`, `engforge/eng/geometry.py`)
-- Beam analysis with PyNite FEA integration
-- Cross-sectional property calculations
-- Geometric primitives and section properties
-
-### Pipe Networks (`engforge/eng/pipes.py`)
-- Flow network modeling with pressure drop calculations
-- Pump and fitting models
-- System-level flow analysis
-
-### Cost Analysis (`engforge/eng/costs.py`)
-- Engineering economics with time value of money
-- Cost categorization and breakdown analysis
-- Integration with system design parameters
+When a task mentions domain physics, work in that sibling repo (they are separate
+working directories). Do NOT re-add domain code or its deps here.
 
 ## Testing Framework
 
@@ -168,11 +163,11 @@ Located in `examples/air_filter.py`, demonstrates:
 Shows dynamic system analysis with:
 - Time integration using `Time.integrate()`
 - Solver constraints and variable handling
-- Multi-parameter studies with `run()` method
+- Multi-parameter studies: one `simulate()` transient per swept input
 
 ### Analysis and Reporting
 The `Analysis` class provides:
-- System wrapping with additional post-processing
+- System wrapping: `Analysis.run(verb="solve", revert=True, **inputs)` runs a verb, then plots and reports
 - Multiple reporter integration (CSV, Excel, plots)
 - Automated data collection and storage
 
@@ -229,30 +224,26 @@ The project uses a comprehensive CI/CD pipeline that can be validated locally:
 
 #### Common Issues and Solutions
 - **tomllib ImportError**: Fixed with `tomli>=1.2.0;python_version<'3.11'` dependency
-- **SQLAlchemy missing**: Auto-installation will prompt when importing datastores, or install manually with `pip install engforge[database]`
+- **matplotlib/seaborn missing**: plotting is the `[viz]` extra and is imported
+  lazily — core must import without it. Tests that need a figure skip themselves.
 - **Black formatting**: All files should pass formatting checks; use `black ./engforge` to auto-format
 
-#### Optional Dependencies & Auto-Installation
-The project uses modern pyproject.toml optional dependencies with intelligent auto-installation:
+#### Optional Dependencies
+Core deps are deliberately minimal (attrs, numpy, scipy, pandas,
+deepdiff, randomname, termcolor, pyee). There is **no auto-installation** and no
+`engforge.datastores` — storage sinks moved to `engforge-data`.
 
-**Dependency Groups:**
-- **`[database]`**: SQLAlchemy, PostgreSQL, disk caching
-- **`[google]`**: Google Sheets and Drive integration
-- **`[cloud]`**: AWS boto3 integration  
-- **`[distributed]`**: Ray distributed computing
-- **`[all]`**: All optional dependencies combined
+**Extras in this repo:**
+- **`[viz]`**: matplotlib + seaborn (Plot/Trace, DiskPlotReporter)
+- **`[docs]`**: sphinx toolchain
+- **`[dev]`**: black, wheel, sphinx basics
+- **`[all]`**: the three above — this repo only. It intentionally does NOT name
+  the downstream siblings (they depend on engforge; naming them breaks CI when
+  they aren't published).
 
-**Auto-Installation Behavior:**
-- When importing `engforge.datastores`, missing dependencies trigger an auto-install prompt
-- Reads pyproject.toml directly to determine required packages
-- Works in development mode (editable installs) by detecting project root
-- Graceful fallback to manual installation instructions
-
-**Manual Installation:**
 ```bash
-pip install engforge[database,cloud]  # Specific groups
-pip install engforge[all]             # All optional dependencies
-pip install -e .[all]                 # Development mode with all deps
+pip install -e .[all]                 # dev install, everything local
+pip install engforge-thermo           # domain packages, installed directly
 ```
 
 ### Key Files to Understand
@@ -279,11 +270,19 @@ class MySystem(System):
     # Define component slots
     comp: MyComponent = Slot.define(MyComponent)
     
-    # Define data flow
-    set_input = Signal.define('external_param', 'comp.input_value')
-    
-    # Define solver if needed
-    solver = Solver.define('constraint_equation', 'control_variable')
+    # Define data flow (target, source)
+    set_input = Signal.define('comp.input_value', 'external_param')
+
+    # Define the problem: an unknown and a residual driven to zero
+    ctrl = Solver.declare_var('control_variable')
+    balance = Solver.con_eq('residual_property', 0.0)
+
+    # Code a declaration cannot say: runs on every evaluation
+    @Solver.procedure
+    def broadcast(self):
+        ...
+
+MySystem(comp=MyComponent()).solve()   # solve and keep the answer
 ```
 
 The framework emphasizes declarative configuration over imperative programming, extensive use of caching for performance, and clear separation between data flow definition and execution.

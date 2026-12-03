@@ -29,6 +29,13 @@ class DataFrameLog(LoggingMixin):
 log = DataFrameLog()
 
 
+def format_columns(dataframe: "pandas.DataFrame"):
+    """lowercase a frame's column names in place — a pure transform (no system
+    state), so the Result/Case path formats its own frame without a callback
+    into the system object."""
+    dataframe.rename(lambda x: x.lower(), axis="columns", inplace=True)
+
+
 # Dataframe interrogation functions
 def is_uniform(s: pandas.Series):
     a = s.to_numpy()  # s.values (pandas<0.24)
@@ -158,7 +165,9 @@ class DataframeMixin:
         return o
 
     def format_columns(self, dataframe: pandas.DataFrame):
-        dataframe.rename(lambda x: x.lower(), axis="columns", inplace=True)
+        # thin instance shim over the pure helper (kept for back-compat); the
+        # Result path calls the module function directly (no system callback)
+        format_columns(dataframe)
 
     @property
     def dataframe(self):

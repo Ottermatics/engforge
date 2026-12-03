@@ -41,7 +41,6 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
     # Super Special Tabulating Index
     # index = 0  # Not an attr on purpose, we want pandas to provide the index
 
-    _anything_changed: bool = True
     _always_save_data = False
 
     def __getstate__(self):
@@ -54,26 +53,10 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
         return vs
 
     @property
-    def anything_changed(self):
-        """use the on_setattr method to determine if anything changed,
-        also assume that stat_tab could change without input changes"""
-        if not hasattr(self, "_anything_changed"):
-            self._anything_changed = True
-
-        if self._anything_changed or self.always_save_data:
-            if self.log_level <= 5:
-                self.msg(
-                    f"change: {self._anything_changed}| always: {self.always_save_data}"
-                )
-            return True
-        return False
-
-    @property
     def last_context(self):
         """Returns the last context"""
         raise NotImplemented("this should be implemented in the solvable class")
 
-    # TODO: create an intelligent graph informed anything_changed alerting system (pyee?) and trigger solver_cache expirations appropriately
     # @solver_cached #FIXME: not caching correctly
     @property  # FIXME: this is slow
     def dataframe(self):
@@ -97,20 +80,12 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
 
     @property
     def last_result(self):
-        """the Result of the last run — the explicit owner of cases/rows
+        """the Result of the last run / solve / simulate / search on this system
         (tabulation lives in engforge/results.py, not on the object).
 
         `result.cases[i].dataframe` is one input-point's rows;
         `result.dataframe` is the whole run. `self.dataframe` remains as the
-        combined-frame convenience view.
-
-        `simulate()` evaluates on a COPY of the system, so its context is never
-        attached here — it hands its Result back explicitly (`_last_result`),
-        which takes precedence so "where did my rows go" has one answer
-        regardless of which entry point produced them."""
-        res = getattr(self, "_last_result", None)
-        if res is not None:
-            return res
+        combined-frame convenience view."""
         ctx = getattr(self, "last_context", None)
         return getattr(ctx, "result", None) if ctx is not None else None
 
@@ -235,31 +210,8 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
         return __system_properties
 
     @classmethod
-    def cls_property_dependencies(cls):
-        """{property_name: set(self-read chains)} for this class — the static
-        dependency structure of each @system_property getter.
-
-        Scanned from bytecode ONCE per class and cached on the class, so the
-        problem graph is assembled per run without re-scanning. Computed at
-        class-compile (pre_compile), i.e. at startup."""
-        key = f"_{cls.__name__}_prop_deps"
-        cached = cls.__dict__.get(key)
-        if cached is not None:
-            return cached
-        from engforge.problem_graph import read_chains
-
-        out = {}
-        for pname, prop in cls.system_properties_classdef().items():
-            fget = getattr(prop, "fget", None)
-            out[pname] = read_chains(fget) if fget is not None else set()
-        setattr(cls, key, out)
-        return out
-
-    @classmethod
     def pre_compile(cls):
-        """class compile hook (startup): cache the static property dependency
-        structure, and force always-save if any @system_property is stochastic."""
-        cls.cls_property_dependencies()  # scan + cache the dep graph structure
+        """class compile hook (startup): force always-save if any @system_property is stochastic."""
         if any([v.stochastic for k, v in cls.system_properties_classdef(True).items()]):
             log.info(f"setting always save on {cls.__name__}")
             cls._always_save_data = True

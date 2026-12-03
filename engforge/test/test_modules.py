@@ -1,24 +1,12 @@
-import pathlib
+"""Import smoke tests: every core module must import with CORE deps only.
 
-testpath = pathlib.Path(__file__).parent.absolute()
+Deliberately imports nothing optional (no matplotlib/seaborn) — the point is to
+catch a core module that grew an eager import of an extra.
+"""
 
-import logging
-
-log = logging.getLogger("neptunya-test")
-
-import sys
-
-
-from matplotlib import pylab
-import numpy as n
 import unittest
 
 import engforge
-
-
-import copy, traceback
-import random, json
-import time
 
 
 class ImportTest(unittest.TestCase):
@@ -36,12 +24,6 @@ class ImportTest(unittest.TestCase):
     def test_import_configuration(self):
         import engforge.configuration
 
-    def test_import_data(self):
-        import engforge.datastores.data
-
-    # def test_import_gdocs(self):
-    #     import engforge.datastores.gdocs
-
     def test_import_locations(self):
         import engforge.locations
 
@@ -49,10 +31,8 @@ class ImportTest(unittest.TestCase):
         import engforge.logging
 
     def test_import_plotting(self):
+        # must import without matplotlib/seaborn installed (lazy viz loader)
         import engforge.attr_plotting
-
-    # def test_import_process(self):
-    #     import engforge.process
 
     def test_import_patterns(self):
         import engforge.patterns

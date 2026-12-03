@@ -93,7 +93,7 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, compstart)  # no signals transfering input
 
         log.warning(f"test signals: {sysstart} {compstart}| {outsys} {outcomp}")
-        with ProblemExec(self.system, {}, post_exec=True, pre_exec=True) as pbx:
+        with ProblemExec(self.system, {}) as pbx:
             sysend = self.system.input
             compend = self.system.comp.input
             self.assertEqual(sysend, compend)  # signals should work as defined
@@ -119,7 +119,7 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, sysend)  # output should change
 
     def test_input_and_run(self):
-        self.system.run(**{"comp.aux": 5, "comp.comp.aux": 6})
+        self.system.solve(**{"comp.aux": 5, "comp.comp.aux": 6}, revert=True)
         self.assertEqual(len(self.system.dataframe), 1, f"wrong run config")
         self.assertEqual(set(self.system.dataframe["comp.aux"]), set([5]))
         self.assertEqual(set(self.system.dataframe["comp.comp.aux"]), set([6]))

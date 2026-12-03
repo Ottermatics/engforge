@@ -111,7 +111,7 @@ class TestAnalysisCli(unittest.TestCase):
         an = mk_analysis()
         out = an.cli(["--set", "a=7.0", "--no-plots"])
         self.assertEqual(out["input_sets"][0]["a"], 7.0)
-        # the run RECORDS a=7 then reverts the live system (default revert_last)
+        # the run RECORDS a=7 then puts the live system back (Analysis.run reverts by default)
         df = an.system.last_context.result.dataframe
         self.assertTrue((df["a"] == 7.0).all())
         self.assertEqual(an.system.a, 2.0)
@@ -147,6 +147,17 @@ class TestAnalysisCli(unittest.TestCase):
         an = mk_analysis()
         out = an.cli(["--list-inputs"])
         self.assertIsNone(out)
+
+    def test_verb_and_keep_from_the_file(self):
+        # round 3 of the P4 review: a "verb" or "revert" key in the settings section collided with
+        # Analysis.run's own keyword arguments (TypeError); the command line still wins
+        an = mk_analysis()
+        path = write_json({"inputs": {"a": [7.0]}, "settings": {"verb": "eval", "revert": False}})
+        out = an.cli(["--input-json", path, "--no-plots"])
+        self.assertEqual(out["input_sets"][0]["a"], 7.0)
+        self.assertEqual(an.system.a, 7.0)  # revert=False from the file kept it
+        an2 = mk_analysis()
+        an2.cli(["--input-json", path, "--verb", "solve", "--no-plots"])  # the flag overrides
 
 
 if __name__ == "__main__":

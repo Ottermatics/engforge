@@ -1,4 +1,4 @@
-"""Pure input-matrix expansion for `run()`/`sim_matrix` — the engforge 1.0 run
+"""Pure input-matrix expansion for `run()`/`simulate()` — the engforge 1.0 run
 input layer (the MAP cycle element; see docs/ENGFORGE_1.0.md Part IV).
 
 Three input forms ride the one kwargs channel:

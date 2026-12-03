@@ -1,13 +1,11 @@
-"""Contract tests for the explicit state/result structures:
-SystemState (engforge/state.py) and Result/Case (engforge/results.py).
-"""
+"""Contract tests for Result/Case (engforge/results.py)."""
 
+import math
 import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.properties import system_property
 from engforge.problem_context import ProblemExec
-from engforge.state import SystemState
 from engforge.results import Result, Case
 
 
@@ -30,48 +28,10 @@ def mk():
     return Sys(comp=Inner())
 
 
-class TestSystemState(unittest.TestCase):
-    def test_capture_apply_roundtrip(self):
-        s = mk()
-        with ProblemExec(s, {}, level_name="t") as px:
-            st = SystemState.capture(px)
-            s.a = 99.0
-            s.comp.y = 42.0
-            st.apply(px)
-            self.assertEqual(s.a, 2.0)
-            self.assertEqual(s.comp.y, 1.0)
-
-    def test_updated_point_applies_dotted(self):
-        s = mk()
-        with ProblemExec(s, {}, level_name="t") as px:
-            st = SystemState.capture(px).updated({"a": 5.0, "comp.y": 7.0})
-            st.apply(px)
-            self.assertEqual(s.a, 5.0)
-            self.assertEqual(s.comp.y, 7.0)
-
-    def test_time_restore_is_optional(self):
-        s = mk()
-        with ProblemExec(s, {}, level_name="t") as px:
-            st = SystemState.capture(px)
-            px.sesh._time = 3.3
-            st.apply(px)  # fields only
-            self.assertEqual(px.sesh._time, 3.3)
-            st.apply(px, restore_time=True)  # episode restore
-            self.assertEqual(px.sesh._time, st.time)
-
-    def test_diff(self):
-        a = SystemState({"x": 1.0, "y": 2.0}, time=0.0)
-        b = SystemState({"x": 1.0, "y": 3.0}, time=1.0)
-        d = a.diff(b)
-        self.assertIn("y", d)
-        self.assertIn("<time>", d)
-        self.assertNotIn("x", d)
-
-
 class TestResultCases(unittest.TestCase):
     def test_run_returns_cases_with_disjoint_rows(self):
         s = mk()
-        s.run(a=[1, 2, 3], revert_last=False, revert_every=False)
+        s.eval(a=[1, 2, 3], revert=False)
         res = s.last_context.result
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 3)
@@ -81,7 +41,7 @@ class TestResultCases(unittest.TestCase):
 
     def test_mapping_compat(self):
         s = mk()
-        out = s.run(a=[1, 2], revert_last=False, revert_every=False)
+        out = s.eval(a=[1, 2], revert=False)
         self.assertIn(0, out["output"])
         self.assertEqual(out["input_sets"][0]["a"], 1)
         self.assertEqual(len(out["input_sets"]), 2)
@@ -119,17 +79,26 @@ class TestSparseRecording(unittest.TestCase):
         self.assertEqual(dense[2]["a"], 4.0)
         self.assertEqual(dense[2]["b"], 3.0)
 
+    def test_a_value_that_disappears_is_not_carried_forward(self):
+        c = Case()
+        c.record_sparse({"a": 1.0, "part.gain": 3.0})
+        c.record_sparse({"a": 2.0})  # the slot was emptied: its columns are gone
+        c.record_sparse({"a": 3.0, "part.gain": 5.0})
+        dense = c.dense_rows
+        self.assertTrue(math.isnan(dense[1]["part.gain"]))
+        self.assertEqual(dense[2]["part.gain"], 5.0)
+
     def test_sparse_run_matches_dense_run(self):
         """a sparse run's reconstructed frame equals the 'all' frame on the
         same input matrix, and its stored rows carry strictly fewer values"""
         import pandas
 
         s1 = mk()
-        s1.run(a=[1.0, 2.0], revert_last=False, revert_every=False)
+        s1.eval(a=[1.0, 2.0], revert=False)
         df_all = s1.last_context.result.dataframe
 
         s2 = mk()
-        s2.run(a=[1.0, 2.0], save_mode="sparse", revert_last=False, revert_every=False)
+        s2.eval(a=[1.0, 2.0], save_mode="sparse", revert=False)
         res = s2.last_context.result
         cases = [c for c in res.cases if c.rows]
         dense = pandas.concat(
@@ -170,12 +139,11 @@ class TestSimulateResult(unittest.TestCase):
         from engforge._testing_components import SpringMass
 
         s = SpringMass()
-        df = s.simulate(dt=0.01, endtime=0.2)
-        res = s.last_result
-        self.assertIsNotNone(res)  # was None before: rows were unreachable
+        res = s.simulate(dt=0.01, endtime=0.2)
+        self.assertIs(s.last_result, res)
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 1)  # one episode, one case
-        self.assertEqual(len(cases[0].rows), len(df))
+        self.assertEqual(len(cases[0].rows), len(res.dataframe))
 
     def test_sparse_episode_stores_fewer_cells(self):
         from engforge._testing_components import SpringMass
@@ -184,7 +152,7 @@ class TestSimulateResult(unittest.TestCase):
         shapes = {}
         for mode in ("all", "sparse"):
             s = SpringMass()
-            df = s.simulate(dt=0.01, endtime=0.5, save_mode=mode)
+            df = s.simulate(dt=0.01, endtime=0.5, save_mode=mode).dataframe
             case = [c for c in s.last_result.cases if c.rows][0]
             counts[mode] = sum(len(r) for r in case.rows.values())
             shapes[mode] = df.shape
@@ -224,13 +192,7 @@ class TestSaveModes(unittest.TestCase):
     def run_mode(self, mode, solve=True):
         s = SolvedSys(comp=Inner())
         kw = dict(combos="w", slv_vars="*") if solve else {}
-        s.run(
-            a=[1.0, 2.0],
-            save_mode=mode,
-            revert_last=False,
-            revert_every=False,
-            **kw,
-        )
+        s.solve(a=[1.0, 2.0], save_mode=mode, **kw)
         return s.last_result.dataframe
 
     def test_every_mode_runs(self):

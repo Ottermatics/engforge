@@ -174,32 +174,8 @@ class Test(unittest.TestCase):
         self.assertListEqual(l1, l2)
 
 
-# TODO: move these to reporting
-# def file_in_format(self, fileextension, path=True):
-#     fille = "{}.{}".format(self.test_file_name, fileextension)
-#     if path:
-#         path = os.path.join(self.test_dir, fille)
-#         return path
-#     else:
-#         return fille
-#     def test_table_to_csv(self):
-#         pass
-#         print('saving '+self.file_in_format('xlsx'))
-#         self.test_config.save_csv(self.file_in_format('csv'))
-#         self.assertIn(self.file_in_format('csv',False), os.listdir(self.test_dir))
-
-#
-#     def test_table_to_excel(self):
-#         pass
-#         #print('saving '+self.file_in_format('xlsx'))
-#         #self.test_config.save_excel(self.file_in_format('xlsx'))
-#         #self.assertIn(self.file_in_format('xlsx',False),os.listdir(self.test_dir))
-#
-#     def test_table_to_gsheets(self):
-#         pass
-#
-#     def test_table_to_db(self):
-#         pass
+# Serialization (csv/excel/gsheets/db) is NOT core: it lives behind the
+# Result/ResultExporter seam (see test_result_exporter.py) and in engforge-data.
 
 
 @forge

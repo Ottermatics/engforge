@@ -31,20 +31,20 @@ def mk():
     return Toy(comp=Inner())
 
 
-RUNKW = dict(revert_last=False, revert_every=False)
+RUNKW = dict(revert=False)
 
 
 class TestDefaults(unittest.TestCase):
     def test_default_run_one_point(self):
         t = mk()
-        r = t.run(**RUNKW)
+        r = t.eval(**RUNKW)
         self.assertEqual(list(r["output"].keys()), [0])
         self.assertEqual(r["input_sets"][0], {})
         self.assertEqual(len(t.dataframe), 1)
 
     def test_custom_scalar_and_dotted(self):
         t = mk()
-        r = t.run(a=2, **{"comp.y": 3}, **RUNKW)
+        r = t.eval(a=2, **{"comp.y": 3}, **RUNKW)
         self.assertEqual(len(r["input_sets"]), 1)
         df = t.dataframe
         self.assertEqual(len(df), 1)
@@ -52,7 +52,7 @@ class TestDefaults(unittest.TestCase):
 
     def test_backcompat_product(self):
         t = mk()
-        r = t.run(a=[1, 2], b=[1, 2, 3], **RUNKW)
+        r = t.eval(a=[1, 2], b=[1, 2, 3], **RUNKW)
         self.assertEqual(len(r["input_sets"]), 6)
         self.assertEqual(len(t.dataframe), 6)
         pts = {(p["a"], p["b"]) for p in r["input_sets"].values()}
@@ -62,13 +62,13 @@ class TestDefaults(unittest.TestCase):
 class TestGroups(unittest.TestCase):
     def test_group_zips(self):
         t = mk()
-        r = t.run(**{"a,b": [(1, 2), (3, 4)]}, **RUNKW)
+        r = t.eval(**{"a,b": [(1, 2), (3, 4)]}, **RUNKW)
         pts = sorted((p["a"], p["b"]) for p in r["input_sets"].values())
         self.assertEqual(pts, [(1, 2), (3, 4)])  # 2 rows, NOT 4
 
     def test_group_crosses_list(self):
         t = mk()
-        r = t.run(**{"a,b": [(1, 2), (3, 4)], "c": [10, 20]}, **RUNKW)
+        r = t.eval(**{"a,b": [(1, 2), (3, 4)], "c": [10, 20]}, **RUNKW)
         pts = sorted((p["a"], p["b"], p["c"]) for p in r["input_sets"].values())
         self.assertEqual(
             pts, [(1, 2, 10), (1, 2, 20), (3, 4, 10), (3, 4, 20)]
@@ -76,7 +76,7 @@ class TestGroups(unittest.TestCase):
 
     def test_group_times_group(self):
         t = mk()
-        r = t.run(
+        r = t.eval(
             **{"a,b": [(1, 2), (3, 4)], "c,comp.y": [(1, 0), (2, 1), (3, 2)]},
             **RUNKW,
         )
@@ -87,14 +87,14 @@ class TestGroups(unittest.TestCase):
 
     def test_group_dotted_subkeys(self):
         t = mk()
-        r = t.run(**{"a,comp.y": [(1, 5), (2, 6)]}, **RUNKW)
+        r = t.eval(**{"a,comp.y": [(1, 5), (2, 6)]}, **RUNKW)
         df = t.dataframe
         self.assertEqual(sorted(df["comp.y"].tolist()), [5, 6])
         self.assertEqual(sorted(df["a"].tolist()), [1, 2])
 
     def test_single_bare_row_promoted(self):
         t = mk()
-        r = t.run(**{"a,b": (7, 8)}, **RUNKW)
+        r = t.eval(**{"a,b": (7, 8)}, **RUNKW)
         self.assertEqual(len(r["input_sets"]), 1)
         self.assertEqual((r["input_sets"][0]["a"], r["input_sets"][0]["b"]), (7, 8))
 
@@ -102,25 +102,25 @@ class TestGroups(unittest.TestCase):
 class TestGroupErrors(unittest.TestCase):
     def test_unequal_row_length(self):
         with self.assertRaises(AssertionError):
-            mk().run(**{"a,b": [(1, 2), (3,)]}, **RUNKW)
+            mk().eval(**{"a,b": [(1, 2), (3,)]}, **RUNKW)
 
     def test_duplicate_subkey_across_inputs(self):
         with self.assertRaises(AssertionError):
-            mk().run(**{"a,b": [(1, 2)], "a": [1]}, **RUNKW)
+            mk().eval(**{"a,b": [(1, 2)], "a": [1]}, **RUNKW)
 
     def test_bad_subkey_name(self):
         with self.assertRaises(AssertionError):
-            mk().run(**{"a,nope": [(1, 2)]}, **RUNKW)
+            mk().eval(**{"a,nope": [(1, 2)]}, **RUNKW)
 
     def test_bad_dotted_subkey(self):
         with self.assertRaises(AssertionError):
-            mk().run(**{"a,wrong.y": [(1, 2)]}, **RUNKW)
+            mk().eval(**{"a,wrong.y": [(1, 2)]}, **RUNKW)
 
 
 class TestSequence(unittest.TestCase):
     def test_sequence_rows_cross_and_override(self):
         t = mk()
-        r = t.run(
+        r = t.eval(
             a=[1, 2], sequence=[{"b": 1}, {"b": 2}, {"a": 9, "b": 3}], **RUNKW
         )
         pts = sorted((p["a"], p["b"]) for p in r["input_sets"].values())
@@ -129,15 +129,15 @@ class TestSequence(unittest.TestCase):
 
     def test_sequence_now_validated(self):
         with self.assertRaises(AssertionError):
-            mk().run(a=[1], sequence=[{"nope": 1}], **RUNKW)
+            mk().eval(a=[1], sequence=[{"nope": 1}], **RUNKW)
         with self.assertRaises(AssertionError):
-            mk().run(a=[1], sequence=[{"b": object()}], **RUNKW)
+            mk().eval(a=[1], sequence=[{"b": object()}], **RUNKW)
 
 
 class TestComponentValues(unittest.TestCase):
     def test_component_in_group(self):
         t = mk()
-        r = t.run(**{"comp,a": [(Inner(y=1.0), 10.0), (Inner(y=2.0), 20.0)]}, **RUNKW)
+        r = t.eval(**{"comp,a": [(Inner(y=1.0), 10.0), (Inner(y=2.0), 20.0)]}, **RUNKW)
         self.assertEqual(len(r["input_sets"]), 2)
         df = t.dataframe
         self.assertEqual(sorted(df["comp.y"].tolist()), [1.0, 2.0])

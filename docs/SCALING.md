@@ -1,10 +1,16 @@
 # engforge — Scaling & the Size Problem (2026-10-19)
 
+> **HISTORICAL (2026-10-19) — read as a research note, not as current state.**
+> Written before the 1.0 extraction. Since then: the `distributed` extra and all
+> storage sinks moved OUT of core to `engforge-data` (so references here to
+> `pyproject.toml`'s `distributed` extra and to `datastores/gdocs.py` no longer
+> resolve), and scaling is not in 1.0 scope. The measurements and the market
+> section stand on their own; the module/dependency geography does not.
+
 *Companion to `ENGFORGE_1.0.md`. Parallel execution, Ray leverage, results-at-scale, and the honest
 commercial potential of a cloud offering. Everything in §2–§5 is **measured on this repo** (probe
-scripts ran against `engforge_1.0`, env `pace`: ray 2.59.0 + cloudpickle 3.1.2 installed; the
-`distributed` extra already exists in `pyproject.toml:84` with a stale `~=2.35` pin). §7 is sourced
-market research (2026-10-19). Treat unverified revenue estimates as order-of-magnitude.*
+scripts ran against `engforge_1.0`, env `pace`: ray 2.59.0 + cloudpickle 3.1.2 installed). §7 is
+sourced market research (2026-10-19). Treat unverified revenue estimates as order-of-magnitude.*
 
 ---
 
@@ -76,8 +82,9 @@ probe-F pattern makes the stochastic point cacheable by keying on `(inputs…, s
 ### 4.3 Actors — the Part X worst cases, dissolved
 A **CFD/FEA black box as a Ray actor**: the mesh/solution/preconditioner lives *inside* the actor
 between calls (warm restarts); only plain data (BCs in, forces out) crosses the boundary. This
-*dissolves* the opaque-state problem — state that never crosses the boundary never needs
-`capture_state`/`apply_state`. Placement groups give the actor its MPI cores; the engforge component
+*dissolves* the opaque-state problem — state that never crosses the boundary never needs to be
+snapshotted (the `capture_state`/`apply_state` hooks built for that were removed in 1.0, unused).
+Placement groups give the actor its MPI cores; the engforge component
 stays a thin picklable proxy whose property calls `actor.evaluate.remote(...)`. An **MPC controller
 actor** holds its compiled plan + last trajectory (warm starts) the same way. "A node may itself be a
 Problem" (Part X.4) gets a concrete runtime: *a node may be an actor hosting a Problem.*

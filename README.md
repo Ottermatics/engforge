@@ -42,7 +42,7 @@ solver glue or MDAO boilerplate.
 3. **Composition** — components mount into systems through **slots**; **signals** push values between
    them; a system is just a component that owns others.
 4. **The solve** — you declare solver **variables**, **constraints** (residuals driven to zero), and
-   **objectives**. `run()` assembles the active set and solves it.
+   **objectives**. `solve()` assembles the active set and solves it.
 5. **Results** — a run returns a `Result` that owns its rows; render it as a pandas `DataFrame`. The
    model objects stay clean — results live with the run, not smeared across the components.
 
@@ -59,9 +59,10 @@ solver glue or MDAO boilerplate.
 | `Solver.constraint_equality / constraint_inequality` | residuals the solver drives to zero (balances) and bounds |
 | `Solver.objective(...)` | a quantity to minimize or maximize |
 | `Time.integrate(var, rate)` | make a variable a dynamic state for transient runs |
-| **combos** | the selection lever — tag declarations and pick them at `run(combos=...)` to **re-scope** one model (design vs. off-design, …) without rewriting it |
-| `run(**inputs)` → `Result` | assemble the active problem, solve, sweep an input matrix, return tabulated results |
-| `Analysis` | wrap a system with post-processing, plots, and reporters |
+| `@Solver.procedure` | a method the problem runs on every evaluation (a fan-out, a black-box call, a nested solve) |
+| **combos** | the selection lever — tag declarations and pick them at `solve(combos=...)` to **re-scope** one model (design vs. off-design, …) without rewriting it |
+| `eval` / `solve` / `search` / `simulate` → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. Each takes `revert=` (what stays on the system afterwards) and `carry=` (where each point of a sweep starts), and each is its own problem, so they nest |
+| `Analysis` | wrap a system with derived results, plots, and reporters |
 
 **Problem types this expresses:** feed-forward design studies · balanced networks (jet engines, pipe
 nets, drivetrains) · coupled multidisciplinary fixed points (aero↔structure) · multipoint / multi-site
@@ -92,9 +93,9 @@ class Tank(System):
     fill = Solver.constraint_equality("volume", "target_volume")  # drive volume - target -> 0
 
 tank = Tank()
-result = tank.run(revert_last=False, revert_every=False)
+result = tank.solve()             # solve, and keep the answer on the object
 print(tank.height, tank.volume)   # 5.0  10.0
-result.dataframe                  # the run, tabulated
+result.dataframe                  # the solve, tabulated
 ```
 
 Change `Solver.constraint_equality` to a `Solver.objective`, add a slot for a pump, sweep
@@ -109,19 +110,23 @@ pip install git+https://github.com/Ottermatics/engforge.git
 
 ## Learn more
 
-- **[Guide](docs/GUIDE.md)** — running models: input matrices and jointly-varying groups, `save_mode`,
-  the `Result` object, change events, and the command-line entry point.
-- **[Tutorials](docs/TUTORIALS.md)** — step-by-step walkthroughs end to end.
+- **[Guide](docs/GUIDE.md)** — running models: the verbs and what they leave on the system,
+  procedures, input matrices and jointly-varying groups, `save_mode`, the `Result` object, and the
+  command-line entry point.
 - **Runnable examples** — by path:
 
   | file | shows |
   |---|---|
+  | [`examples/verbs.py`](examples/verbs.py) | `eval` / `solve` / `search` / `simulate`, `revert` and `carry`, a solve inside a procedure |
   | [`examples/air_filter.py`](examples/air_filter.py) | throttle sweep, signals, a solver balance, plotting |
-  | [`examples/spring_mass.py`](examples/spring_mass.py) | dynamics via `Time.integrate`; `simulate` vs `sim_matrix` |
+  | [`examples/spring_mass.py`](examples/spring_mass.py) | dynamics via `Time.integrate`; one `simulate` per swept input |
   | [`examples/transient_control.py`](examples/transient_control.py) | a PID controller as a component; grouped inputs |
   | [`examples/field_area.py`](examples/field_area.py) | constrained optimization with objectives |
   | [`examples/design_offdesign.py`](examples/design_offdesign.py) | one model, re-scoped by combos |
+  | [`examples/balanced_network.py`](examples/balanced_network.py) | a procedure broadcasting unknowns over a collection |
 
-- **[Design (engforge 1.0)](docs/ENGFORGE_1.0.md)** — the forward-looking engine architecture and the
-  record of what has landed.
+- **[Ideas](docs/IDEAS.md)** — what is designed but not built yet (ref addresses and the state
+  vector, item broadcast, arrays, units, …) and the ledger of every 1.0 idea: in, shelved or dropped,
+  and why.
+- **[Design record (engforge 1.0)](docs/ENGFORGE_1.0.md)** — the history of the 1.0 rework.
 - **[API docs](https://ottermatics.github.io/engforge/)**

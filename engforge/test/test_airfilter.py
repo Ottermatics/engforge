@@ -17,9 +17,17 @@ from engforge._testing_components import *
 
 from scipy.optimize import curve_fit, least_squares
 import numpy as np
-from matplotlib.pyplot import *
 
 import attrs
+
+# plotting is an optional extra ([viz]); flow_curve() needs it at call time
+try:
+    import matplotlib  # noqa: F401
+    import seaborn  # noqa: F401
+
+    HAS_VIZ = True
+except ImportError:
+    HAS_VIZ = False
 
 
 class TestFilterSystem(unittest.TestCase):
@@ -28,9 +36,10 @@ class TestFilterSystem(unittest.TestCase):
 
     def test_plot(self):
         N = 10
-        self.af.run(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*")
-        fig = self.af.flow_curve()
-        self.assertIsNotNone(fig)
+        self.af.solve(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*", revert=True)
+        if HAS_VIZ:
+            fig = self.af.flow_curve()
+            self.assertIsNotNone(fig)
 
         df = self.af.dataframe
         self.assertEqual(df.shape[0], N)
@@ -46,6 +55,7 @@ class TestFilterSystem(unittest.TestCase):
         self.assertEqual(df.shape[1], len(dfc) + dfv.shape[1])
 
 
+@unittest.skipUnless(HAS_VIZ, "stored-plot capture requires the [viz] extra")
 class TestAnalysis(unittest.TestCase):
     def setUp(self):
         self.af = AirFilterAnalysis()
@@ -61,31 +71,5 @@ class TestAnalysis(unittest.TestCase):
         self.assertIsNotNone(ofig)
 
 
-# #Run the system
-# from matplotlib.pylab import *
-#
-#
-#
-# fan = Fan()
-# filt = Filter()
-# af = Airfilter(fan=fan,filt=filt)
-#
-# change_all_log_levels(af,20) #info
-#
-# af.run(throttle=list(np.arange(0.1,1.1,0.1)),combos='*')
-#
-# df = af.dataframe
-#
-# fig,(ax,ax2) = subplots(2,1)
-# ax.plot(df.throttle*100,df.w,'k--',label='flow')
-# ax2.plot(df.throttle*100,df.filt_dp_filter,label='filter')
-# ax2.plot(df.throttle*100,df.dp_parasitic,label='parasitic')
-# ax2.plot(df.throttle*100,df.fan_dp_fan,label='fan')
-# ax.legend(loc='upper right')
-# ax.set_title('flow')
-# ax.grid()
-# ax2.legend()
-# ax2.grid()
-# ax2.set_title(f'pressure')
-# ax2.set_xlabel(f'throttle%')        dfv = self.af.dataframe_variants
-# self.assertEqual(dfv.shape[0],N)
+# A runnable version of this model (with plots + reporters) lives in
+# examples/air_filter.py

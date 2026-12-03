@@ -1,3 +1,13 @@
+"""Constrained optimization in its smallest honest form: fence the largest
+rectangle a budget buys.
+
+Two declared unknowns (`x`, `y`), one inequality (`remaining_budget >= 0`), one
+objective (`area`, maximized) — and a SECOND objective tagged `combos="fence"`,
+so one tag swaps which quantity the same model optimizes. That tag is the
+cheapest demonstration of the selection algebra: combos decides which
+declarations exist in this run's problem.
+"""
+
 from engforge import *
 
 
@@ -35,12 +45,16 @@ class SimpleField(System):
 
 if __name__ == "__main__":
     sf = SimpleField()
-    sf.run(slv_vars="*")
+    res = sf.solve(slv_vars="*", revert=True)
     assert sf.x == 1  # keep original
     assert sf.y == 1  # keep original
 
-    ans = sf.dataframe.iloc[0]
+    ans = res.dataframe.iloc[0]  # the answer is in the Result the verb returns
     assert abs(ans.x - 25) < 0.001
     assert abs(ans.y - 50) < 0.001
     assert abs(ans.area - 1250) < 0.001
     assert abs(ans.remaining_budget) < 0.001
+    print(
+        f"OK: area {ans.area:.1f} at x={ans.x:.1f}, y={ans.y:.1f} "
+        f"(budget spent to {abs(ans.remaining_budget):.2e}); inputs unchanged."
+    )
