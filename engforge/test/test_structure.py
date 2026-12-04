@@ -4,6 +4,8 @@ sweep, by hand or by a procedure, and collections that change behind the change 
 import logging
 import unittest
 
+from engforge.problem_graph import graph
+
 import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
@@ -119,14 +121,17 @@ class Gauge(Component):
 
 @forge
 class Leaning(DynamicComponent):
-    """its stiffness comes partly from another component"""
+    """its stiffness comes partly from another component, which it holds in its own slot (the rig
+    holds the same gauge: one component, two holders)"""
+
+    gauge = Slot.define(Gauge)
 
     def create_state_matrix(self, **kwargs) -> np.ndarray:
-        k = self.K + self.parent.gauge.offset
+        k = self.K + self.gauge.offset
         return np.array([[0, 1], [-k / self.M, -self.b / self.M]])
 
     def create_state_constants(self, **kwargs) -> np.ndarray:
-        k = self.K + self.parent.gauge.offset
+        k = self.K + self.gauge.offset
         return np.array([0, k * self.x0 / self.M])
 
 
@@ -134,6 +139,11 @@ class Leaning(DynamicComponent):
 class LeanRig(System):
     comp = Slot.define(Leaning)
     gauge = Slot.define(Gauge)
+
+
+def lean_rig(K=10.0):
+    gauge = Gauge()
+    return LeanRig(comp=Leaning(K=K, gauge=gauge), gauge=gauge)
 
 
 def narrow():
@@ -252,7 +262,7 @@ class TestBuilds(unittest.TestCase):
             s.cells.data["n"] = late  # nothing sees this
             s.cell = Cell()  # and this rebuilds the problem
             px.compile()
-            self.assertIs(late.parent, s.cells)
+            self.assertEqual(graph.holders(late), [s.cells])
             with ProblemExec(s, {}, level_name="inner") as inner:
                 late.v = 55.0
                 inner.exit_and_revert()
@@ -263,8 +273,7 @@ class TestBuilds(unittest.TestCase):
         s.cells["p"] = Cell(v=1.0)
         with ProblemExec(s, {}) as px:
             self.assertIn("cells.p.v", px.sesh.all_system_references)
-            s.cells.wide = False
-            px.check_membership()
+            s.cells.wide = False  # a setting that is structure: it reports itself
             px.compile()
             self.assertNotIn("cells.p.v", px.sesh.all_system_references)
             self.assertIn("cells.v", px.sesh.all_system_references)
@@ -297,7 +306,7 @@ class TestTransients(unittest.TestCase):
         self.assertEqual((first.rate, second.rate), (1.0, 3.0))
 
     def test_matrices_follow_a_parameter_of_another_component(self):
-        rig = LeanRig(comp=Leaning(K=10.0), gauge=Gauge())
+        rig = lean_rig(K=10.0)
         res = rig.simulate(dt=0.01, endtime=5.0, **{"gauge.offset": [0.0, 390.0, 0.0]})
         ends = [float(c.dataframe["comp.x"].iloc[-1]) for c in res.cases]
         self.assertAlmostEqual(ends[0], 0.495631, places=5)  # K = 10
@@ -305,8 +314,8 @@ class TestTransients(unittest.TestCase):
         self.assertAlmostEqual(ends[2], 0.495631, places=5)
 
     def test_a_parameter_changed_between_building_a_problem_and_entering_it(self):
-        comp = Leaning(K=10.0)
-        rig = LeanRig(comp=comp, gauge=Gauge())
+        rig = lean_rig(K=10.0)
+        comp = rig.comp
         px = ProblemExec(rig, {}, dxdt=0)
         comp.K = 400.0
         with px:

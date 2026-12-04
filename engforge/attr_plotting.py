@@ -264,7 +264,9 @@ class PlottingMixin:
                 log.error(e, f"issue in trace {plot}")
 
         # Sub Systems
-        for confnm, conf in self.internal_configurations().items():
+        from engforge.problem_graph import graph
+
+        for confnm, conf in graph.held(self, members=False):
             if isinstance(conf, PlottingMixin):
                 log.info(f"{self.identity} system plotting {confnm} | {conf}")
                 conf.make_plots(analysis, store_figures=store_figures, pre=pre)

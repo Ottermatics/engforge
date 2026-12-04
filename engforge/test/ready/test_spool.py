@@ -38,12 +38,18 @@ def operating_point(theta, A_t, S_t):
     return math.sqrt((PR - 1.0 + P2 * W * W) / P1), W, PR
 
 
+def setUpModule():
+    load(EXAMPLE)  # unmarked: an example that does not import is BROKEN on the board, not "not ready"
+
+
 def tearDownModule():
     forget_examples()
 
 
 class TestSpool(unittest.TestCase):
-    @unittest.expectedFailure  # needs S3: a signal with two targets
+    # needs S3: a signal with two targets. Written with one target per signal, design reaches
+    # 6.9e-10 today: it passes after S3, by a small margin (a root solver, C2, would widen it)
+    @unittest.expectedFailure
     def test_design_sizes_the_turbine(self):
         ex = load(EXAMPLE)
         A_t, S_t = ex.design(ex.spool())

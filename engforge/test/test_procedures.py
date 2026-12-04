@@ -273,18 +273,27 @@ class Made(System):
 
 @forge
 class Pipe(Component):
+    """a pipe that holds the line it is in (the line holds it too)"""
+
     g: float = field(default=2.0)
     gain: float = field(default=0.0)
+    line = Slot.define(System, none_ok=True, default_ok=False)
 
     @Solver.procedure
     def resize(self):
         self.gain = 3.0 * self.g
-        self.parent.pipe = Pipe(g=self.g)  # replaces itself: the new one does the same
+        self.line.pipe = Pipe(g=self.g, line=self.line)  # replaces itself: the new one does the same
 
 
 @forge
 class Line(System):
     pipe = Slot.define(Pipe)
+
+
+def line():
+    out = Line(pipe=Pipe())
+    out.pipe.line = out
+    return out
 
 
 class TestProceduresFollowTheTree(unittest.TestCase):
@@ -313,7 +322,7 @@ class TestProceduresFollowTheTree(unittest.TestCase):
         # found in the P4 review (round 2): each new pipe ran its procedure, which put in the next
         # one: the pass never ended
         with self.assertRaises(IllegalArgument) as caught:
-            Line(pipe=Pipe()).eval()
+            line().eval()
         self.assertIn("pipe.resize", str(caught.exception))
         self.assertFalse(ProblemExec.cls_is_active())
 

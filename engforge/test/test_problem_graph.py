@@ -2,6 +2,7 @@
 class; what the classes alone cannot decide is settled when a problem runs; and the graph maps the
 names a root reaches"""
 
+import gc
 import sys
 import textwrap
 import typing
@@ -520,17 +521,18 @@ class TestCopiesAndCollections(unittest.TestCase):
 
 
 class TestLifecycle(unittest.TestCase):
-    def test_a_dropped_holders_domain_leaves_no_link_behind(self):
+    def test_a_collected_holder_leaves_no_edge_behind(self):
         import gc
 
         shared = Part()
         for _ in range(20):
             h = Holder(part=shared)
-            h.scaled  # builds its domain, which links into the shared part
+            h.scaled
         del h
         gc.collect()
-        live = [ref for ref in shared.__dict__["_domains"].values() if ref() is not None]
-        self.assertEqual(len(shared.__dict__["_domains"]), len(live))  # 19 dead links stayed
+        Part()  # the next event reaps what was collected
+        u = graph.uid(shared)
+        self.assertEqual([k for _, _, k in graph.G.in_edges(u, keys=True)], [])
 
     def test_an_instance_of_a_class_defined_again_is_still_checked(self):
         src = """
@@ -549,7 +551,7 @@ class TestLifecycle(unittest.TestCase):
         finally:
             forget(new)
 
-    def test_an_old_instance_in_use_does_not_bring_its_class_back(self):
+    def test_an_old_instance_in_use_keeps_its_class_in_the_map_until_it_goes(self):
         src = """
             @forge
             class Model(System):
@@ -563,8 +565,12 @@ class TestLifecycle(unittest.TestCase):
         try:
             old.eval()  # checks an instance of the forgotten class
             old_cls()  # and the construction check of another one
-            self.assertNotIn(old_cls, graph.G)  # was: back in the map (and in _schemas) for good
+            self.assertTrue(graph.G.nodes[old_cls].get("superseded"))  # in the map with its instance
             self.assertNotIn(old_cls, graph.registry)
+            del old
+            gc.collect()
+            new_cls()  # the next event reaps the collected instances, and the class with them
+            self.assertNotIn(old_cls, graph.G)
         finally:
             forget(new_cls)
 
@@ -631,12 +637,12 @@ class TestMap(unittest.TestCase):
         self.assertEqual(names["legs.a.dP"], "field")
         self.assertEqual(names["dP"], "field")
 
-    def test_go_through_configurations_names_by_the_graph(self):
+    def test_a_walk_names_each_object_by_its_shortest_path(self):
         a, b = Cell(), Cell()
         a.nbr, b.nbr = b, a  # b is also a.nbr: a longer path
         r = Row(a=a, b=b)
         self.assertEqual((graph.paths(r)[id(a)], graph.paths(r)[id(b)]), ("a", "b"))
-        self.assertEqual([k for k, _, _ in r.go_through_configurations()], ["", "a", "b"])
+        self.assertEqual([k for k, _ in graph.walk(r, members=False)], ["", "a.", "b."])
 
 
 @forge
@@ -862,6 +868,7 @@ class TestClassLayer(unittest.TestCase):
         """
         first = cell("cell_again_nodes", src)["Again"]
         graph.verify(first())
+        gc.collect()  # the instance (in a cycle with its declarations) goes: its node is reaped
         second = cell("cell_again_nodes", src)["Again"]
         try:
             self.assertNotIn(first, self.G)
@@ -869,6 +876,7 @@ class TestClassLayer(unittest.TestCase):
             graph.verify(second())
             self.assertIn(("combo", "only_again"), self.G)
         finally:
+            gc.collect()
             forget(second)
         self.assertNotIn(second, self.G)
         self.assertNotIn(("combo", "only_again"), self.G)  # nothing is tagged with it any more
@@ -884,6 +892,7 @@ class TestClassLayer(unittest.TestCase):
         new = None
         try:
             graph.verify(Keeps(piece=old()))
+            gc.collect()  # those instances go: only Keeps keeps the old class in the map
             new = cell("cell_piece", PIECE)["Piece"]  # replaces old in the registry; Keeps accepts old
             self.assertTrue(self.G.nodes[old]["superseded"])
             self.assertTrue(self.G.has_edge(("decl", Keeps, "v"), ("attr", old, "x"), key="unknown"))

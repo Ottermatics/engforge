@@ -15,8 +15,9 @@ What changed from today's interface:
 - The answers hold to 1e-9 of the closed form (design) and of a bracketed root (off-design).
 
 Not ready yet:
-- Building the spool raises today: "SchemaError: Spool.pass_flow: signal target 'comp.W,turb.W':
-  the Compressor there has no slot 'W,turb'" (a signal has one target); needs S3.
+- Building the spool raises today: "SchemaError: 1 declaration(s) cannot work: Spool.pass_flow:
+  signal target 'comp.W,turb.W': the Compressor there has no slot 'W,turb'" (a signal has one
+  target); needs S3.
 - Written with one target per signal, design reaches 7e-10 but the off-design sweep stops 1.2e-6
   from the root: equations are solved by SLSQP on the sum of squared residuals; needs C2 (a root
   solver for a square set of equations).
