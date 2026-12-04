@@ -255,6 +255,17 @@ sys_prop = system_property
 system_prop = system_property
 
 
+_the_graph = None
+
+
+def _graph():
+    """the problem graph (resolved on first use: engforge.problem_graph imports this module's users)"""
+    global _the_graph
+    if _the_graph is None:
+        from engforge.problem_graph import graph as _the_graph
+    return _the_graph
+
+
 class cached_system_property(system_property):
     """A system property that caches the result when nothing changes. Use for expensive functions since the checking adds some overhead"""
 
@@ -290,7 +301,7 @@ class cached_system_property(system_property):
             ), f"incorrect class: {instance.__class__.__name__}"
             return self.set_cache(instance, reason="set")
         elif (
-            getattr(instance, self.token_var, None) != instance._subtree_token
+            getattr(instance, self.token_var, None) != _graph().version(instance)
             or instance.always_save_data
         ):
             return self.set_cache(instance)
@@ -304,9 +315,9 @@ class cached_system_property(system_property):
         if val is None:
             val = self.fget(instance)
         setattr(instance, self.private_var, val)
-        # token AFTER fget: writes the getter itself makes are absorbed into
+        # version AFTER fget: writes the getter itself makes are absorbed into
         # the cache rather than invalidating it forever
-        setattr(instance, self.token_var, instance._subtree_token)
+        setattr(instance, self.token_var, _graph().version(instance))
         return val
 
 
@@ -341,7 +352,7 @@ class solver_cached(cache_prop):
             return self.set_cache(instance, reason="set")
 
         elif (
-            getattr(instance, self.token_var, None) != instance._subtree_token
+            getattr(instance, self.token_var, None) != _graph().version(instance)
             or instance.always_save_data
         ):
             return self.set_cache(instance)
@@ -356,9 +367,9 @@ class solver_cached(cache_prop):
         if val is None:
             val = self.fget(instance)  # default!
         setattr(instance, self.private_var, val)
-        # token AFTER fget: writes the getter itself makes are absorbed into
+        # version AFTER fget: writes the getter itself makes are absorbed into
         # the cache rather than invalidating it forever
-        setattr(instance, self.token_var, instance._subtree_token)
+        setattr(instance, self.token_var, _graph().version(instance))
         return val
 
 

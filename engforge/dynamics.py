@@ -17,6 +17,7 @@ from engforge import properties as prop
 from engforge.attributes import ATTR_BASE
 from engforge.properties import instance_cached, solver_cached
 from engforge.system_reference import Ref
+from engforge.problem_graph import graph
 from engforge.problem_context import ProblemExec
 from engforge.solveable import (
     SolveableMixin,
@@ -138,7 +139,6 @@ class DynamicsMixin(Configuration, SolveableMixin):
         """override this method to define the class"""
         # fields =
         fields = attrs.fields_dict(self.__class__)
-        system_property = self.system_properties_def
         for p in self.dynamic_state_vars:
             assert p in fields, f"state var {p} not in attr: {fields}"
         for p in self.dynamic_output_vars:
@@ -148,19 +148,11 @@ class DynamicsMixin(Configuration, SolveableMixin):
 
     @property
     def time(self):
-        """the clock: the running problem's when it answers for this object (a system in a slot
-        follows its parent's transient), else that of the last problem this object took part in"""
-        sesh = getattr(ProblemExec.class_cache, "session", None)
-        if sesh is not None:
-            tree = getattr(sesh, "_tree", None)
-            if tree is not None and id(self) in tree:
-                return sesh._time
-        ctx = getattr(self, "last_context", None)
-        if ctx:
-            time = getattr(ctx, "_time", 0)
-        else:
-            time = 0
-        return time
+        """the clock: that of the innermost open problem this object is part of (a system in a slot
+        follows the transient that holds it), else that of the last problem this object was the
+        system of, else 0"""
+        ctx = graph.innermost(self) or self.__dict__.get("_last_context")
+        return getattr(ctx, "_time", 0) if ctx else 0
 
     @instance_cached
     def is_dynamic(self):
@@ -395,22 +387,6 @@ class DynamicsMixin(Configuration, SolveableMixin):
             O = O + self.dynamic_K
         return O
 
-    def set_time(self, t, system=True, subcomponents=True):
-        """sets the time of the system and context"""
-        pass
-        # set components
-        # if subcomponents:
-        #    for cdyn_name, comp in self.comp_times.items():
-        #        comp.set_value(t)
-
-        # if system: #set system time only
-        #     self.time = t
-
-        # @instance_cached #TODO: cache on solver due to changes of components
-        # def comp_times(self) -> dict:
-        """returns a dictionary of time references to components which will be set to the current time"""
-        # return {k: Ref(comp,'time',False,True) for k,l,comp in self.go_through_configurations() if isinstance(comp,DynamicsMixin)}
-
     # optimized convience funcitons
     def nonlinear_step(self, t, dt, X, U=None, set_Y=False):
         """Optimal nonlinear steps"""
@@ -493,7 +469,7 @@ class DynamicsMixin(Configuration, SolveableMixin):
                 ):  # integration update is handeled, all others are some kind of SS.
                     self.create_dynamic_matricies()
 
-        ctx = getattr(self, "last_context", None)
+        ctx = graph.innermost(self) or self.__dict__.get("_last_context")  # as `time` reads it
 
         if ctx:
             time = getattr(ctx, "_time", 0)
@@ -517,25 +493,6 @@ class DynamicsMixin(Configuration, SolveableMixin):
         accss.__name__ = f"ref_dXdt_{name}"
         return Ref(self, accss)
 
-    def determine_nearest_stationary_state(self, t=0, X=None, U=None) -> np.ndarray:
-        """determine the nearest stationary state"""
-
-        if X is None:
-            X = self.dynamic_state
-        if U is None:
-            U = self.dynamic_input
-
-        if self.nonlinear:
-            self.update_dynamics(t, X, U)
-            Mb = self.dynamic_B @ U if self.dynamic_input_size > 0 else 0
-            Mx = self.dynamic_F + Mb
-            return np.linalg.solve(self.dynamic_A, -Mx)
-
-        # static state
-        Mb = self.static_B @ U if self.dynamic_input_size > 0 else 0
-        Mx = Mb + self.static_F
-        return np.linalg.solve(self.static_A, -Mx)
-
     def __hash__(self):
         return hash(id(self))
 
@@ -549,7 +506,7 @@ class GlobalDynamics(DynamicsMixin):
 
     def setup_global_dynamics(self, **kwargs):
         """recursively creates numeric matricies for the simulation"""
-        for skey, lvl, conf in self.go_through_configurations():
+        for _, conf in graph.walk(self, members=False):
             if isinstance(conf, DynamicsMixin) and conf.is_dynamic:
                 conf.create_dynamic_matricies(**kwargs)
 
@@ -608,7 +565,7 @@ class GlobalDynamics(DynamicsMixin):
         clock = (sesh._time, sesh._last_time, sesh._dt)
         case = sesh.active_case
         try:
-            self._sim_ans = pbx.integrate(endtime=endtime, dt=dt)
+            pbx.integrate(endtime=endtime, dt=dt)
         except BaseException:
             sesh._time, sesh._last_time, sesh._dt = clock
             raise

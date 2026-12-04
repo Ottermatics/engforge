@@ -52,8 +52,10 @@ log = SolverLog()
 #: (1e-12) makes SLSQP stall near the root on the residual-sum objective
 NESTED_SOLVE_TOL = 1e-10
 
+#: options that say which declarations exist (signals, procedures, ...): every verb takes them
+SELECTION_OPTIONS = ("combos", "ign_combos", "only_combos", "activate", "deactivate", "only_active")
 #: options that select or configure a solver: `eval` does not solve and refuses them
-SOLVER_OPTIONS = tuple(k for k in slv_dflt_options if k != "combos") + (
+SOLVER_OPTIONS = tuple(k for k in slv_dflt_options if k not in SELECTION_OPTIONS) + (
     "scope",
     "config",
     "run_config",
@@ -121,7 +123,7 @@ class SolverMixin(SolveableMixin):
             if addvar:
                 # handle csv, listify string
                 if isinstance(addvar, str):
-                    addvar = addvar.split(",")
+                    addvar = [a.strip() for a in addvar.split(",")]
 
                 # handle dictionary
                 added = set(())
@@ -156,9 +158,9 @@ class SolverMixin(SolveableMixin):
                         mtch_type.constraints[1]["value"] = const["max"]
                         # instance
                         mtch_inst = SolverInstance(mtch_type, self)
-                        # attach
-                        out["attrs"]["solver.var"][mtch] = ref
-                        out["type"]["solver"][mtch] = mtch_inst
+                        # attach (the tables exist only when a class declares an unknown)
+                        out["attrs"].setdefault("solver.var", {})[mtch] = ref
+                        out["type"].setdefault("solver", {})[mtch] = mtch_inst
 
         return out
 
@@ -174,7 +176,8 @@ class SolverMixin(SolveableMixin):
         :param carry: each point starts from what the previous point left (default True); else from
             the state the verb started with
         :param sequence: override rows crossed innermost
-        :param kwargs: inputs, ``combos`` (which signals and procedures are on), ``save_mode``.
+        :param kwargs: inputs, the selection (``combos``, ``ign_combos``, ``only_combos``,
+            ``activate``, ``deactivate``: which signals and procedures are on), ``save_mode``.
             A solver option raises: use `solve`.
         """
         given = list(kwargs) + list(inputs or {})

@@ -211,11 +211,8 @@ class Ref:
         else:
             self._value_set = lambda val: setattr(comp, key, val)
 
-        if (
-            self.comp
-            and isinstance(self.comp, LoggingMixin)
-            and self.comp.log_level <= 2
-        ):
+        # (not the truth of comp: a collection's is its length, unknown before it has members)
+        if isinstance(self.comp, LoggingMixin) and self.comp.log_level <= 2:
             self._log_func = lambda val: self.comp.msg(
                 f"REF[get] {str(self):<50} -> {val}"
             )
@@ -301,3 +298,34 @@ class Ref:
     # Utilty Methods
     refset_get = refset_get
     refset_input = refset_input
+
+
+class RefFan:
+    """one path on every member of a collection: as a signal target, ``branches.dP`` is ``dP`` on
+    each branch. Setting it sets every member. The members are those the collection holds when
+    the problem is built; a change of membership builds the problem again."""
+
+    __slots__ = ["comp", "key", "refs"]
+
+    def __init__(self, comp, key, refs):
+        self.comp = comp  # the collection
+        self.key = key  # the path on each member
+        self.refs = refs
+
+    def value(self, *args, **kw) -> list:
+        return [r.value() for r in self.refs]
+
+    def set_value(self, val):
+        for r in self.refs:
+            r.set_value(val)
+
+    def leaves(self):
+        """the member Refs, through fans of fans (a collection of collections)"""
+        for r in self.refs:
+            if isinstance(r, RefFan):
+                yield from r.leaves()
+            else:
+                yield r
+
+    def __repr__(self) -> str:
+        return f"REFFAN[{len(self.refs)}][{self.key}]"

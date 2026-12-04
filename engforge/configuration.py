@@ -4,6 +4,7 @@ from engforge.engforge_attributes import AttributedBaseMixin
 from engforge.logging import LoggingMixin, log, change_all_log_levels
 from engforge.properties import *
 from engforge.env_var import EnvVariable
+from engforge.problem_graph import graph
 import randomname
 import datetime
 import copy
@@ -66,7 +67,6 @@ def name_generator(instance):
 PROTECTED_NAMES = [
     "solver",
     "dataframe",
-    "_anything_changed",
     "time",
     "run_id",
     "converged",
@@ -121,6 +121,7 @@ def forge(cls=None, **kwargs):
             acls.validate_class()
             if acls.__name__ != "Configuration":  # prevent configuration lookup
                 acls.compile_classes()  # compile subclasses
+            graph.register(acls)  # its declarations are verified lazily, by the problem graph
             return acls
 
         # Component/Config Flow
@@ -139,6 +140,7 @@ def forge(cls=None, **kwargs):
         acls.validate_class()
         if acls.__name__ != "Configuration":  # prevent configuration lookup
             acls.compile_classes()  # compile subclasses
+        graph.register(acls)  # its declarations are verified lazily, by the problem graph
         return acls
 
     else:
@@ -163,84 +165,230 @@ def meta(title, desc=None, **kwargs):
     return out
 
 
-# Class Definition Wrapper Methods
-def property_changed(instance, variable, value):
-    """a callback for when a property changes, this will set the _anything_changed flag to True, and change value when appropriate"""
+# Change tracking: one sink for every change to a forge object. The problem graph routes it to the
+# open problems the object is part of (engforge.problem_graph.graph); each problem owns its change
+# logs, its scope and its stamps.
+_MISSING = object()
+_SCALARS = (int, float, str)
+# resolved on first use: these modules import this one
+_TabulationMixin = None
+
+
+def _late_imports():
+    global _TabulationMixin
     from engforge.tabulation import TabulationMixin
-    from engforge.problem_context import ProblemExec
 
-    # TODO: determine when, in an active problem if components change, and update refs accordingly!
+    _TabulationMixin = TabulationMixin
+    return TabulationMixin
 
-    if not isinstance(instance, (TabulationMixin)):
+
+class ChangeLog(dict):
+    """the first old value of every field changed while it is open: ``{(uid, name): (obj, name,
+    old)}``. It belongs to a problem (`problem`) and answers for its scope (`tree`: uid -> object,
+    growing while the problem is open). `seq` orders the open logs of every problem: logs open and
+    close nested in time."""
+
+    __slots__ = ("tree", "problem", "seq")
+
+    def __init__(self, problem):
+        super().__init__()
+        self.problem = problem
+        self.tree = problem._scope
+        self.seq = next(graph._log_order)
+
+
+def property_changed(instance, variable, value):
+    """attrs on_setattr hook, the one place a field write is seen. An unchanged value returns at
+    once; a change goes to `record_change`."""
+    if not isinstance(instance, _TabulationMixin or _late_imports()):
         return value
 
-    # Establish Active Session
-    session = None
-    if hasattr(ProblemExec.class_cache, "session"):
-        session = ProblemExec.class_cache.session
+    name = variable.name
+    cur = instance.__dict__.get(name, _MISSING)
+    if cur is _MISSING:
+        cur = getattr(instance, name, _MISSING)  # a slotted class keeps its fields off __dict__
+    if isinstance(value, _SCALARS):
+        try:
+            if value == cur or (value != value and cur != cur):
+                return value  # unchanged; NaN to NaN counts as unchanged
+        except (ValueError, TypeError):
+            pass  # the field holds an array: not a scalar comparison
+    elif value is cur and (value is None or isinstance(value, Configuration)):
+        return value  # the same component (or None) assigned again
 
-    if not session and instance._anything_changed:
-        # Bypass Check since we've already flagged for an update
-        if log.log_level <= 2:
-            log.debug(f"already property changed {instance}{variable.name} {value}")
-        return value
-
-    # elif session:
-    # notify session that this variable has changed
-    # log.info(f'property changed {variable.name} {value}')
-
-    # TODO: notify change input system here, perhaps with & without a session
-    # session.change_sys_var(variable,value,doset=False)
-    attrs = attr.fields(instance.__class__)  # check identity of variable
-    cur = getattr(instance, variable.name)
-    is_different = value != cur if isinstance(value, (int, float, str)) else True
-    is_var = variable in attrs
-    chgnw = instance._anything_changed
-
-    if log.log_level <= 6:
-        log.debug(
-            f"checking property changed {instance}{variable.name} {value}|invar: {is_var}| nteqval: {is_different}"
-        )
-        print(
-            f"checking property changed {instance}{variable.name} {value}|invar: {is_var}| nteqval: {is_different}"
-        )
-
-    # Check if should be updated
-    if not chgnw and is_var and is_different:
-        if log.log_level < 5:
-            log.debug(f"changing variables: {variable.name} {value}")
-        instance._anything_changed = True
-
-    elif log.log_level < 4 and is_var and not is_different:
-        log.warning(f"variables same {variable.name}| {value} == {cur}")
-
-    # EVENTS (engforge/events.py): emit change signals for subscribers
-    # (sparse recording, future graph invalidation). Zero cost w/o listeners.
-    if is_var and is_different:
-        from engforge import events
-
-        if isinstance(value, Configuration) or isinstance(cur, Configuration):
-            # a slot's COMPONENT was swapped — structural change. NOTE the
-            # identity test: `is_different` is True for every non-scalar
-            # assignment (it drives the coarse _anything_changed save flag), but
-            # re-assigning the SAME component is not a structural change, and
-            # that case dominates the call volume.
-            if value is not cur:
-                events.emit_slot_changed(instance, variable.name, cur, value)
-        else:
-            events.emit_value_changed(instance, variable.name, cur, value)
-
-    # If active session in dynamic mode and the component is dynamic, flag for matrix update
-    # TODO: determine if dynamic matricies affected by this.
-    if session and session.dynamic_solve and instance.is_dynamic:
-        # log.info(f'dynamics changed')
-        session.dynamics_updated = True  # flag for update
-
-    elif session:
-        # log.info(f'static change')
-        session.dynamics_updated = False
-
+    record_change(instance, name, cur, value)
     return value
+
+
+def record_change(instance, name, cur, value=_MISSING):
+    """the single sink for a change of `instance.name` from `cur` to `value`: a change of what it
+    holds is a structure event, the old value is logged by the innermost open problem `instance`
+    is part of, and the write is routed to every open problem it is part of"""
+    if log.log_level <= 6:
+        log.debug(f"changed {instance}.{name}: {cur!r} -> {value!r}")
+
+    if isinstance(value, Configuration) or isinstance(cur, Configuration):
+        # a slot write: the hook runs before the value is stored, so the graph is told what comes in
+        structure_changed(instance, name, value if isinstance(value, Configuration) else None)
+    elif name in instance._structural_fields:
+        structure_changed(instance)
+
+    if cur is not _MISSING:
+        graph.written(instance, name, cur)  # logged by the innermost problem, stamped by every one
+    else:
+        graph.written(instance, name)
+
+
+def _log_for(instance, name):
+    """the change log that keeps the value `instance.name` goes back to: the innermost open log of
+    the innermost open problem `instance` is part of, while it has none for it yet; else None"""
+    if graph.restoring or not graph.membership:
+        return None
+    u = instance.__dict__.get("_uid")
+    probs = graph.membership.get(u) if u is not None else None
+    if probs:
+        logs = probs[-1]._logs
+        if logs and (u, name) not in logs[-1]:
+            return logs[-1]
+    return None
+
+
+def log_old(instance, name, cur):
+    """keep `cur` as the value `instance.name` goes back to, in the innermost open problem
+    `instance` is part of (the first old value is the one to go back to). Logging only: a change
+    that is not a model input (a system's last problem, which holds its clock) is not routed."""
+    log = _log_for(instance, name)
+    if log is not None:
+        log[(instance.__dict__["_uid"], name)] = (instance, name, cur)
+
+
+def logs_old(instance, name) -> bool:
+    """a change of `instance.name` now would have its old value kept (`log_old`): an old value that
+    is costly to make is made only then"""
+    return _log_for(instance, name) is not None
+
+
+def structure_changed(holder, slot=None, new=None, members=None):
+    """what `holder` holds changed (a slot's component, a collection's members, its active item;
+    `slot` and `new` for a slot write not made yet; `members`, the ``(added, removed)`` members of
+    a collection's change when it says): the graph moves its edges, and every open problem
+    `holder` is part of grows with what it reaches"""
+    graph.restructured(holder, slot, new, members)
+
+
+# Change logs: a problem opens them, and puts back or hands on what they hold when they close.
+def scope_open(problem) -> ChangeLog:
+    """start a change log of the open problem `problem`: from now on the first old value of every
+    field written on an object of its scope is kept in it"""
+    entries = ChangeLog(problem)
+    problem._logs.append(entries)
+    return entries
+
+
+def _later(problem) -> list:
+    """the open problems opened after `problem` (left open inside it)"""
+    ops = graph.open_problems
+    at = next((i for i, q in enumerate(ops) if q is problem), None)
+    return ops[at + 1 :] if at is not None else []
+
+
+def _open_logs() -> list:
+    """every open change log of every open problem, in the order they opened"""
+    return sorted((s for q in graph.open_problems for s in (q._logs or ())), key=lambda s: s.seq)
+
+
+def _is_open(entries) -> bool:
+    logs = entries.problem._logs
+    return logs is not None and any(s is entries for s in logs)
+
+
+def _put_back(todo, logged: bool):
+    """write the old values of `todo` back, newest first. A write that raises does not stop the rest.
+    Refused writes are tried again after the others (a validator that compares two fields can refuse
+    one until the other is back); the first error still standing is raised at the end."""
+    error = None
+    was = graph.restoring
+    graph.restoring = was or not logged
+    try:
+        pending = todo[::-1]
+        while pending:
+            refused, error = [], None
+            for entry in pending:
+                try:
+                    setattr(*entry)
+                except Exception as e:
+                    refused.append(entry)
+                    error = error or e
+            if len(refused) == len(pending):
+                break
+            pending = refused
+    finally:
+        graph.restoring = was
+    if error is not None:
+        raise error
+
+
+def scope_restore(entries):
+    """put back every value the log holds, newest first, and empty it"""
+    todo = list(entries.values())
+    entries.clear()
+    _put_back(todo, logged=False)
+
+
+def scope_revert(entries):
+    """put back everything changed since the log `entries` was opened. The logs stay open.
+
+    When logs opened after it are still open, the old values are written back as ordinary writes, so
+    each of those logs still knows the state it started from."""
+    if not _is_open(entries):
+        return
+    since = [s for s in _open_logs() if s.seq >= entries.seq]
+    if len(since) == 1:
+        scope_restore(entries)
+        return
+    tree = entries.tree
+    todo = {}
+    for s in since:
+        for key, entry in s.items():
+            if key[0] in tree:
+                todo.setdefault(key, entry)
+    _put_back(list(todo.values()), logged=True)
+
+
+def scope_close(entries, revert: bool = False):
+    """end the log `entries`, and any opened after it that were left open: put their values back,
+    or hand each to the nearest log opened before it that answers for its object (which keeps its
+    own older value)"""
+    if not _is_open(entries):
+        return
+    opened = _open_logs()
+    closing = [s for s in opened if s.seq >= entries.seq]
+    for q in graph.open_problems:
+        if q._logs:
+            q._logs[:] = [s for s in q._logs if s.seq < entries.seq]
+    if revert:
+        for s in reversed(closing):
+            scope_restore(s)
+        return
+    below = [s for s in reversed(opened) if s.seq < entries.seq]
+    if not below:
+        return
+    for s in closing:
+        for key, entry in s.items():
+            for log in below:
+                if key[0] in log.tree:
+                    log.setdefault(key, entry)
+                    break
+
+
+def _chain_change_hook(attribute):
+    """a field with its own on_setattr replaces the class hook, so run the change hook after it"""
+    own = attribute.on_setattr
+    if own is None or own is attrs.setters.NO_OP or getattr(own, "_tracks_changes", False):
+        return attribute
+    piped = attrs.setters.pipe(own, property_changed)
+    piped._tracks_changes = True
+    return attribute.evolve(on_setattr=piped)
 
 
 # Class Definition Wrapper Methods
@@ -276,6 +424,16 @@ def signals_slots_handler(
     for t in fields:
         if t.name in PROTECTED_NAMES:
             raise Exception(f"cannot use {t.name} as a field name, its protected")
+        if t.name.startswith("_") and isinstance(
+            cls.__dict__.get(t.name), attr._make._CountingAttr
+        ):
+            # an attrs.field() named _x is dropped below, leaving the field marker as the value
+            raise TypeError(
+                f"{cls.__name__}.{t.name}: forge drops fields whose name starts with '_'. "
+                f"Name it without the underscore, or give it a plain default "
+                f"(`{t.name}: {getattr(t.type, '__name__', t.type)} = None`) to keep a "
+                f"private class attribute"
+            )
         if t.type is None:
             log.warning(f"{cls.__name__}.{t.name} has no type")
 
@@ -380,18 +538,13 @@ def signals_slots_handler(
                 f"{cls.__name__} skipping inherited attr: {o.name} as a custom type overriding it"
             )
 
-    # Enforce Property Changing
-    # FIXME: is this more reliable than a class wide callback?
-    # real_out = []
-    # for fld in out:
-    #     if fld.type in (int,float,str):
-    #         #log.warning(f"setting property changed on {fld}")
-    #         fld = fld.evolve(on_setattr = property_changed)
-    #         real_out.append(fld)
-    #     else:
-    #         real_out.append(fld)
-    # #return real_out
-    return out
+    # every slot, inherited ones too, is set before the declarations: a declaration a subclass
+    # adds through an inherited slot finds the component there when the object is built
+    from engforge.attr_slots import Slot
+
+    is_slot = lambda o: isinstance(o.type, type) and issubclass(o.type, Slot)
+    out = out[:1] + [o for o in out[1:] if is_slot(o)] + [o for o in out[1:] if not is_slot(o)]
+    return [_chain_change_hook(o) for o in out]
 
 
 # alternate initalisers
@@ -426,146 +579,29 @@ class Configuration(AttributedBaseMixin):
     _created_datetime = None
     _subclass_init: bool = True
 
-    # Configuration Information
-    def internal_configurations(
-        self, check_config=True, use_dict=True, none_ok=False
-    ) -> dict:
-        """go through all attributes determining which are configuration objects
-        additionally this skip any configuration that start with an underscore (private variable)
-        """
-        from engforge.configuration import Configuration
+    # fields, other than slots, whose value decides which references exist
+    _structural_fields = ()
 
-        slots = self.slots_attributes()
-
-        if check_config:
-            chk = lambda k, v: isinstance(v, Configuration)
-        else:
-            chk = lambda k, v: k in slots and (none_ok or v is not None)
-
-        obj = self.__dict__
-        if not use_dict:  # slots
-            obj = {k: obj.get(k, None) for k in slots}
-
-        return {k: v for k, v in obj.items() if chk(k, v) and not k.startswith("_")}
-
-    def copy_config_at_state(
-        self, level=None, levels_deep: int = -1, changed: dict = None, **kw
-    ):
-        """copy the system at the current state recrusively to a certain level, by default copying everything
-        :param levels_deep: how many levels deep to copy, -1 is all
-        :param level: the current level, defaults to 0 if not set
-        """
-        from engforge.configuration import Configuration
-        from engforge.components import SolveableInterface
-
-        if changed is None:
-            # top!
-            changed = {}
-
-        if self in changed:
-            self.debug(f"already changed {self}")
-            return changed[self]
-
-        if level is None:
-            level = 0
-            # at top level add parent to changed to prevent infinte parent recursion
-            changed[self] = None
-
-        # exit early if below the level
-        if level >= levels_deep and levels_deep > 0:
-            self.debug(f"below level {level} {levels_deep} {self}")
-            new_sys = attrs.evolve(self)  # copy as is
-            changed[self] = new_sys
-            return new_sys
-
-        # copy the internal configurations
-        kwcomps = {}
-        for key, config in self.internal_configurations().items():
-            self.debug(f"copying {key} {config} {level} {changed}")
-            # copy the system
-            if config in changed:
-                ccomp = changed[config]
-            else:
-                ccomp = config.copy_config_at_state(level + 1, levels_deep, changed)
-            kwcomps[key] = ccomp
-
-        # Finally make the new system with changed internals
-        self.debug(f"changing with changes {self} {kwcomps} {kw}")
-        new_sys = attrs.evolve(self, **kwcomps, **kw)
-        changed[self] = new_sys
-
-        # Finally change references!
-        if isinstance(new_sys, SolveableInterface):
-            new_sys.system_references(recache=True)
-
-        # update the parents
-        # TODO: use pyee to broadcast change
-        if hasattr(self, "parent"):
-            if self.parent in changed:
-                new_sys.parent = changed[self.parent]
-
-        return new_sys
-
-    def go_through_configurations(
-        self,
-        level=0,
-        levels_to_descend=-1,
-        parent_level=0,
-        only_inst=True,
-        **kw,
-    ):
-        """A generator that will go through all internal configurations up to a certain level
-        if levels_to_descend is less than 0 ie(-1) it will go down, if it 0, None, or False it will
-        only go through this configuration
-
-        :return: level,config"""
-        from engforge.configuration import Configuration
-
-        # TODO: instead of a recursive loop a global map per problem context should be used, with a static map of slots, updating with every change per note in system_references. This function could be a part of that but each system shouldn't be responsible for it.
-
-        should_yield_level = lambda level: all(
-            [
-                level >= parent_level,
-                any([levels_to_descend < 0, level <= levels_to_descend]),
-            ]
-        )
-
-        if should_yield_level(level):
-            yield "", level, self
-
-        level += 1
-        if "check_config" not in kw:
-            kw["check_config"] = False
-
-        for key, config in self.internal_configurations(**kw).items():
-            if isinstance(config, Configuration):
-                for skey, level, iconf in config.go_through_configurations(
-                    level, levels_to_descend, parent_level
-                ):
-                    if not only_inst or iconf is not None:
-                        yield f"{key}.{skey}" if skey else key, level, iconf
-            else:
-                if not only_inst or config is not None:
-                    yield key, level, config
+    def mark_changed(self):
+        """explicitly mark this component changed: the write is routed like a field's. Use after
+        mutating non-attrs internal state (attrs field writes do this automatically via
+        on_setattr)."""
+        graph.written(self)
 
     # Our Special Init Methodology
     def __on_init__(self):
-        """Override this when creating your special init functionality, you must use attrs for input variables, this is called after parents are assigned. subclasses are always called after"""
+        """Override this when creating your special init functionality, you must use attrs for input variables, this is called after the object joins the problem graph. subclasses are always called after"""
         pass
 
     def __pre_init__(self):
-        """Override this when creating your special init functionality, you must use attrs for input variables, this is called before parents are assigned"""
+        """Override this when creating your special init functionality, you must use attrs for input variables, this is called once the object is in the problem graph, before __on_init__"""
         pass
 
     def __attrs_post_init__(self):
         """This is called after __init__ by attr's functionality, we expose __oninit__ for you to use!"""
-        # Store abs path On Creation, in case we change
-
-        from engforge.components import Component
-
         self._log = None
-        self._anything_changed = True  # save by default first go!
         self._created_datetime = datetime.datetime.utcnow()
+        graph.add(self)  # a node of the problem graph, with edges to what it was built holding
 
         # subclass instance instance init causes conflicts in structures ect
         self.__pre_init__()
@@ -579,20 +615,6 @@ class Configuration(AttributedBaseMixin):
                         comp.__pre_init__(self)
             except Exception as e:
                 self.error(e, f"error in __pre_init__ {e}")
-
-        # Assign Parents, ensure single componsition
-        # TODO: allow multi-parent, w/wo keeping state, state swap on update()?
-        # TODO: replace parent concept with problem context
-        for compnm, comp in self.internal_configurations(False).items():
-            if isinstance(comp, Component):
-                # TODO: allow multiple parents
-                if (hasattr(comp, "parent")) and (comp.parent is not None):
-                    self.warning(
-                        f"Component {compnm} already has a parent {comp.parent} #copying, and assigning to {self}"
-                    )
-                    # setattr(self, compnm, attrs.evolve(comp, parent=self))
-                else:
-                    comp.parent = self
 
         self.debug(f"created {self.identity}")
 

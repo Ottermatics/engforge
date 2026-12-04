@@ -46,9 +46,9 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
     def __getstate__(self):
         """remove references and storage of properties, be sure to call super if overwriting this function in your subclass"""
         vs = super().__getstate__()
-        pir = vs.pop("_prv_internal_references", None)
-        pir = vs.pop("_system_properties_def", None)
-        pir = vs.pop("parent", None)
+        vs.pop("_prv_internal_references", None)
+        vs.pop("_system_properties_def", None)
+        vs.pop("_uid", None)  # a copy (System.clone, deepcopy, pickle) is another node of the graph
 
         return vs
 
@@ -157,9 +157,9 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
     def cls_all_attrs_fields(cls):
         return attr.fields_dict(cls)
 
-    @solver_cached
+    @property
     def system_properties_def(self):
-        """Combine other classes table properties into this one, in the case of subclassed system_properties as a property that is cached"""
+        """the system properties of this object's class (a class lookup)"""
         return self.__class__.system_properties_classdef()
 
     @classmethod

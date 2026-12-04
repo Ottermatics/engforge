@@ -1,15 +1,14 @@
 import logging
-import logging
 import traceback
 import sys, os
+import weakref
 from pyee import EventEmitter
 from termcolor import colored
 import requests
 import json
-import uuid
 
 global log_change_emitter
-log_change_emitter = EventEmitter()
+log_change_emitter = EventEmitter()  # for listeners outside engforge; no object registers itself
 
 
 BASIC_LOG_FMT = "[%(name)-24s]%(message)s"
@@ -17,9 +16,46 @@ BASIC_LOG_FMT = "[%(name)-24s]%(message)s"
 global LOG_LEVEL
 LOG_LEVEL = logging.INFO
 
+# the objects that have a logger, {id: weak reference}: a level change reaches them. Weak, so
+# logging keeps nothing alive; keyed by id, so no object is hashed or compared.
+_units = {}
+
+
+def _forget_unit(key):
+    def gone(ref):
+        if _units.get(key) is ref:
+            del _units[key]
+
+    return gone
+
+
+class _ObjectLogger(logging.Logger):
+    """an object's own logger. It is kept off logging's registry of named loggers (which holds them
+    for good), so logging does not clear its cache when levels change: it does not keep one."""
+
+    def isEnabledFor(self, level):
+        if self.disabled or self.manager.disable >= level:
+            return False
+        return level >= self.getEffectiveLevel()
+
+
+class _Named(logging.Filter):
+    """names each record after the object that logged it, through a weak reference: the logger
+    does not keep the object alive"""
+
+    def __init__(self, unit):
+        super().__init__()
+        self._unit = weakref.ref(unit)
+
+    def filter(self, record):
+        unit = self._unit()
+        if unit is not None:
+            unit.filter(record)
+        return True
+
 
 def change_all_log_levels(new_log_level: int = 20, inst=None, check_function=None):
-    """Changes All Log Levels With pyee broadcast before reactor is running
+    """Changes All Log Levels
     :param new_log_level: int - changes unit level log level (10-msg,20-debug,30-info,40-warning,50-error,60-crit)
     :param check_function: callable -> bool - (optional) if provided if check_function(unit) is true then the new_log_level is applied
     """
@@ -36,6 +72,13 @@ def change_all_log_levels(new_log_level: int = 20, inst=None, check_function=Non
     if LoggingMixin.log_level != new_log_level:
         print(f"changing log levels to {new_log_level}...")
         log.info(f"Changing All Logging Units To Level {new_log_level}")
+    for ref in list(_units.values()):
+        unit = ref()
+        if unit is not None and (check_function is None or check_function(unit)):
+            type(unit).log_level = new_log_level
+            unit.log_level = new_log_level
+            if unit._log is not None:
+                unit._log.setLevel(new_log_level)
     log_change_emitter.emit("change_level", new_log_level, check_function)
     LoggingMixin.log_level = new_log_level
     if inst:
@@ -61,12 +104,14 @@ class LoggingMixin(logging.Filter):
     def logger(self):
         global LOG_LEVEL
         if self._log is None:
-            inst_log_name = "engforgelog_" + self.identity + "_" + str(uuid.uuid4())
-            self._log = logging.getLogger(inst_log_name)
+            # the object's own logger, kept off logging's registry of named loggers (which holds
+            # them for good): it goes with the object. Records still reach the root logger.
+            self._log = _ObjectLogger("engforgelog_" + self.identity)
+            self._log.parent = logging.getLogger()
             self._log.setLevel(level=LOG_LEVEL)
 
             # Apply Filter Info
-            self._log.addFilter(self)
+            self._log.addFilter(_Named(self))
             self.installSTDLogger()
             from engforge.env_var import EnvVariable, SLACK_WEBHOOK
 
@@ -74,35 +119,20 @@ class LoggingMixin(logging.Filter):
             if LoggingMixin.slack_webhook_url is None:
                 # Do this on the fly since we SecretVariable is a log component
                 LoggingMixin.slack_webhook_url = SLACK_WEBHOOK
-
-        if not hasattr(self, "_f_change_log"):
-            # change log level listener
-            def _change_log(new_level, check_function=None):
-                if new_level != self.log_level:
-                    if check_function is None or check_function(self):
-                        msg = f"changing {self.identity} log level: {self.log_level} -> {new_level}"
-                        self.__class__.log_level = new_level
-                        self.info(msg)
-                        self._log.setLevel(new_level)
-                        self.log_level = new_level
-                        self.resetLog()
-
-            # our emitter gets set with a callback
-            log_change_emitter.add_listener("change_level", _change_log)
-
-            self._f_change_log = _change_log
+            try:
+                _units[id(self)] = weakref.ref(self, _forget_unit(id(self)))
+            except TypeError:  # not weakly referable: level changes reach it through its class
+                pass
 
         return self._log
 
     def resetLog(self):
-        """reset log"""
+        """reset log: a new logger is made at the next use"""
         self._log = None
-        self.debug(f"reset!")
 
     def resetSystemLogs(self, reseted=None):
         """resets log on all internal instance LoggingMixins"""
         self.resetLog()
-        self.debug(f"reset!")
         if reseted is None:
             reseted = set()
         for k, v in self.__dict__.items():
@@ -228,7 +258,7 @@ class LoggingMixin(logging.Filter):
 
     def __getstate__(self):
         d = dict(self.__dict__)
-        d["_f_change_log"] = None
+        d["_log"] = None  # a copy makes its own logger
         return d
 
 

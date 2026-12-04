@@ -982,15 +982,50 @@ component; the two structures this needs — the event bus and `SystemState` —
 
 ---
 
-# PART VIII — Test & evaluation strategy
+# PART VIII — The 1.0 Ready suite (the readiness indicator)
 
-How candidate approaches graduate into core: reference problems with known answers, measured.
+*Kevin, 2026-12-03: "Lets add the '1.0 Ready Examples' with 'goal' interfaces. Explain what changed
+and what isn't ready yet. These will be our readiness indicator ala extreme testing."*
 
-**Reference problems** (one per class): hinge fit (1); 2×2 spool balance, root (0.6, 0.75), with
-design/off-design partitions (2 — P-A/P-E are its seed); two-discipline fixed point, ρ=0.9025,
-fixed point (20, 20) (3 — P-B); 1-D conduction mesh vs linear profile (4); 3-site weighted design
-with hand-computed optimum (5); noisy quadratic, true grad −2.0 at d=2, CRN-recoverable (6 —
-P-F); recorded spring-mass trace, recover (k,c)=(10, 0.6) (7 — P-G).
+Each example in `examples/ready/` is written the way finished engforge is used:
+- declarations sit where the physics lives, and the verbs do all the solving;
+- there are no hand-written net-residual properties, no copy of a child's field on its parent, no
+  closed-form physics where an integrator belongs, and no procedure that runs a nested solve;
+- the file holds no answer key.
+
+Its header says what changed from today's interface and what is not ready yet, quoting what was
+observed when it was run.
+
+Its test in `engforge/test/ready/` checks it against an answer computed independently: a closed
+form, a bracketed root of a reduced equation, or numpy RK4. The test is an expected failure until
+the engine can do it. An expected failure that starts passing turns the run red until its marker is
+removed. `python -m engforge.test.ready.board` prints the board.
+
+| example | problem | needs (2026-12-03) |
+|---|---|---|
+| `hinge_pin` | 1: a feed-forward study (eval over a matrix) and a driver (solve per load) | ready |
+| `spool` | 2: one set of balances, two unknown partitions; the shaft's flow broadcast by one signal to both machines | S3 (several targets, one value), C2 |
+| `pipe_network` | 2: a network whose legs declare their own unknowns and equations | S3 (members' declarations, C4) |
+| `fixed_point` | 3: two disciplines coupled by two signals, converged inside an outer solve | C1 (signal loops to tolerance), C2 |
+| `conduction_rod` | 4: cells holding their neighbours, each declaring its own unknown and balance | S3 (members' declarations, C4); its several holders came with S2 |
+| `multipoint` | 5: one design over several sites, an eval per site, summed | XI.9 |
+| `stochastic` | 6: common random numbers, the draws as inputs of nested evals | XI.9 |
+| `system_id` | 7: fit (k, c) to a recorded trace, a simulate inside a solve | XI.9 |
+| `control_gains` | Kevin's example: global gains (a search around the simulates) or a schedule (a solve around each) | XI.9 |
+| `kitchen` | a solve around a solve around a simulate (verbs.py's Kitchen, without the closed form) | XI.9, C2 |
+| `lcoe` | an after-solve calculation in a post procedure | ready |
+
+The board's needs map onto the plan: S3 is its step (S2 landed without turning an example ready:
+what each one hits first is in S3, C1/C2 or XI.9). C1/C2 (dependency-ordered signal
+passes iterated to tolerance, a root solver for square equation sets) and XI.9 (nested problems)
+are not in S2–S5 yet.
+
+**The reference problems behind the classes** (answers now in the tests): 2×2 spool balance with
+design/off-design partitions (2); two-discipline fixed point at ρ = 0.9025, fixed point (20, 20)
+(3); 1-D conduction vs the linear profile (4); a 3-site weighted design with a hand-computed optimum
+(5); a noisy quadratic, CRN-recoverable (6); a recorded spring-mass trace, recovering
+(k, c) = (10, 0.6) (7). Part VIII's earlier "hinge fit" had no recorded definition; `hinge_pin`
+stands in for class 1.
 
 **Candidate definition/extraction approaches under evaluation** (measured head-to-head, P-H):
 - (a) **plain Python + value tracer** (baseline): zero user-code constraints; exact dependency
@@ -1008,8 +1043,8 @@ P-F); recorded spring-mass trace, recover (k,c)=(10, 0.6) (7 — P-G).
 
 **Metrics**: correctness vs reference; convergence robustness (iterations, failure rate under
 scaling/perturbation); wall-time at N; model LOC; concept count added.
-**Gate**: nothing enters core without reference-problem numbers. Harness:
-`sandbox/cycles/run_probes.py` (P-A…P-H), extended per candidate.
+**Gate**: nothing enters core without reference-problem numbers. The harness is the ready suite
+above (the probe harness `sandbox/cycles/run_probes.py`, P-A…P-H, no longer exists).
 
 ---
 
@@ -1798,9 +1833,9 @@ objective, integrated state and rate) are checked in three places:
 The registry holds the latest class of each name (module and qualified name): a class defined
 again, by a notebook cell or a function run again, replaces the one before. Objects of the replaced
 class still work, since problems check objects. The replaced class stays in `G`, marked
-superseded, while a class in the map still accepts or names it. Until S2 maps instances, the map
-and the lint see only the registered classes: two different classes one factory makes under one
-name are linted as one.
+superseded, while a class in the map still accepts or names it, or an instance of it lives (S2).
+The lint sees only the registered classes: two different classes one factory makes under one name
+are linted as one.
 
 A class's verdicts are verified again only when a class that can change them is registered or
 forgotten, a subclass of what the slots on its unsettled paths hold (`graph.watch`). What `resolve`
@@ -1813,3 +1848,242 @@ slots it inherits, to the graph and to the references alike. Decorate subclasses
 
 Combo and variable names in declarations and selections are names without the spaces around them:
 `combos="flow, design"` is selected by `combos="design"`.
+
+## XI.8b The instance graph and events (S2, 2026-12-03)
+
+**What the graph holds.**
+- Every forge object is a node of `G` when it is built (`graph.add`, before `__pre_init__`): a uuid4
+  integer, its `instance_of` edge, and `("holds", slot)` / `("member", key)` edges to what it holds.
+- One object may have any number of holders: a cell held by its collection and by both neighbours
+  has three in-edges.
+- `graph.uid(obj)` gives a copy, a deepcopy or an unpickled object its own node (`__getstate__`
+  drops `_uid`).
+- Objects are held weakly. A collected object leaves `G` at the next event, and a replaced class
+  leaves with its last instance.
+- What an object holds is read off its own slots (`graph.held`). The edges are kept by events and
+  re-synced from the slots when a problem opens; edges that moved then (a change made behind the
+  hook) count as a structure change.
+
+**Events, routed.** `graph.membership` maps each uid to the open problems it is part of, innermost
+last.
+- **A field write** (the attrs hook, `record_change` → `graph.written`) moves the event stamp
+  (`graph.stamp`). The innermost problem logs the old value. Every problem stamps the object and
+  the objects whose values cached in it depend on it (below), and a dynamic problem counts a write
+  to a dynamic component's parameter.
+- **A change of what an object holds** (a slot write, a collection's members, its active item, its
+  `wide` setting) moves its edges and the structure epoch (`graph.structure`). Every open problem
+  that contains the holder grows with what it reaches now.
+- **The hook runs before the value is stored**, so a slot write passes the incoming component to the
+  graph.
+- **A collection's members live in a container that reports every change**, including
+  `coll.data[k] = c`. A collection keeps one container for its life: setting `data` puts new
+  members in it, an in-place operator on `data` changes it, `copy()` is a shallow copy with a
+  container of its own. The membership it had is logged (copied only when a problem keeps it), and
+  a revert puts it back into the same container. A change by key or at the end of a list (append,
+  extend, a keyed set, delete or pop) moves only its own edges; the others are diffed. This
+  replaces the per-point `check_membership` poll. `wide` is logged and put back like a field.
+
+**Problems own their state.** A root `ProblemExec` owns, while it is open:
+- its scope (uid → object, from a live walk when it opens, growing while it is open);
+- its change logs (its contexts' and its evaluations', ordered across problems by when they opened);
+- its stamps and its token, and its dynamics count;
+- the objects whose cached values were read in it (`_cached`), and for each written object, which
+  of them reach it (`_dependents`, kept for one structure).
+
+`graph.open` and `graph.close` register and unregister it; `close` empties its scope, stamps and
+cached-value index in place, so what the problem made and dropped is collected unless the system's
+last problem still references it (its compiled references stay until the next problem; S3 makes
+references per problem). After any verb, `graph.open_problems` and `graph.membership` are empty.
+
+**A cached value** (`cached_system_property`, `solver_cached`) is current while
+`graph.version(obj)` stands. The version names the object: a copy keeps the values cached on the
+original, never their validity. While a problem holds the object, the version counts the writes to
+it and to what it reaches, as stamped by the outermost open problem that holds it.
+- What an object reaches is map information: `graph.reach(u)`, kept for one structure. Objects that
+  reach each other (cells that hold their neighbours) share one set; a subtree many objects hold is
+  worked out once.
+- The first time a value cached on `obj` is read in a problem, the problem adds `obj` to what it
+  caches. A write stamps the written object and those cached objects whose reach contains it,
+  worked out once per written object and structure. A write costs the number of cached objects
+  above it, not the number of objects that hold it (as `Domain` did before S2).
+- A write inside a nested problem is stamped in the problems around it too, so a value cached
+  before a nested problem stays current through it while nothing it reaches is written.
+- Outside every problem, any write ends it, and a value cached in one top-level verb is computed
+  again in the next: validity belongs to the problem.
+
+**Removed:** `Domain`, `_change_token`, `_subtree_token`, `parent`, `check_membership`,
+`internal_components`, `internal_configurations`, `go_through_configurations`, `comp_references`,
+`graph.logs`, `graph.writes`, `graph.dynamics`. The per-object logger leak is fixed too: each
+object's logger is kept off logging's registry, so an unreferenced object is collected.
+
+**Changed for model code:**
+- A component reads `time` and `last_context` from the innermost open problem it is part of. Outside
+  problems, only a system that was the system of a problem has a last one: a component reads time 0
+  and no dataframe.
+- A model that read `self.parent` holds what it needs in its own slot (`test_structure.Leaning`
+  holds the gauge the rig holds).
+- econ calls `internal_components()` (25 of its 26 tests error), and thermo's fluid state
+  (`fluid_material.py:109`) reads `_subtree_token`, so it raises AttributeError (its one test does
+  not reach it). Both are left for the downstream redesign; the replacement is `graph.version(obj)`.
+
+**Measured (Python 3.11, before → after):**
+- one field write: outside a problem 1.45 → 1.14 µs, inside one 2.38 → 2.20 µs;
+- the timing problems: design 7.5 → 6.7 ms, network 9.4 → 8.4 ms, nested 41.9 → 38.0 ms, with the
+  same answers and evaluation counts;
+- the reference and solver-variable names of 139 models (examples, ready examples, the core tests'
+  systems): identical. The one difference is a bare `ComponentIter`, which fails to build either way.
+
+**Review, round 1 (two critics on a frozen copy, against the tree before S2) and fixes.** No
+regression in change logs, reverts or nested problems. Fixed, each with a test in
+`test_instance_graph.py` that fails on the reviewed copy:
+- a write in a problem stamped every holder above it: cells that hold their neighbours made each
+  write cost the whole row (N = 800: 1300 µs a write, before S2 2.8). Now 2.3 µs; an eval of 20
+  points whose procedure writes 400 cells, 1.00 → 0.108 s (before S2 0.118);
+- a cached value went stale after a holder change made behind the hook (the stamp index kept the old
+  holders);
+- `copy.copy` of a collection raised `KeyError: 'data'`;
+- a revert installed a new member container, so a held `coll.data` reference was cut off;
+- appending members one at a time re-diffed every member edge: 8000 appends 64 s → 0.10 s (before
+  S2 9.4 s, quadratic too);
+- `wide` set in a reverting block was not put back (also before S2).
+
+**Review, round 2 (round 1's fixes, against the S2 copy round 1 reviewed and the tree before
+S2).** Both critics stopped on a network error before reporting; their 41 scripts were run on all
+three trees and every difference read. Fixed, with tests that fail on round 1's fixes:
+- a copy carried the validity of the values cached on the original: changed before it joined a
+  problem, it returned the original's value (also on the S2 copy; not before S2). The version
+  names the object now;
+- a holder change found when a problem opened did not reach a value cached in a problem around it
+  until the next write (the S2 copy and the tree before S2: not even then): it counts as a change
+  of the holder now;
+- round 1's index walked what each cached object reaches in every root problem: 400 members with a
+  cached value, all holding one 200-object subtree, took 385 ms a single-point eval (the S2 copy
+  72 ms). What an object reaches is now kept per structure by the graph, a subtree worked out once;
+- with an `_item_key` that formats the key, an equal key (1 and 1.0) left a wrong edge: a change
+  whose removed member has no edge under its key re-reads the collection;
+- an in-place operator on `data` (`coll.data *= 2`, `|=`, `coll *= 2`) and `ComponentDict.copy()`
+  installed a new container while the old one still reported as the collection's, so the edges
+  went wrong (the S2 copy cut the old one off): one container for life;
+- a revert of `wide` (round 1's fix) or of a membership change (also on the S2 copy) lost the
+  member a one-at-a-time collection was on;
+- a closed simulate kept its transient change log, and the scope through it.
+
+Also changed in round 2: a value cached before a nested problem stays current through it (versions
+from the outermost problem). A nested verb's repro recomputes its cached values 17 times (the S2
+copy and round 1's fixes 28, before S2 16). Random interleavings of nested problems (root and not,
+kept, put back, failing), writes, slot and member changes and cached reads, each read checked
+against a fresh computation: 0 of 400 and 0 of 300 seeds fail on the final code (before S2: 192 of
+200 and 100 of 100 fail).
+
+**Measured after round 2** (Python 3.11, one tree at a time on a quiet machine; the S2 copy and the
+tree before S2 in brackets):
+- one field write: outside a problem 1.24 µs (1.25, 1.48), inside one 2.11 µs (2.58, 2.52);
+- the timing problems: design 7.1 ms (6.8, 7.5), network 8.9 ms (9.6, 10.1), nested 43.3 ms
+  (45.7, 45.5), with the same answers and evaluation counts;
+- a row of 800 cells that hold their neighbours: a write in a problem 2.4 µs (1455, 3.2); with every
+  cell's cached value read, a write and the reads 60 µs a cell (46, 405);
+- 8000 members appended one at a time: 0.10 s (78.6 s, 10.6 s);
+- an eval of 20 points writing 400 such cells: 0.37 s (0.33, 1.41); a verb run inside a procedure
+  of another, its inner eval over them: 126 ms (133, 408);
+- 400 members with a cached value holding one 200-object subtree, a single-point eval: 78 ms (72,
+  73; a garbage collection doubles some evals on every tree);
+- a fresh top-level eval: building its references dominates on every tree (800 members: about
+  250 ms profiled, which S3 replaces); opening the problem's scope adds about 8 ms;
+- the names of 144 models: identical; the core suite: 450 tests on Python 3.9–3.12.
+
+Limits, measured and left:
+- a member added through the plain `dict` or `list` methods (past the container) while a problem is
+  open is seen when the next problem opens, or at a slot write of its holder or a collection change
+  other than append, extend or a keyed set, delete or pop. The S2 copy saw it at the collection's
+  next change; before S2 it was not seen;
+- an `_item_key` that reads a member's fields: after the field changes, the member's edge keeps its
+  old key until the collection is read again in full (its ends stay right);
+- a value cached in one top-level verb is computed again in the next: three evals that write
+  nothing it reaches compute it 6 times (before S2, once);
+- the system's last problem keeps its compiled references, and through them what they reach,
+  until the next problem;
+- re-running a notebook cell that redefines classes keeps each superseded class in `G` (attrs'
+  generated `__init__` holds the module's globals, which hold the previous instance; it was kept
+  alive before S2 too); an inner root left open, roots that exit out of order, and a held system's
+  clock after a nested verb behave as before S2.
+
+## XI.9 Nested problems: problems, systems and verbs (Kevin, 2026-12-03)
+
+Kevin's example:
+
+```python
+SYS.search(vars=ki,kp, obj=control_quality) as pb1:
+    for condition in SYS.ENV.CONDITIONS:
+           pb1.simulate(time=100,combos=sine_input)
+```
+
+"Nested problem would be the COMPOSITIONAL choice to include parent or child vars in a solve. This
+should not be on by default. In the above example ki,kp would be a global value for the control. If
+kp,ki were included in a solve around simulate for control quality you'd get a schedule. This is an
+interface question about problem/system/verb interface."
+
+**The rule.** A var belongs to the problem that names it, and where it is named decides what it is.
+Named by the search around the per-condition simulates, (kp, ki) is one global pair. Named by a
+solve around each condition's simulate, it is a schedule. A nested problem never moves the vars of
+the problems around it, and a problem never moves the vars its nested problems solve, unless they
+are named there. That inclusion is the compositional choice, never the default.
+
+**The interface.** A verb on a system runs a problem, as today. Opened as a block, it lays out
+nested problems instead: inside `with SYS.search(...) as pb1:`, `pb1.simulate(...)` is a nested
+problem of `pb1`. Verbs on a problem are the same verbs as on a system.
+
+**Semantics (proposed; measured below on today's engine, outside it):**
+1. The block runs once. Each nested verb call records its inputs, its selection and the state the
+   block had at that point (the writes made in the block before it, which the open problem's
+   change log holds). It returns a handle, not a result.
+2. Leaving the block runs the verb. Every evaluation (each candidate the optimizer tries) sets the
+   problem's vars and runs every nested problem in order, each from its recorded state.
+3. The problem's objective and equations are read at the end of each `eval` or `simulate` laid out
+   directly in its block, from that nested problem's last row (its state at its end, before it
+   puts anything back), and summed. A nested `solve` or `search` in the block keeps its answer
+   for what follows it in the same evaluation; it does not add to the outer objective itself.
+4. The block's own problem owns only its vars and objective. Each nested verb selects its own
+   signals and procedures (`combos="sine_input"` in the example).
+5. At the outer verb's answer the nested problems run once more, so what they keep (a nested
+   solve's answer) is the answer's, and each handle's `result` holds that run. What the outer
+   verb keeps (solve and search keep their answer) stays. Each evaluation starts from the block's
+   state.
+6. A var named at the call (`vars="control.kp"`) is the unknown declared on that field when there
+   is one, with every bound declared on it whatever their combos; a field named with no
+   declaration is an unknown without bounds (a search needs bounds).
+7. Python in the block runs once, when the block lays the program out. Logic that branches on a
+   nested problem's result cannot live in the block.
+
+**Measured.** A spike (scratchpad `nest/spike.py`: scipy drives the outer problem directly over
+today's verbs) ran the example on a PI loop tracking a pure sine of amplitude 1 about 0 over three
+conditions. That is an earlier plant than `examples/ready/control_gains.py`, whose optimum is
+interior (kp 6.294, ki 0.395):
+- The block laid out 3 nested simulates. 36 outer evaluations ran 108 transients in 103 s. Today a
+  10 s transient takes about 1.2 s, because rows are recorded at every rate evaluation.
+- It found kp = 11.07, ki = 0, with summed quality 2.23267, the optimum (an accurate integrator,
+  DOP853, gives 2.232669; a numpy RK4 with 4 steps per output step gave 2.23273).
+- A solve around each condition's simulate gave each condition its own gains, each better there
+  than the global pair: 1.4553 vs 1.4673, 0.6609 vs 0.6760, 0.0842 vs 0.0893.
+- A verb can see that it is the head of a `with` statement: the caller's next instruction is
+  `SETUP_WITH` (3.9, 3.10) or `BEFORE_WITH` (3.11, 3.12). The check found the block, and ran the
+  verb at once for a plain call, a call inside an expression, and a call assigned first (which is
+  not detected), on 3.9.5, 3.10.11, 3.11.13 and 3.12.16 (scratchpad `nest/with_detect.py`).
+
+**Open decisions:**
+- **Spelling.** Python evaluates `SYS.search(...)` before it enters the block. Today the search
+  therefore runs at once with no nested problems, and `with` fails on the Result. Two ways out:
+  - the verb checks the caller's next instruction, as measured above, so Kevin's spelling works
+    as written;
+  - a block gets its own entry point.
+- **Reduce.** How a block combines its nested values: sum (proposed), mean, weights, or one
+  equation per nested call.
+- **Inclusion.** How an explicit inclusion across levels is written (proposed: naming the var in
+  the nested verb's `vars=`; `control_gains.kp_global_ki_scheduled` names kp in the search and ki
+  in a solve around each condition).
+- **Reading a nested answer.** The examples read a nested solve's answer from its handle's
+  `result` after the block (rule 5); a spelling of its own may be wanted.
+
+Builds on S2 (the problem's change log records the block's state for each nested call) and S3 (vars
+bound per problem, and the enclosing problems' vars left out of a nested selection). The ready
+examples `control_gains`, `kitchen`, `multipoint`, `stochastic` and `system_id` are written this
+way (Part VIII).

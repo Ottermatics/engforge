@@ -137,8 +137,12 @@ def arg_var_compare(var, seq):
 
 
 def str_list_f(out: list, sep=","):
+    """a comma separated string, or a list, of names (combos, variables) as a list of the names
+    without the spaces around them; anything else as it is"""
     if isinstance(out, str):
         out = out.split(sep)
+    if isinstance(out, (list, tuple)):
+        return [o.strip() if isinstance(o, str) else o for o in out]
     return out
 
 
@@ -164,6 +168,8 @@ SLVR_SCOPE_PARM = [
 
 
 def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None) -> bool:
+    from engforge.attr_signals import SignalInstance
+
     # TODO: allow solver_inst to be None for dyn-classes
     # proceed to filter active items if vars / combos inputs is '*' select all, otherwise discard if not active
     # corresondes to problem_context.slv_dflt_options
@@ -182,6 +188,9 @@ def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None) -> boo
     both_match = extra_kw.get("both_match", True)
     # Otherwise look at the combo filter, its its false return that
     outc = filter_combos(var_name, solver_inst, extra_kw, combos)
+    if isinstance(solver_inst, SignalInstance):
+        # combos (and deactivate=, above) say which signals exist; slv_vars chooses unknowns
+        return bool(outc)
     outp = None
 
     # if the combo filter didn't explicitly fail, check the var filter
@@ -223,6 +232,11 @@ def filter_combos(var, inst, extra_kw=None, combos_in=None):
 
     if log.log_level <= 2:
         log.info(f"checking combos: {var} {inst} {extra_kw} {combos_in}")
+
+    # an untagged signal is physics, part of every problem (like an untagged procedure);
+    # deactivate= still drops it by name (filt_active)
+    if isinstance(inst, SignalInstance) and not inst.signal.tagged:
+        return True
 
     # gather combos either given or not
     if combos_in is None and not isinstance(

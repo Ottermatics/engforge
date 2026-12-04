@@ -13,9 +13,10 @@ import typing
 from engforge.attributes import AttributeInstance
 from engforge.engforge_attributes import AttributedBaseMixin
 from engforge.configuration import Configuration, forge
+from engforge.problem_graph import graph, is_collection, member_type, members_of, owns
 from engforge.properties import *
 from engforge.system_reference import *
-from engforge.system_reference import Ref
+from engforge.system_reference import Ref, RefFan
 from engforge.solver_utils import *
 from engforge.attr_dynamics import IntegratorInstance
 
@@ -30,34 +31,6 @@ class SolvableLog(LoggingMixin):
 log = SolvableLog()
 
 
-# Anonymous Update Funcs (solve scoping issue)
-def _update_func(comp, eval_kw):
-    def updt(*args, **kw):
-        eval_kw.update(kw)
-        if log.log_level <= 12:
-            log.info(f"update| {comp.name} ")  # =5)
-        return comp.update(comp.parent, *args, **eval_kw)
-
-    if log.log_level <= 12:
-        log.info(f"create method| {comp.name}| {eval_kw}")
-    updt.__name__ = f"{comp.name}_update"
-    return updt
-
-
-def _post_update_func(comp, eval_kw):
-    def updt(*args, **kw):
-        eval_kw.update(kw)
-        return comp.post_update(comp.parent, *args, **eval_kw)
-
-    if log.log_level <= 12:
-        log.info(f"create post method| {comp.name}| {eval_kw}")
-    updt.__name__ = f"{comp.name}_post_update"
-    return updt
-
-
-# Core collects any overridden update() generically; toolboxes hook the update
-# phase by overriding update() on their own classes, with no core special-casing.
-
 
 dflt_dynamics = {
     "dynamics.state": {},
@@ -68,7 +41,6 @@ dflt_dynamics = {
 }
 skipa_attr_names = (
     "index",
-    "parent",
     "dynamic_input_vars",
     "dynamic_state_vars",
     "dynamic_output_vars",
@@ -83,110 +55,52 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     Importantly it defines the references to the system and its components, and the ability to set the system state from a dictionary of values across multiple objects. It also provides a method to iterate over the internal components and their references. There are several helper functions to these ends.
     """
 
-    # TODO: add parent state storage
-    parent: "Configuration"
+    #: set True on a class whose `internal_references` builds references from what the component
+    #: has just computed (values, not live getters): a problem then gathers the references of
+    #: its tree again before every row it records
+    volatile_references = False
 
     _prv_internal_references: dict
-    _prv_internal_components: dict
-    _prv_internal_systems: dict
-    _prv_internal_tabs: dict
     _prv_system_references: dict
 
-    # Update Flow
-    # TODO: pass the problem vs the parent component, then locate this component in the problem and update any references
-    def update(self, parent, *args, **kwargs):
-        """Kwargs comes from eval_kw in solver"""
-        if log.log_level <= 12:
-            log.info(f"void updating {self.__class__.__name__}.{self}")
+    # Procedures: methods tagged @Solver.procedure
+    @classmethod
+    def procedures_classdef(cls) -> dict:
+        """``{name: (combos or None, mode)}`` for the methods tagged ``@Solver.procedure`` on this
+        class and its bases, in definition order. What a subclass defines under the same name
+        replaces the base's procedure: an attribute, or a field or a declaration (attrs takes those
+        out of the class body). A procedure defined below a field of its name stays here, and the
+        problem graph refuses it: on an instance the name gives the field's value."""
+        key = f"_{cls.__name__}_procedures"
+        cached = cls.__dict__.get(key)
+        if cached is not None:
+            return cached
+        from engforge.attr_solver import PROCEDURE_ATTR
 
-    def post_update(self, parent, *args, **kwargs):
-        """Kwargs comes from eval_kw in solver"""
-        if log.log_level <= 12:
-            log.info(f"void post-updating {self.__class__.__name__}.{self}")
+        out = {}
+        for klass in reversed(cls.__mro__):
+            own = {a.name for a in klass.__dict__.get("__attrs_attrs__", ()) if not a.inherited}
+            for name in own:
+                out.pop(name, None)
+            for name, val in vars(klass).items():
+                if callable(val) and hasattr(val, PROCEDURE_ATTR):
+                    out[name] = getattr(val, PROCEDURE_ATTR)
+                elif name in out:
+                    del out[name]
+        setattr(cls, key, out)
+        return out
 
-    def collect_update_refs(self, eval_kw=None, ignore=None):
-        """checks all methods and creates ref's to execute them later.
-
-        Collection is fully generic: any component (or self) with an overridden
-        `update()` participates. Toolboxes hook the update phase by overriding
-        `update()` on their own mixins (no core special-casing)."""
-        updt_refs = {}
-        from engforge.components import Component
-        from engforge.component_collections import ComponentIter
-
-        # Ignore
-        if ignore is None:
-            ignore = set()
-        elif self in ignore:
-            return
-
-        key = "top"
-        if self.__class__.update != SolveableMixin.update:
-            ref = Ref(self, _update_func(self, eval_kw if eval_kw else {}))
-            updt_refs[key] = ref
-
-        for key, comp in self.internal_configurations(False).items():
-            # for key,lvl,comp in self.go_through_configurations(check_config=False):
-            if ignore is not None and comp in ignore:
-                continue
-
+    def collect_procedures(self) -> dict:
+        """``{dotted name: (bound method, combos or None, mode)}`` for every procedure in this
+        component's tree: parents before their children, each component's procedures in definition
+        order."""
+        out = {}
+        for pre, comp in graph.walk(self, members=False):
             if not isinstance(comp, SolveableMixin):
                 continue
-
-            # provide add eval_kw
-            if eval_kw and key in eval_kw:
-                eval_kw_comp = eval_kw[key]
-            else:
-                eval_kw_comp = {}
-            ekw = eval_kw_comp
-
-            # Add if its a unique update method (not the passthrough)
-            if comp.__class__.update != SolveableMixin.update:
-                ref = Ref(comp, _update_func(comp, ekw))
-                updt_refs[key] = ref
-
-        ignore.add(self)
-        return updt_refs
-
-    def collect_post_update_refs(self, eval_kw=None, ignore=None):
-        """checks all methods and creates ref's to execute them later"""
-        updt_refs = {}
-        from engforge.components import Component
-        from engforge.component_collections import ComponentIter
-
-        # Ignore
-        if ignore is None:
-            ignore = set()
-        elif self in ignore:
-            return
-
-        if self.__class__.post_update != SolveableMixin.post_update:
-            ref = Ref(self, _post_update_func(self, eval_kw if eval_kw else {}))
-            updt_refs["top"] = ref
-
-        for key, comp in self.internal_configurations(False).items():
-            # for key,lvl,comp in self.go_through_configurations(check_config=False):
-            if ignore is not None and comp in ignore:
-                continue
-
-            if not isinstance(comp, SolveableMixin):
-                continue
-
-            # provide add eval_kw
-            if eval_kw and key in eval_kw:
-                eval_kw_comp = eval_kw[key]
-            else:
-                eval_kw_comp = {}
-
-            ekw = eval_kw_comp
-
-            # Add if its a unique update method (not the passthrough)
-            if comp.__class__.post_update != SolveableMixin.post_update:
-                ref = Ref(comp, _post_update_func(comp, ekw))
-                updt_refs[key] = ref
-
-        ignore.add(self)
-        return updt_refs
+            for name, (combos, mode) in type(comp).procedures_classdef().items():
+                out[pre + name] = (getattr(comp, name), combos, mode)
+        return out
 
     # internals caching
     # instance attributes
@@ -207,51 +121,16 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
         """this is just a record of any transient attribute. dont use this to get the transient, use another strategy"""
         return {k: getattr(self, k) for k in self.transients_attributes()}
 
-    def internal_components(self, recache=False) -> dict:
-        """get all the internal components"""
-        if recache == False and hasattr(self, "_prv_internal_components"):
-            return self._prv_internal_components
-        from engforge.components import Component
-
-        o = {k: getattr(self, k) for k in self.slots_attributes()}
-        o = {k: v for k, v in o.items() if isinstance(v, Component)}
-        self._prv_internal_components = o
-        return o
-
-    def internal_systems(self, recache=False) -> dict:
-        """get all the internal components"""
-        if recache == False and hasattr(self, "_prv_internal_systems"):
-            return self._prv_internal_systems
-        from engforge.system import System
-
-        o = {k: getattr(self, k) for k in self.slots_attributes()}
-        o = {k: v for k, v in o.items() if isinstance(v, System)}
-        self._prv_internal_systems = o
-        return o
-
-    def internal_tabulations(self, recache=False) -> dict:
-        """get all the internal tabulations"""
-        from engforge.tabulation import TabulationMixin
-
-        if recache == False and hasattr(self, "_prv_internal_tabs"):
-            return self._prv_internal_tabs
-
-        o = {k: getattr(self, k) for k in self.slots_attributes()}
-        o = {k: v for k, v in o.items() if isinstance(v, TabulationMixin)}
-        self._prv_internal_tabs = o
-        return o
-
-    # recursive references
-    @instance_cached
+    @property
     def iterable_components(self) -> dict:
-        """Finds ComponentIter internal_components that are not 'wide'"""
-        from engforge.component_collections import ComponentIter
-
-        return {
-            k: v
-            for k, v in self.internal_components().items()
-            if isinstance(v, ComponentIter) and not v.wide
-        }
+        """the collections in this object's slots that a verb goes through one member at a time
+        (not `wide`): the slots the problem graph lists for the class, read as they are now"""
+        out = {}
+        for name in graph.schema(type(self)).slots:
+            held = getattr(self, name, None)
+            if is_collection(held) and not held.wide:
+                out[name] = held
+        return out
 
     def internal_references(self, recache=False, numeric_only=False) -> dict:
         """get references to all internal attributes and values, only saving when complete cache info is requested (vs numeric only)"""
@@ -305,179 +184,79 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                     components[ck].current_item = ikey
                 yield out
 
-            # finally reset the data!
-            for ck, comp in components.items():
-                comp.reset()
-
-    def comp_references(self, ignore_none_comp=True, **kw):
-        """A cached set of recursive references to any slot component
-        #FIXME: by instance recache on iterative component change or other signals
-        """
-        out = {}
-        for key, lvl, comp in self.go_through_configurations(parent_level=1, **kw):
-            if ignore_none_comp and not isinstance(comp, SolveableMixin):
-                self.warning(f"ignoring {key} {lvl}|{comp}")
-                continue
-            out[key] = comp
-        return out
 
     # Run & Input
     def _iterate_input_matrix(
-        self,
-        method,
-        cb=None,
-        sequence: list = None,
-        eval_kw: dict = None,
-        sys_kw: dict = None,
-        force_solve=False,
-        return_results=False,
-        method_kw: dict = None,
-        print_kw: dict = None,
-        **kwargs,
+        self, point, *, revert=True, carry=True, sequence: list = None, print_kw: dict = None, **kwargs
     ):
-        """applies a permutation of input vars for vars. runs the system instance by applying input to the system and its slot-components, ensuring that the targeted attributes actualy exist.
+        """run `point(pbx, final)` once per point of the input matrix, inside the verb's open
+        problem. Each point is its own context: it writes the point's inputs when it is entered and,
+        when it exits, keeps what changed (`carry`) or puts it back so the next point starts from the
+        state the verb started with. The last point of a verb that keeps (`revert=False`) always
+        keeps; `final` tells the point method that it is that one.
 
-        :param revert: will reset the values of X that were recorded at the beginning of the run.
-        :param cb: a callback function that takes the system as an argument cb(system)
-        :param sequence: a list of dictionaries that should be run in order per the outer-product of kwargs
-        :param eval_kw: a dictionary of keyword arguments to pass to the eval function of each component by their name and a set of keyword args. Use this to set values in the component that are not inputs to the system. No iteration occurs upon these values, they are static and irrevertable
-        :param sys_kw: a dictionary of keyword arguments to pass to the eval function of each system by their name and a set of keyword args. Use this to set values in the component that are not inputs to the system. No iteration occurs upon these values, they are static and irrevertable
-        :param print_kw: a dictionary of keyword arguments to pass to the print_all_info function of the current context
-
-        :param kwargs: inputs are run on a product basis asusming they correspond to actual scoped vars (system.var or system.slot.var)
-
-
-        :returns: system or list of systems. If transient a set of systems that have been run with permutations of the input, otherwise a single system with all permutations input run
+        :param kwargs: the inputs: ``field: value | [values]``, comma-group keys whose rows vary
+            jointly, dotted slot paths
+        :param sequence: a list of override rows, crossed innermost
+        :param print_kw: passed to `print_all_info` after each point
+        :returns: the verb's Result
         """
-        from engforge.system import System
         from engforge.problem_context import ProblemExec
+        from engforge.inputs import is_group_key, split_group_key, expand_point_factors
 
-        self.debug(f"running [Solver].{method} {self.identity} with input {kwargs}")
+        self.debug(f"running [Solver].{point} {self.identity} with input {kwargs}")
         assert hasattr(ProblemExec.class_cache, "session"), "must be active context!"
-        # create iterable null for sequence
-        if sequence is None or not sequence:
-            sequence = [{}]
-
-        if method_kw is None:
-            method_kw = {}
+        session = ProblemExec.class_cache.session
 
         # validate sequence rows like any other input (keys AND value types)
-        for seq in sequence:
+        for seq in sequence or []:
             for sk, sv in seq.items():
                 addty = self._validate_input_key(sk)
-                assert self._test_input_value(sv, addty), (
-                    f"bad sequence value {sk}:{sv!r}"
-                )
+                assert self._test_input_value(sv, addty), f"bad sequence value {sk}:{sv!r}"
 
-        # RUN when not solved, or anything changed, or arguments or if forced
-        if force_solve or not self.solved or self.anything_changed or kwargs:
-            _input = self.parse_run_kwargs(**kwargs)
+        _input = self.parse_run_kwargs(**kwargs)
+        # split singles vs jointly-varying groups (declaration order kept)
+        singles = {k: v for k, v in _input.items() if not is_group_key(k)}
+        groups = [(split_group_key(k), v) for k, v in _input.items() if is_group_key(k)]
+        points = list(expand_point_factors(singles, groups, sequence))
 
-            # Pre Run Callback
-            self.pre_run_callback(eval_kw=eval_kw, sys_kw=sys_kw, **kwargs)
+        # the points of the whole run: each point for each active item of a collection seen one
+        # item at a time
+        total = len(points)
+        for comp in self.iterable_components.values():
+            total *= len(list(comp._item_gen()))
 
-            # split singles vs jointly-varying groups (declaration order kept)
-            from engforge.inputs import (
-                is_group_key,
-                split_group_key,
-                expand_point_factors,
-            )
+        done = 0
+        for itercomp in self._iterate_components():
+            for icur in points:
+                done += 1
+                final = done == total and not revert
+                # each point gets its own Case on the run's Result
+                case = session.begin_case(icur)
+                with ProblemExec(
+                    self, {}, level_name="point", point=icur, revert=not (carry or final)
+                ) as pbx:
+                    case.output = point(pbx, final)
 
-            singles = {k: v for k, v in _input.items() if not is_group_key(k)}
-            groups = [
-                (split_group_key(k), v) for k, v in _input.items() if is_group_key(k)
-            ]
+                if print_kw and getattr(self, "last_context", None):
+                    self.last_context.print_all_info(**print_kw)
 
-            # Iterate over components (they are assigned to the system by call)
-            session = ProblemExec.class_cache.session
-            for itercomp in self._iterate_components():
-                # product over factors (groups zip internally); sequence innermost
-                for icur in expand_point_factors(singles, groups, sequence):
-                    # each point gets its OWN Case on the run's Result —
-                    # explicit row ownership (no shared/keyed-by-time store)
-                    case = session.begin_case(icur)
-
-                    # Run The Method with inputs provisioned
-                    out = method(icur, eval_kw, sys_kw, cb=cb, **method_kw)
-                    case.output = out
-
-                    if (
-                        print_kw
-                        and hasattr(self, "last_context")
-                        and self.last_context
-                    ):
-                        self.last_context.print_all_info(**print_kw)
-
-            # nice
-            # TODO: wrap this with context manager
-            self._solved = True
-
-            # Pre Run Callback with current state
-            self.post_run_callback(eval_kw=eval_kw, sys_kw=sys_kw, **kwargs)
-
-            if return_results:
-                # the run's Result (Mapping-compatible with the legacy
-                # {"output": {...}, "input_sets": {...}} shape)
-                return session.result
-
-        elif not self.anything_changed:
-            self.warning(f"nothing changed, not running {self.identity}")
-
-            if return_results:
-                # a skipped run still returns the (empty) Result rather than
-                # None, so callers can always reach `.cases` / `.dataframe`
-                # without a type check on the return.
-                sesh = ProblemExec.class_cache.session
-                return getattr(sesh, "result", None) if sesh is not None else None
-            return
-        # NOTE: an `elif self.solved: raise Exception("Analysis Already
-        # Solved")` arm used to sit here. It was unreachable — reaching it needs
-        # `anything_changed` true, which selects the first branch — and docs had
-        # to explain a raise that never fires. A re-run of a solved system just
-        # runs again.
+        # the run's Result (Mapping-compatible with {"output": {...}, "input_sets": {...}})
+        return session.result
 
     # IO Functions
-    def parse_simulation_input(self, **kwargs):
-        """parses the simulation input
-
-        :param dt: timestep in s, required for transients
-        :param endtime: when to end the simulation
-        """
-        # timestep
-        if "dt" not in kwargs:
-            raise Exception("transients require `dt` to run")
-        # f"transients require timestep input `dt`"
-        dt = float(kwargs.pop("dt"))
-
-        # endtime
-        if "endtime" not in kwargs:
-            raise Exception("transients require `endtime` to run")
-
-        # add data
-        _trans_opts = {"dt": None, "endtime": None}
-        _trans_opts["dt"] = dt
-
-        # f"transients require `endtime` to specify "
-        _trans_opts["endtime"] = endtime = float(kwargs.pop("endtime"))
-        _trans_opts["Nrun"] = max(int(endtime / dt) + 1, 1)
-
-        # TODO: expose integrator choices
-        # TODO: add delay and signal & feedback options
-
-        return _trans_opts
-
     def _validate_input_key(self, k):
         """validate ONE run-input key (plain field, slot, or dotted path) and
         return the extra accepted types for its values (slot classes)."""
+        # raised, not asserted: python -O must not turn an unknown key into a silent input
         if "." not in k:
             inpossible = set.union(
                 set(self.input_fields()), set(self.slots_attributes())
             )
-            assert k in inpossible, f"bad input {k}"
-        else:
-            assert k.split(".")[0] in self.slots_attributes(), (
-                f"bad slot references {k}"
-            )
+            if k not in inpossible:
+                raise AssertionError(f"bad input {k}")
+        elif k.split(".")[0] not in self.slots_attributes():
+            raise AssertionError(f"bad slot references {k}")
         subslot = self.check_ref_slot_type(k)
         return subslot if subslot is not None else []
 
@@ -543,37 +322,12 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
 
     # REFERENCE FUNCTIONS
     # Location Funcitons
-    @classmethod
-    def locate(cls, key, fail=True) -> type:
-        """:returns: the class or attribute by key if its in this system class or a subcomponent. If nothing is found raise an error"""
-        # Nested
-        log.msg(f"locating {cls.__name__} | key: {key}")
-        val = None
-
-        if "." in key:
-            args = key.split(".")
-            comp, sub = args[0], ".".join(args[1:])
-            assert comp in cls.slots_attributes(), f"invalid {comp} in {key}"
-            comp_cls = cls.slots_attributes(attr_type=True)[comp].accepted[0]
-            val = comp_cls.locate(sub, fail=True)
-
-        elif key in cls.input_fields():
-            val = cls.input_fields()[key]
-
-        elif key in cls.system_properties_classdef():
-            val = cls.system_properties_classdef()[key]
-
-        # Fail on comand but otherwise return val
-        if val is None:
-            if fail:
-                raise Exception(f"key {key} not found")
-            return None
-        return val
-
-    def locate_ref(self, key, fail=True, **kw):
+    def locate_ref(self, key, fail=True, members=False, **kw):
         """Pass a string of a relative var or property on this system or pass a callable to get a reference to a function. If the key has a `.` in it the comp the lowest level component will be returned, unless a callable is passed in which case this component will be used or the `comp` passed in the kw will be used.
         :param key: the key to locate, or a callable to be used as a reference
         :param comp: the component to use if a callable is passed
+        :param members: a path through a collection names that attribute on every member, as a
+            `RefFan` (a signal target)
         :returns: the instance assigned to this system. If the key has a `.` in it the comp the lowest level component will be returned
         """
 
@@ -588,18 +342,28 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
         else:
             assert "comp" not in kw, f"comp kwarg not allowed with string key {key}"
 
+        if members and is_collection(self) and not owns(type(self), key.split(".")[0]):
+            # a path into a collection names that attribute on every member
+            refs = [m.locate_ref(key, fail=fail, members=True, **kw) for m in members_of(self)]
+            return RefFan(self, key, [r for r in refs if r is not None])
+
         if "." in key:
             args = key.split(".")
             comp, sub = args[0], ".".join(args[1:])
-            assert comp in self.slots_attributes(), f"invalid {comp} in {key}"
+            if comp not in self.slots_attributes():
+                assert not fail, f"invalid {comp} in {key}"
+                return None
             # comp_cls = cls.slots_attributes()[comp].type.accepted[0]
             comp = getattr(self, comp)
             if "." not in key:
                 return Ref(comp, sub, **kw)
-            if comp:
-                return comp.locate_ref(sub, fail=fail, **kw)
-            else:
-                return None
+            if members and is_collection(comp):  # an empty collection is a fan of no members
+                return comp.locate_ref(sub, fail=fail, members=True, **kw)
+            if comp is None:
+                return None  # an empty slot
+            if is_collection(comp) and not len(comp) and not owns(type(comp), sub.split(".")[0]):
+                return None  # a path into the members of a collection with none yet
+            return comp.locate_ref(sub, fail=fail, members=members, **kw)
 
         elif key in self.input_fields():
             # val= cls.input_fields()[key]
@@ -609,7 +373,7 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             # val= cls.system_properties_classdef()[key]
             return Ref(self, key, **kw)
 
-        elif key in self.internal_configurations() or key in self.slots_attributes():
+        elif key in self.slots_attributes():
             return Ref(self, key, **kw)
 
         # Fail on comand but otherwise return val
@@ -638,14 +402,12 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
         comp_dict = {"": self}
         out["components"] = comp_set_ref = {}
 
-        # component iternals
-        for key, comp in self.comp_references(**kw).items():
-            if comp is None:
-                continue
-            sout = comp.internal_references(recache, numeric_only=numeric_only)
-            satr = sout["attributes"]
-            sprp = sout["properties"]
-
+        # what the system reaches through its slots (with ignore_none_comp=False, its empty slots too)
+        empty = kw.get("ignore_none_comp", True) is False
+        for prefix, comp in graph.walk(self, members=False, empty=empty):
+            if not prefix:
+                continue  # the system itself
+            key = prefix[:-1]
             # find the parent component
             key_segs = key.split(".")
             if len(key_segs) == 1:
@@ -653,11 +415,16 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             else:
                 parent = ".".join(key_segs[:-1])
 
-            # parent refs for assigning a component
-            comp_dict[key] = comp
+            # parent refs for assigning a component: an empty slot has one too, so it can be filled
             if parent in comp_dict:
-                attr_name = key.split(".")[-1]
-                comp_set_ref[key] = Ref(comp_dict[parent], attr_name, False, True)
+                comp_set_ref[key] = Ref(comp_dict[parent], key_segs[-1], False, True)
+            if comp is None:
+                continue
+            comp_dict[key] = comp
+
+            sout = comp.internal_references(recache, numeric_only=numeric_only)
+            satr = sout["attributes"]
+            sprp = sout["properties"]
 
             # Fill in
             for k, v in satr.items():
@@ -670,20 +437,6 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
 
         if not numeric_only and not kw:
             self._prv_system_references = out
-        return out
-
-    def collect_comp_refs(self, conf: "Configuration" = None, **kw):
-        """collects all the references for the system grouped by component"""
-        if conf is None:
-            conf = self
-        comp_dict = {}
-        attr_dict = {}
-        cls_dict = {}
-        out = {"comps": comp_dict, "attrs": attr_dict, "type": cls_dict}
-        for key, lvl, conf in self.go_through_configurations(**kw):
-            comp_dict[key] = conf
-            attr_dict[key] = conf.collect_inst_attributes()
-
         return out
 
     def collect_solver_refs(
@@ -716,15 +469,15 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             "missing": missing,
         }
 
-        # Go through all components
-        for key, lvl, conf in confobj.go_through_configurations(**kw):
-            if conf is None:
-                continue
-
+        # Go through all components. EVERY component's declarations join this
+        # problem — there is no "solves itself privately" subtree any more.
+        # Narrowing a solve is a SELECTION concern (slv_vars / combos), applied
+        # downstream by the name filters, instead of a structural prune nobody
+        # could see.
+        for key, conf in graph.walk(confobj, members=False):  # key: "a.b." ("" for confobj)
             # Get attributes & attribute instances
             atrs = conf.collect_inst_attributes()
             rawattr = conf.collect_inst_attributes(handle_inst=False)
-            key = f"{key}." if key else ""  # you need a dot if there's a key
             comp_dict[key] = conf
             # Gather attribute heirarchy and make key.var the dictionary entry
             for atype, aval in atrs.items():
@@ -741,18 +494,24 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                             continue
 
                         if val is None:
-                            # a declared solver var whose own target ref resolved
-                            # to None (an empty slot) — record it so the problem
-                            # context can apply the var's on_missing policy once,
-                            # instead of dropping it silently. (k == "var" guards
-                            # against a var instance's unused eq/ineq/obj slots,
-                            # which are legitimately None.)
-                            if k == "var":
-                                inst = getattr(conf, pre.split(".")[-1], None)
-                                slv = getattr(inst, "solver", None)
-                                if getattr(slv, "slvtype", None) == "var":
-                                    name = f"{key}{slv.var}"
-                                    missing[name] = getattr(slv, "on_missing", "warn")
+                            # a declared unknown, equation, limit or objective whose own
+                            # reference resolved into an empty slot: record it so the problem
+                            # applies its on_missing policy instead of dropping it silently.
+                            # (k == its own kind guards against the other, unused entries of
+                            # an instance, which are legitimately None.)
+                            decl = pre.split(".")[-1]
+                            slv = getattr(getattr(conf, decl, None), "solver", None)
+                            kind = getattr(slv, "slvtype", None)
+                            policy = getattr(slv, "on_missing", "warn")
+                            if kind == "var" and k == "var":
+                                missing[f"{key}{slv.var}"] = policy
+                            elif kind is not None and k == kind:
+                                # an equation, limit or objective: only when it is selected
+                                name = f"{key}{decl}"
+                                if not check_atr_f or check_atr_f(
+                                    f"{atype}.{k}", name, rawattr[atype][decl], check_kw
+                                ):
+                                    missing[name] = policy
                             continue
 
                         if conf.log_level <= 5:
@@ -788,11 +547,16 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                             attr_dict[pre] = {}
 
                         if isinstance(val, Ref) and val.allow_set:
-                            # its a var, skip it if it's already been skipped
-                            current_skipped = [set(v) for v in skipped.values()]
-                            if current_skipped and val.key in set.union(
-                                *current_skipped
-                            ):
+                            # its a var, skip it if it's already been skipped —
+                            # IN THIS SCOPE. Identity, not bare name: `turb.A_t`
+                            # and a root `A_t` are DIFFERENT targets (same
+                            # convention as the collision guard below); the old
+                            # bare-name check silently deleted active vars,
+                            # set-order dependent. And same-scope only: a var
+                            # skipped in 'solver.var' must not suppress the
+                            # same target's 'signal.source' ref (an inactive
+                            # var was silently disabling active signals).
+                            if val.address in set(skipped.get(pre, ())):
                                 continue
 
                         # Perform the check
@@ -805,8 +569,8 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                                 skipped[pre] = []
 
                             if isinstance(val, Ref) and val.allow_set:
-                                # its a var
-                                skipped[pre].append(f"{key}{val.key}")
+                                # its a var — record by target identity
+                                skipped[pre].append(val.address)
                             else:
                                 # not objective or settable, must be a obj/cond
                                 skipped[pre].append(scope_name)
@@ -819,10 +583,7 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                             # naming conflict.
                             if isinstance(val, Ref) and val.allow_set:
                                 prior = attr_dict[pre].get(scope_name)
-                                if isinstance(prior, Ref) and (
-                                    id(prior.comp),
-                                    prior.key,
-                                ) != (id(val.comp), val.key):
+                                if isinstance(prior, Ref) and prior.address != val.address:
                                     from engforge.problem_context import (
                                         IllegalArgument,
                                     )
@@ -892,7 +653,12 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                         else:
                             conf.msg(f"dynvar endskip {pre,var,val_type,skipd}")
                             if check_atr_f:  # then it didn't checkout
-                                skipped[pre].append(scope_name)
+                                # `scoped_name` (this loop's name). It used to
+                                # append `scope_name` -- a leftover from the
+                                # attribute loop above, which records the WRONG
+                                # name and raises NameError outright in a
+                                # dynamics-only system (that loop never ran).
+                                skipped[pre].append(scoped_name)
 
             else:
                 # There's no checks to be done, just add these
@@ -916,7 +682,8 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             conf = self
         dynamics = {k: {} for k in dflt_dynamics}
 
-        for key, lvl, conf in conf.go_through_configurations(**kw):
+        for prefix, conf in graph.walk(conf, members=False):
+            key = prefix[:-1]
             # FIXME: add a check for the dynamics mixin, that isn't hacky
             # BUG: importing dynamicsmixin resolves as different class in different modules, weird
             # if "dynamicsmixin" not in str(conf.__class__.mro()).lower():
@@ -933,59 +700,3 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             dynamics["dynamic_comps"][key] = conf
 
         return dynamics
-
-    def get_system_input_refs(
-        self,
-        strings=False,
-        numeric=True,
-        misc=False,
-        all=False,
-        boolean=False,
-        **kw,
-    ) -> dict:
-        """
-        Get the references to system input based on the specified criteria.
-
-        :param strings: Include system properties of string type.
-        :param numeric: Include system properties of numeric type (float, int).
-        :param misc: Include system properties of miscellaneous type.
-        :param all: Include all system properties regardless of type.
-        :param boolean: Include system properties of boolean type.
-        :param kw: Additional keyword arguments passed to recursive config loop
-        :return: A dictionary of system property references.
-        :rtype: dict
-        """
-        from engforge.tabulation import SKIP_REF
-
-        refs = {}
-        for ckey, lvl, comp in self.go_through_configurations(**kw):
-            if comp is None:
-                continue
-            for p, atr in comp.input_fields().items():
-                if p in SKIP_REF and not all:
-                    continue
-                if all:
-                    refs[(f"{ckey}." if ckey else "") + p] = Ref(comp, p, False, True)
-                    continue
-                elif atr.type:
-                    ty = atr.type
-                    if issubclass(ty, (bool)):
-                        if not boolean:
-                            continue  # prevent catch at int type
-                        refs[(f"{ckey}." if ckey else "") + p] = Ref(
-                            comp, p, True, False
-                        )
-                    elif issubclass(ty, (float, int)) and numeric:
-                        refs[(f"{ckey}." if ckey else "") + p] = Ref(
-                            comp, p, False, True
-                        )
-                    elif issubclass(ty, (str)) and strings:
-                        refs[(f"{ckey}." if ckey else "") + p] = Ref(
-                            comp, p, False, True
-                        )
-                    elif misc:
-                        refs[(f"{ckey}." if ckey else "") + p] = Ref(
-                            comp, p, False, True
-                        )
-
-        return refs

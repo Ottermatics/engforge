@@ -65,7 +65,7 @@ def xdsm(system, path=None, **selection) -> dict:
     slv_kw = ProblemExec.get_extra_kws(dict(options), slv_dflt_options)
     dxdt = slv_kw.get("dxdt")
     # the declarations follow the components in the slots now, as a problem's build makes them
-    for key, lvl, conf in system.go_through_configurations():
+    for _, conf in graph.walk(system, members=False):
         for kind in ("signals", "solvers", "transients"):
             for inst in (getattr(conf, kind, None) or {}).values():
                 inst.compile()
@@ -85,9 +85,10 @@ def xdsm(system, path=None, **selection) -> dict:
 
 def _document(system, refs, procedures, swept) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
-    for key, lvl, conf in system.go_through_configurations():
-        if conf is not None:
-            paths.setdefault(id(conf), key or "")
+    from engforge.problem_graph import graph
+
+    for prefix, conf in graph.walk(system, members=False):
+        paths.setdefault(id(conf), prefix[:-1])
 
     def owner(ref):
         return paths.get(id(getattr(ref, "comp", None)))

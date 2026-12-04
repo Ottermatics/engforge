@@ -13,13 +13,12 @@ This isn't technically a singleton pattern, but it does provide a similar interf
         pe._sys_refs #get the references and compiled problem
         for i in range(10):
             pe.solve_min(pe.Xref,pe.final_objectives,**other_args)
-            pe.set_checkpoint() #save the state of the system
             pe.save_data()
 
 
-    #Solver Module (can use without knowledge of the runtime system)
-    with ProblemExec(sys,{},Xnew=Xnext,ctx_fail_new=True) as pe:
-        #do revertable math on the state of the system without concern for the state of the system
+    #A block that keeps what it changed
+    with ProblemExec(sys, {}, revert=False) as pe:
+        sys.x = 2.0
 ...
 
 # Combos Selection
@@ -40,9 +39,9 @@ Any session's may access root session parameters defined in the `root_parameters
 
 The ProblemExec supports the following exit mode handling vars:
 
-- `fail_revert`: Whether to raise an error if no solvables are selected. Default is True.
-- `revert_last`: Whether to revert the last change. Default is True.
-- `revert_every`: Whether to revert every change. Default is True.
+- `revert`: put back every field changed inside the block when it exits. Default is True; a block
+  inside another takes the enclosing problem's value unless it is given.
+- `fail_revert`: put back what changed when the block exits on an error. Default is True.
 - `exit_on_failure`: Whether to exit on first failure. Default is True.
 
 These vars control the behavior of the ProblemExec when an error occurs or when no solvables are selected.
@@ -51,11 +50,18 @@ These vars control the behavior of the ProblemExec when an error occurs or when 
 
 # TODO: define the
 
+from engforge import configuration
 from engforge.logging import LoggingMixin
-from engforge.system_reference import Ref
+from engforge.problem_graph import graph, members_of
+from engforge.system_reference import Ref, RefFan
 from engforge.dataframe import DataframeMixin, pandas
 from engforge.solver_utils import *
 from engforge.env_var import EnvVariable
+import attrs
+import cmath
+import collections
+import itertools
+import threading
 import weakref
 
 from scipy.integrate import solve_ivp
@@ -108,33 +114,25 @@ slv_dflt_options = dict(
 )
 # KW Defaults for the local context (what saves state for contexts / reverts ect)
 dflt_parse_kw = dict(
+    revert=True,
     fail_revert=True,
-    revert_last=True,
-    revert_every=True,
     exit_on_failure=True,
-    pre_exec=True,
-    post_exec=True,
     opt_fail=True,
     level_name="top",
-    post_callback=None,
     success_thresh=10,
-    copy_system=False,
     run_solver=False,
     min_kw=None,
     save_mode="all",
-    x_start=None,
     save_on_exit=False,
-    enter_refresh=True,
     run_config=None,
-    cycle_check=None,
 )
 # can be found on session._<parm> or session.<parm>
 root_defined = dict(
     last_time=0,
     time=0,
     dt=0,
-    update_refs=None,
-    post_update_refs=None,
+    procedures=None,
+    post_procedures=None,
     sys_refs=None,
     slv_kw=None,
     minimizer_kw=None,
@@ -147,12 +145,183 @@ root_defined = dict(
     all_refs=None,
     num_refs=None,
     converged=None,
-    comp_changed=False,
 )
 save_modes = ["vars", "nums", "all", "prob", "sparse"]
 transfer_kw = ["system", "_dxdt"]
 
+# options removed in 1.0: refused by name, so code written for them fails instead of running
+# differently (a problem otherwise passes options it does not know on, or drops them)
+REMOVED_OPTIONS = {
+    "revert_last": "use revert=",
+    "revert_every": "use revert= on a block, carry= on a verb",
+    "pre_exec": "procedures run on every evaluation",
+    "post_exec": "use @Solver.procedure(mode='post')",
+    "post_callback": "use @Solver.procedure(mode='post')",
+    "cb": "use @Solver.procedure(mode='post')",
+    "copy_system": "a problem puts back what it changed",
+    "enter_refresh": "a problem is built again when its structure changes",
+    "Xnew": "write the values inside the block: it puts them back",
+    "ctx_fail_new": "fail_revert= decides what an error puts back",
+    "persist": "revert=False keeps what the block changed",
+}
+
+# (id(component), method name) of the procedures executing right now: a procedure that starts a
+# nested problem which selects it again would recurse without end
+_running_procedures = set()
+
 root_possible = list(root_defined.keys()) + list("_" + k for k in root_defined.keys())
+
+#: a problem asks for this many passes of its signals and procedures at most before it gives up
+MAX_PASSES = 10
+
+# logged so a revert puts them back, but not state a pass computes: the settle check skips them
+_BOOKKEEPING = ("_last_context",)
+
+
+def refuse_removed_options(system, options=(), mixed=()):
+    """raise for an option removed in 1.0: any of `options`, and any key of `mixed` (options and
+    inputs together) that is not a field or a slot of `system` (a field named `cb` is an input)"""
+    removed = [k for k in options if k in REMOVED_OPTIONS]
+    named = [k for k in mixed if k in REMOVED_OPTIONS]
+    if named:
+        own = set(attrs.fields_dict(type(system))) | set(system.slots_attributes())
+        removed += [k for k in named if k not in own]
+    if removed:
+        raise IllegalArgument(
+            "removed in engforge 1.0: "
+            + "; ".join(f"{k} ({REMOVED_OPTIONS[k]})" for k in sorted(set(removed)))
+        )
+
+
+def _is_field(ref) -> bool:
+    """a reference to an attrs field of a component (not a property, a function or a dict)"""
+    return isinstance(ref, Ref) and ref.attr_type is not None and not ref.use_dict
+
+
+def _leaves(target) -> list:
+    """the references a signal target writes: one, or every member of a collection"""
+    return list(target.leaves()) if isinstance(target, RefFan) else [target]
+
+
+def _same_value(a, b) -> bool:
+    """two inputs for one quantity agree (both NaN agree)"""
+    try:
+        return bool(a == b) or (a != a and b != b)
+    except Exception:
+        return a is b
+
+
+class Layout:
+    """a problem's state vector: its unknowns in order, each with the reference that holds it.
+    The only place an x meets the model: `scatter(x)` writes the vector and `gather()` reads it,
+    by position. A reference is an address (system_reference.Ref), so a new kind of unknown is a
+    new kind of address here and nothing else."""
+
+    __slots__ = ("names", "refs")
+
+    def __init__(self, refs: dict):
+        self.names = tuple(refs)
+        self.refs = tuple(refs.values())
+
+    def __len__(self):
+        return len(self.names)
+
+    def scatter(self, x):
+        """write x onto the model"""
+        for ref, xi in zip(self.refs, x):
+            ref.set_value(xi)
+
+    def gather(self) -> list:
+        """read the vector off the model"""
+        return [ref.value() for ref in self.refs]
+
+    def as_dict(self, x) -> dict:
+        return dict(zip(self.names, x))
+
+
+def _unchanged(a, b, depth=0) -> bool:
+    """a field holds the same value after a pass as before it. NaN equals NaN, in a container too. A
+    component built again from the same inputs (one class, every field and member the same) is the
+    same value."""
+    if a is b:
+        return True
+    if isinstance(a, configuration.Configuration) and isinstance(b, configuration.Configuration):
+        return depth < 16 and _same_component(a, b, depth + 1)
+    equals = getattr(a, "equals", None)
+    if callable(equals) and type(a) is type(b):  # pandas, xarray: NaN in the same place is equal
+        try:
+            return bool(equals(b))
+        except Exception:
+            pass
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return _same_array(a, b, depth)
+    if isinstance(a, (list, tuple)) and type(a) is type(b):
+        return (
+            len(a) == len(b)
+            and depth < 16
+            and all(_unchanged(x, y, depth + 1) for x, y in zip(a, b))
+        )
+    if isinstance(a, dict) and isinstance(b, dict):
+        return (
+            a.keys() == b.keys()
+            and depth < 16
+            and all(_unchanged(a[k], b[k], depth + 1) for k in a)
+        )
+    try:
+        return bool(a == b or (a != a and b != b))  # equal, or NaN both times
+    except (TypeError, ValueError):  # an array-like whose == is element by element
+        try:
+            return _same_array(a, b, depth)
+        except Exception:
+            return False
+
+
+def _state_name(int_name: str, inst) -> str:
+    """an integrated field's path from the system: the integrator's own path (``tank.hi``) with its
+    field (``h``) in place of its name, ``tank.h``"""
+    head, dot, _ = int_name.rpartition(".")
+    return f"{head}.{inst.var}" if dot else inst.var
+
+
+def _same_array(a, b, depth) -> bool:
+    """two arrays hold the same values (NaN in the same place equal), element by element when
+    they hold objects"""
+    a, b = np.asarray(a), np.asarray(b)
+    if a.shape != b.shape:
+        return False
+    try:
+        return bool(np.array_equal(a, b, equal_nan=True))
+    except (TypeError, ValueError):  # objects or text: no NaN test for the whole array
+        return depth < 16 and all(_unchanged(x, y, depth + 1) for x, y in zip(a.flat, b.flat))
+
+
+def _same_component(a, b, depth) -> bool:
+    if type(a) is not type(b):
+        return False
+    for f in attrs.fields(type(a)):
+        name = f.name
+        if name == "name" or name.startswith("_"):
+            continue  # identity, not value
+        if not _unchanged(getattr(a, name, None), getattr(b, name, None), depth):
+            return False
+    ma, mb = members_of(a), members_of(b)
+    return len(ma) == len(mb) and all(_unchanged(x, y, depth) for x, y in zip(ma, mb))
+
+
+def _close(a, b) -> bool:
+    """two values differ by round-off only (element by element for arrays and lists of numbers)"""
+    if a is None or b is None:
+        return a is b
+    try:
+        return cmath.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+    except (TypeError, ValueError):
+        pass
+    try:
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        return a.shape == b.shape and bool(np.allclose(a, b, rtol=1e-9, atol=1e-12, equal_nan=True))
+    except (TypeError, ValueError):
+        return False
+
 
 # TODO: output options extend_dataframe=True,return_dataframe=True,condensed_dataframe=True,return_system=True,return_problem=True,return_df=True,return_data=True
 # TODO: connect save_data() output to _data table.
@@ -211,8 +380,6 @@ class ProblemExec:
 
     """
 
-    full_update = True  # TODO: cant justify setting this to false for performance gains. accuracy comes first. see event based update
-
     # TODO: convert this to a system based cache where there is a unique problem for each system instance. On subprobem copy a system and add o dictionary.
     class_cache = None  # ProblemExec is assigned below
 
@@ -233,6 +400,35 @@ class ProblemExec:
 
     # problem state / per level
     problem_id = None
+    # what changed since this context was entered (configuration.scope_open); None unless open
+    _changes = None
+    # what a root owns while it is open (problem_graph.open): its scope (uid -> object, what its
+    # system reaches, growing with what comes into it), its change logs (its contexts' and its
+    # evaluations', innermost last), its stamps (uid -> the last write to it, or, for an object
+    # whose cached values were read in it (`_cached`), to what it reaches), the objects whose
+    # cached values depend on a written one (`_dependents`, uid -> uids, for one structure), its token
+    _scope = None
+    _logs = None
+    _stamps = None
+    _cached = None
+    _dependents = None
+    _dependents_at = None
+    _token = 0
+    _opened_at = 0
+    # a problem that integrates or solves dynamics counts the writes to a dynamic component's
+    # parameters: its matrices are rebuilt when the count moved
+    _dynamic = False
+    _dynamics = 0
+    # does one pass of signals and procedures settle this problem: None while it is being checked,
+    # then True, or False for good (see _propagate_settled); `_verified` holds the unknowns checked
+    _settled = None
+    _verified = ()
+    # field-to-field signals make one quantity of several fields: {target address: root Ref}, the
+    # root being the field no such signal writes; and {merged unknown name: the name it joined}
+    _aliases = {}
+    _var_alias = {}
+    _bound = {}  # {target address: signal name} written from a property in the pre phase
+    _writes_checked = None  # the build (and kind) `_check_signal_writes` last passed
     entered: bool = False
     exited: bool = False
 
@@ -240,14 +436,12 @@ class ProblemExec:
     _last_time: float = 0
     _time: float = 0
     _dt: float = 0
-    _update_refs: dict
-    _post_update_refs: dict
+    _procedures: dict
     _sys_refs: dict
     _slv_kw: dict
     _minimizer_kw: dict
     _data: list
     _weights: dict
-    x_start: dict
     _dxdt: float
     _run_start: float
     _run_end: float
@@ -255,28 +449,21 @@ class ProblemExec:
     _converged: bool
 
     # Interior Context Options
-    enter_refresh: bool = (
-        True  # TODO: allow this off (or lower impact) with event system
-    )
     save_on_exit: bool = False
     save_mode: str = "all"
     level_name: str = None  # target this context with the level name
     level_number: int = 0  # TODO: keep track of level on the global context
-    pre_exec: bool = True
-    post_exec: bool = True
+    revert: bool = True  # put back what changed when the context exits
     fail_revert: bool = True
-    revert_last: bool = True
-    revert_every: bool = True
     exit_on_failure: bool = True
     opt_fail: bool = True
-    raise_on_unknown: bool = True
-    copy_system: bool = False
     success_thresh = (
         1e6  # if system has `success_thresh` it will be assigned to the context
     )
-    post_callback: callable = (
-        None  # callback that will be called on the system each time it is reverted, it should take args(system,current_problem_exec)
-    )
+    # the input point this context writes when it is entered (a verb's point)
+    _point = None
+    # (write count, clock) when the post phase last ran: it runs once per state
+    _posted_at = None
     run_solver: bool = (
         False  # for transient #i would love this to be=true, but there's just too much possible variation in application to make it so without some kind of control / continuity strategy. Dynamics are natural responses anyways, so solver use should be an advanced case for now (MPC/Filtering/ect later)
     )
@@ -303,7 +490,7 @@ class ProblemExec:
         # Default behaviour
         return self.__getattribute__(name)
 
-    def __init__(self, system, kw_dict=None, Xnew=None, ctx_fail_new=False, **opts):
+    def __init__(self, system, kw_dict=None, *, point=None, **opts):
         """
         Initializes the ProblemExec.
 
@@ -314,8 +501,8 @@ class ProblemExec:
         #TODO: create an option to copy the system and run operations on it, and options for applying the state from the optimized copy to the original system
 
         :param system: The system to be executed.
-        :param Xnew: The new state of the system to set at the start o the problem context, and will revert after the problem exits, optional
-        :param ctx_fail_new: Whether to raise an error if no execution context is available, use in utility methods ect. Default is False.
+        :param point: an input point ({key: value}) written onto the system when the context is
+            entered, before it is brought up to date (a verb's point)
         :param kw_dict: A keyword argument dictionary to be parsed for solver options, and removed from the outer context. Changes are made to this dictionary, so they are removed automatically from the outer context, and thus no longer passed to interior vars.
         :param dxdt: The dynamics integration method. Default is None meaning that dynamic vars are not considered for minimization unless otherwise specified. Steady State can be specified by dxdt=0 all dynamic vars are considered as solver variables, with the constraint that their rate of change is zero. If a dictionary is passed then the dynamic vars are considered as solver variables, with the constraint that their rate of change is equal to the value in the dictionary, and all other unspecified rates are zero (steady).
 
@@ -331,21 +518,19 @@ class ProblemExec:
         :param  only_active: Whether to select only active items. Default is True.
         :param  activate: The solvables to be activated.
         :param  deactivate: The solvables to be deactivated.
-        :param  fail_revert: Whether to raise an error if no solvables are selected. Default is True.
-        :param  revert_last: Whether to revert the last change. Default is True.
-        :param  revert_every: Whether to revert every change. Default is True.
+        :param  revert: put back every field changed inside the context when it exits. Default
+            True, inside another context too.
+        :param  fail_revert: put back what changed when the context exits on an error. Default True.
         :param  exit_on_failure: Whether to exit on failure, or continue on. Default is True.
         """
 
-        self.dynamics_updated = False  # it is known
+        self._thread = threading.get_ident()
+        self._check_thread()
 
         if kw_dict is None:
             # kw_dict is stateful so you can mix system & context args together, and ensure context args are removed. in the case this is unused, we'll create an empty dict to avoid errors
             kw_dict = {}
-
-        # storage optoins
-        if opts.pop("persist", False) or kw_dict.pop("persist", False):
-            self.persist_contexts()
+        refuse_removed_options(system, opts, kw_dict)
 
         # temp solver storage #TODO
         # self.solver_hist = expiringdict.ExpiringDict(100, 60)
@@ -375,17 +560,16 @@ class ProblemExec:
         # solver min-args wrt defaults
         min_kw = None
         if opts and "min_kw" in opts:
-            min_kw = kw_dict.pop("min_kw")
+            min_kw = opts.pop("min_kw")
         if kw_dict and "min_kw" in kw_dict:
             min_kw = kw_dict.pop("min_kw")
 
         mkw = min_kw_dflt.copy()
-        if min_kw is None:
-            min_kw = mkw
-        else:
+        if min_kw is not None:
             mkw.update(min_kw)
 
         self._minimizer_kw = mkw
+        self._min_kw_given = dict(min_kw or {})  # as given: it wins over run_config
 
         # Merge kwdict(stateful) and opts (current level)
         # solver vars should be static for a problem and subcontexts, however the default vars can change. Subproblems allow for the solver vars to be changed on its creation.
@@ -413,7 +597,7 @@ class ProblemExec:
         # Define the handiling of rate integrals
         # (kw_dict wins if both given; the old elif-less chain clobbered an
         #  opts-supplied dxdt back to None, silently disabling dynamics for
-        #  any caller passing dxdt as a keyword — e.g. sim_matrix)
+        #  any caller passing dxdt as a keyword — e.g. simulate)
         dxdt = None  # by default dont consider dynamics
         if "dxdt" in opts and opts["dxdt"] is not None:
             dxdt = opts.pop("dxdt")
@@ -468,15 +652,11 @@ class ProblemExec:
 
             if opt_in:
                 self.__dict__.update(opt_in)  # level options ASAP
-            self.temp_state = Xnew  # input state exception to this
+            if "revert" not in opt_in:
+                self.revert = True  # a block puts back what it changed unless told to keep it
+            self._point = point
             if log.log_level < 5:
                 self.msg(f"setting execution context with {opt_in}| {opt_out}")
-
-            # each state request to be reverted, then we need to store the state of each execution context overriding the outer context x_start
-            self.set_checkpoint()
-
-        elif ctx_fail_new and not force_root:
-            raise IllegalArgument(f"no execution context available")
 
         else:
             # add the prob options to the context and establish system
@@ -487,10 +667,8 @@ class ProblemExec:
             self._prob_levels = {}
             self._converged = None
             self._dxdt = dxdt
-            # a fresh session has never built its reference graph, so the first
-            # refresh is owed unconditionally (see `min_refresh`); structural
-            # events re-arm this flag thereafter.
-            self._comp_changed = True
+            # the structure epoch the references were built at (None: never built)
+            self._structure_seen = None
             self.reset_data()
 
             # supply the level name default as top if not set
@@ -499,11 +677,15 @@ class ProblemExec:
             else:
                 self.level_name = level_name
 
-            self.temp_state = Xnew
-            self.establish_system(system, kw_dict=kw_dict, **opt_out)
+            # the clock is the system's: a new problem starts where the last one left it
+            self._time = self._last_time = getattr(system, "time", 0) or 0
 
-            # Finally we record where we started!
-            self.set_checkpoint()
+            self._point = point
+            try:
+                self.establish_system(system, kw_dict=kw_dict, **opt_out)
+            except BaseException:
+                self.problems_dict.pop(self._problem_id, None)  # it never started
+                raise
 
         if log.log_level < 10:
             self.info(f"new execution context for {system}| {opts} | {self._slv_kw}")
@@ -527,8 +709,8 @@ class ProblemExec:
         prev = sesh._active_case
         # REUSE a case that never recorded a row, merging the new inputs into
         # it. One matrix point is one Case, and the point's own method may open
-        # its case too: sim_matrix calls begin_case(point) and the `simulate`
-        # episode nested inside it calls begin_case(X0). Appending both gave 2N
+        # its case too: simulate calls begin_case(point) and each transient
+        # (`_march`) inside it calls begin_case(X0). Appending both gave 2N
         # cases, half of them empty with a None dataframe. An un-recorded case
         # holds nothing worth keeping, so collapsing is lossless, and merging
         # the inputs keeps the row provenance (matrix point + episode X0).
@@ -559,10 +741,6 @@ class ProblemExec:
         from engforge.solver import SolverMixin
         from engforge.system import System
 
-        if self.copy_system:
-            system = system.copy_config_at_state()
-
-        # place me here after system has been modified
         self.system = system
         if hasattr(self, "_result"):
             self._result.system = system  # for dataframe column formatting
@@ -578,7 +756,10 @@ class ProblemExec:
         assert isinstance(
             self.system, SolverMixin
         ), "only solveable interfaces are supported for execution context"
-        self.system._last_context = self  # set the last context to this one
+        # this problem is now the system's last (it holds the system's clock); an enclosing problem
+        # puts the one before back when it reverts
+        configuration.log_old(system, "_last_context", system.__dict__.get("_last_context"))
+        self.system._last_context = self
 
         if hasattr(self.system, "success_thresh") and isinstance(
             self.system.success_thresh, (int, float)
@@ -596,9 +777,12 @@ class ProblemExec:
         self._slv_kw = self.get_extra_kws(kw_dict, slv_dflt_options, rmv=True)
         self._slv_kw.update(in_kw)  # update with input!
 
-        self.refresh_references()
-        self._diagnose_missing_targets()
-        self._check_cycles(getattr(self, "cycle_check", None))
+        # the last validation: classes registered since the last problem are verified, and the
+        # paths declarations take through what is held are checked against the objects that are
+        # there (once per structure of the system)
+        graph.verify(system)
+
+        self.compile()
 
         # Get solver weights
         self._weights = self._slv_kw.get("weights", None)
@@ -625,49 +809,25 @@ class ProblemExec:
         return node
 
     @property
-    def graph(self):
-        """the owned reference graph (dependency DAG) for this problem's system.
-
-        Built lazily and cached on the root. Use `graph.report()` /
-        `graph.cycles()` to inspect update cycles and `graph.layers()` for the
-        feed-forward evaluation order. Report-only — does not change the solve.
-        """
+    def dynamics_updated(self) -> bool:
+        """True when a field of a dynamic component changed since the dynamics matrices were built"""
         sesh = self.sesh
-        g = getattr(sesh, "_graph", None)
-        if g is None:
-            from engforge.problem_graph import ProblemGraph
-
-            g = ProblemGraph(sesh.system)
-            sesh._graph = g
-        return g
+        return getattr(sesh, "_dynamics_seen", None) != sesh._dynamics
 
     @property
-    def state(self):
-        """the per-root ProblemState (start checkpoint + event-driven dirty
-        set). Created lazily and owned by the root."""
+    def tree_always_save(self):
+        """True when any component in the tree has stochastic properties
+        (`always_save_data`) — rows then record regardless of change tokens.
+        Computed once per root; reset by `compile` (structural change)."""
         sesh = self.sesh
-        ps = getattr(sesh, "_problem_state", None)
-        if ps is None:
-            from engforge.state import ProblemState
-
-            ps = ProblemState(root=sesh, checkpoint=getattr(sesh, "x_state", None))
-            sesh._problem_state = ps
-        return ps
-
-    def _check_cycles(self, mode="warn"):
-        """apply the cycle-check policy once: 'warn' logs each update cycle,
-        'error' raises, anything falsy is a no-op."""
-        if not mode:
-            return
-        cyc = self.graph.cycles()
-        if not cyc:
-            return
-        msg = "update cycle(s) detected: " + "; ".join(
-            " -> ".join(c) + f" -> {c[0]}" for c in cyc
-        )
-        if mode == "error":
-            raise IllegalArgument(msg)
-        self.warning(msg)
+        tas = getattr(sesh, "_tree_always_save", None)
+        if tas is None:
+            sys = sesh.system
+            tas = any(
+                getattr(c, "always_save_data", False) for _, c in graph.walk(sys, members=False)
+            )
+            sesh._tree_always_save = tas
+        return tas
 
     @property
     def sesh(self):
@@ -734,22 +894,216 @@ class ProblemExec:
     #             return sesh + 1
 
     # Update Methods
-    def refresh_references(self, sesh=None):
-        """refresh the system references"""
-
-        if sesh is None:
-            sesh = self.sesh
+    def compile(self, sesh=None, force=False) -> bool:
+        """build the problem's declarations and references from the tree as it is now. Does nothing
+        and returns False while the structure is the one they were built from. The structure is
+        every slot's component, every collection's members and its active item."""
+        sesh = sesh if sesh is not None else self.sesh
+        if not force and sesh._structure_seen == graph.structure:
+            return False
 
         if self.log_level < 5:
-            self.warning(f"refreshing system references")
+            self.info(f"compile")
 
-        sesh.full_refresh(sesh=sesh)
-        sesh.min_refresh(sesh=sesh)
+        # what the declarations name is checked against the structure as it is now
+        graph.verify(sesh.system)
+        seen = graph.structure  # recorded below, once the build is complete
+        sesh._tree_always_save = None  # recomputed lazily
+
+        # a declaration resolves its references when its owner is built: resolve them again so
+        # they follow a component that was swapped since
+        volatile = False
+        for _, conf in graph.walk(sesh.system, members=False):
+            for kind in ("signals", "solvers", "transients"):
+                for inst in (getattr(conf, kind, None) or {}).values():
+                    inst.compile()
+            volatile = volatile or bool(getattr(conf, "volatile_references", False))
+        # a component that builds its references from what it has just computed: they are
+        # gathered again before every row (see gather_record_refs)
+        sesh._volatile_refs = volatile
+
+        sesh._num_refs = sesh.system.system_references(
+            numeric_only=True,
+            none_ok=True,
+            only_inst=False,
+            ignore_none_comp=False,
+            recache=True,
+        )
+        sesh._sys_refs = sesh.system.solver_vars(
+            check_dynamics=sesh.check_dynamics,
+            addable=sesh._num_refs,
+            **sesh._slv_kw,
+        )
+        sesh.refresh_procedures(sesh=sesh)
+        sesh.update_dynamics(sesh=sesh)
+        sesh.gather_record_refs(sesh=sesh)
+
+        # Problem Variable Definitions: an unknown on any name of a signal class is its root
+        sesh._aliases = sesh._signal_classes(sesh=sesh)
+        sesh.Xref = sesh._condensed_vars(sesh=sesh)
+
+        # Loud naming contract: every solver unknown must exist in the refs an x is written
+        # through. Naming drift between the solver alias and system_references would drop every
+        # x write (jac=0, the solver "converges" to the start value), so fail here instead.
+        _refset = sesh.all_comps_and_vars
+        _missing = [k for k in sesh.Xref if k not in _refset]
+        if _missing:
+            raise IllegalArgument(
+                f"solver var(s) {_missing} missing from the state refset -- "
+                f"X writes would be silently dropped (dead gradient). Known "
+                f"settable refs: {sorted(k for k in _refset)[:20]}..."
+            )
+
+        cons = {}  # TODO: parse additional constraints
+        sesh.constraints = sesh.sys_solver_constraints(cons)
+        sesh._diagnose_missing_targets(sesh=sesh)
+        # only now: a build that raised is tried again by the next compile
+        sesh._structure_seen = seen
+        return True
+
+    def _signal_classes(self, sesh=None) -> dict:
+        """the selected field-to-field signals of the pre phase, as classes: a target is its
+        source under another name. Returns {target address: root Ref}, following each target to
+        the field no such signal writes. Two signals writing one target (in either phase), or a
+        ring, raise."""
+        sesh = sesh if sesh is not None else self.sesh
+        source, writer = {}, {}  # target address -> source Ref, and the signal that writes it
+        sesh._bound = {}  # target address -> the signal that writes it from a property, pre phase
+        for name, sig in sesh.signals.items():
+            if sig.target is None:
+                continue
+            for t in _leaves(sig.target):
+                if writer.get(t.address, name) != name:
+                    raise IllegalArgument(
+                        f"signals {writer[t.address]} and {name} both write {t} in this problem: "
+                        f"one quantity has one source (select one of them with combos=, or "
+                        f"remove one)"
+                    )
+                writer[t.address] = name
+                if sig.mode in ("pre", "both") and _is_field(sig.source) and _is_field(t):
+                    source[t.address] = sig.source
+                elif sig.mode in ("pre", "both"):
+                    sesh._bound[t.address] = name
+
+        roots = {}
+        for addr, src in source.items():
+            seen = {addr}
+            while src.address in source:
+                if src.address in seen:
+                    raise IllegalArgument(
+                        f"field-to-field signals form a ring through {src}: no field of it is "
+                        f"the source"
+                    )
+                seen.add(src.address)
+                src = source[src.address]
+            roots[addr] = src
+        return roots
+
+    def _check_signal_writes(self, sesh=None, states=False):
+        """a signal writes a field as its one source, so when the problem solves, a field it
+        writes cannot be an unknown it is not the same quantity as (a bind, or any signal after
+        the answer); and when it integrates (`states`), it cannot be an integrated state: the
+        solver's or the integrator's value would be overwritten. Checked once per build."""
+        sesh = sesh if sesh is not None else self.sesh
+        key = (sesh._structure_seen, states)
+        if sesh._writes_checked == key:
+            return
+        unknowns = {getattr(r, "address", None): n for n, r in sesh.all_problem_vars.items()}
+        for n, r in sesh.Xref.items():  # an unknown merged into its class's root is the root too
+            unknowns.setdefault(r.address, n)
+        states = {**sesh.integrator_vars, **sesh.dynamic_state} if states else {}
+        states = {getattr(r, "address", None): n for n, r in states.items()}
+        for name, sig in sesh.signals.items():
+            if sig.target is None:
+                continue
+            same_quantity = sig.mode in ("pre", "both") and _is_field(sig.source)
+            for t in _leaves(sig.target):
+                if t.address in states:
+                    raise IllegalArgument(
+                        f"signal {name} writes {t}, the integrated state {states[t.address]}: "
+                        f"its integrator is its one source"
+                    )
+                if t.address in unknowns and not same_quantity:
+                    when = "after the answer" if sig.mode == "post" else "from a property"
+                    raise IllegalArgument(
+                        f"signal {name} writes the unknown {unknowns[t.address]} {when}, so the "
+                        f"solver's value would not stand: declare the unknown on its source"
+                    )
+        sesh._writes_checked = key
+
+    def _condensed_vars(self, sesh=None) -> dict:
+        """the unknowns, each at its root: an unknown declared on a signal's target is the
+        source's unknown, and names that reach one root are one unknown. The first declared keeps
+        its name; `_var_alias` maps the others to it (their bounds join, `Xans` reports them)."""
+        sesh = sesh if sesh is not None else self.sesh
+        out, kept, sesh._var_alias = {}, {}, {}
+        for name, ref in sesh.all_problem_vars.items():
+            root = sesh._aliases.get(getattr(ref, "address", None), ref)
+            first = kept.get(root.address)
+            if first is not None:
+                sesh._var_alias[name] = first
+                continue
+            kept[root.address] = name
+            out[name] = root
+        return out
+
+    def _inputs_at_roots(self, point: dict, sesh=None) -> dict:
+        """a value given for a signal's target is given for its source: they are one quantity.
+        A field may be named by any path to it (a component held twice is recorded under its
+        shortest one). Two values for one quantity raise, and so does a value for a field a signal
+        writes from a property before every evaluation (it would be overwritten)."""
+        sesh = sesh if sesh is not None else self.sesh
+        refs, out, given = sesh.all_comps_and_vars, {}, {}
+        for key, val in point.items():
+            ref = refs.get(key) if isinstance(key, str) else None
+            if ref is None and isinstance(key, str) and "." in key:
+                found = sesh.system.locate_ref(key, fail=False)  # through another holder
+                if _is_field(found):
+                    ref = key = found
+            root = sesh._aliases.get(ref.address) if ref is not None else None
+            for at in (ref, root):
+                if at is not None and at.address in sesh._bound:
+                    raise IllegalArgument(
+                        f"{key} is written by signal {sesh._bound[at.address]} from a property "
+                        f"before every evaluation: an input for it would be overwritten"
+                    )
+            addr = root.address if root is not None else getattr(ref, "address", key)
+            if addr in given and not _same_value(given[addr][1], val):
+                raise IllegalArgument(
+                    f"inputs {given[addr][0]}={given[addr][1]} and {key}={val} name one quantity"
+                )
+            given[addr] = (key, val)
+            out[root if root is not None else key] = val
+        return out
+
+    def gather_record_refs(self, sesh=None):
+        """collect the references rows are recorded from and inputs are written through. Done when
+        the problem is built, and again before every row when a component of the tree builds its
+        references from what it has just computed (``volatile_references = True`` on its class)."""
+        sesh = sesh if sesh is not None else self.sesh
+        system = sesh.system
+        sesh._all_refs = system.system_references(
+            recache=True,
+            check_config=False,
+            ignore_none_comp=False,
+            none_ok=True,
+            only_inst=False,
+        )
+        if sesh.save_mode == "nums":
+            sesh._num_refs = system.system_references(
+                numeric_only=True,
+                none_ok=True,
+                only_inst=False,
+                ignore_none_comp=False,
+                recache=True,
+            )
+        # `system.system_references()` and `data_dict` keep their own copy: drop it
+        system.__dict__.pop("_prv_system_references", None)
 
     def _diagnose_missing_targets(self, sesh=None):
-        """apply each declared solver var's on_missing policy for vars that
-        resolved into an empty (None) slot. Runs once, at problem establishment.
-        "skip" is silent, "warn" logs once, "error" raises."""
+        """apply the on_missing policy of every declared unknown, equation, limit or objective
+        that reaches into an empty slot. Runs each time the problem is built: "skip" is silent,
+        "warn" says so once per problem, "error" raises."""
         sesh = sesh if sesh is not None else self.sesh
         missing = (sesh._sys_refs or {}).get("missing", {})
         if not missing:
@@ -760,22 +1114,27 @@ class ProblemExec:
                 f"solver var(s) {errs} target an empty slot (no component); "
                 f"provide the component or declare on_missing='skip'/'warn'"
             )
+        said = sesh.__dict__.setdefault("_missing_said", set())
         for name, policy in missing.items():
-            if policy == "warn":
+            if policy == "warn" and name not in said:
+                said.add(name)
                 self.warning(
-                    f"solver var '{name}' targets an empty slot — skipped for "
-                    f"this problem (declare on_missing='skip' to silence)"
+                    f"'{name}' reaches into an empty slot: it is left out of this problem "
+                    f"while the slot is empty (a var can declare on_missing='skip' to silence)"
                 )
 
-    def update_methods(self, sesh=None):
-        # Get the update method refs
+    def refresh_procedures(self, sesh=None):
+        """select the procedures this problem runs: untagged ones always, tagged ones when one of
+        their combos is selected (same matching as every other declaration); each in the phase its
+        mode names (pre, post or both)."""
         sesh = sesh if sesh is not None else self.sesh
-
-        sesh._update_refs = sesh.system.collect_update_refs()
-        # TODO: find subsystems that are not-subsolvers and execute them
-        sesh._post_update_refs = sesh.system.collect_post_update_refs()
-
-        sesh.update_dynamics(sesh=sesh)
+        selected = [
+            (name, fn, mode)
+            for name, (fn, combos, mode) in sesh.system.collect_procedures().items()
+            if combos is None or filter_combos(name, None, sesh._slv_kw, combos)
+        ]
+        sesh._procedures = {n: fn for n, fn, mode in selected if mode in ("pre", "both")}
+        sesh._post_procedures = {n: fn for n, fn, mode in selected if mode in ("post", "both")}
 
     def update_dynamics(self, sesh=None):
         # apply changes to the dynamics models
@@ -783,93 +1142,7 @@ class ProblemExec:
         if self.dynamic_comps:
             self.info(f"update dynamics")
             self.system.setup_global_dynamics()
-
-    def full_refresh(self, sesh=None):
-        """a more time consuming but throughout refresh of the system"""
-        if self.log_level < 5:
-            self.info(f"full refresh")
-
-        check_dynamics = sesh.check_dynamics
-        sesh._num_refs = sesh.system.system_references(
-            numeric_only=True,
-            none_ok=True,
-            only_inst=False,
-            ignore_none_comp=False,
-            recache=True,
-        )
-        sesh._sys_refs = sesh.system.solver_vars(
-            check_dynamics=check_dynamics,
-            addable=sesh._num_refs,
-            **sesh._slv_kw,
-        )
-        sesh.update_methods(sesh=sesh)
-
-    # Structural change events (engforge/events.py) ---------------------------
-    def _on_structural_change(self, obj, key, *args):
-        """a slot component was swapped, or a collection member set/appended:
-        the reference graph is stale. Flag it — `min_refresh` recaches on the
-        next execution rather than every caller refreshing defensively.
-
-        Kept deliberately cheap: only the root session subscribes, and this
-        sets its own flag (no session lookup, no string formatting)."""
-        self._comp_changed = True
-
-    def _subscribe_structural_events(self):
-        """root-session subscription to the structural events, scoped to the
-        session's lifetime (removed in `clean_context`)"""
-        from engforge import events
-
-        if getattr(self, "_event_subs", None):
-            return
-        self._event_subs = subs = []
-        for evt in (events.SLOT_CHANGED, events.COLLECTION_CHANGED):
-            events.bus.on(evt, self._on_structural_change)
-            subs.append((evt, self._on_structural_change))
-        # the per-root ProblemState records value changes for its lifetime
-        self.state.subscribe()
-
-    def _unsubscribe_structural_events(self):
-        from engforge import events
-
-        for evt, fn in getattr(self, "_event_subs", None) or []:
-            try:
-                events.bus.remove_listener(evt, fn)
-            except Exception:
-                pass
-        self._event_subs = None
-        ps = getattr(self, "_problem_state", None)
-        if ps is not None:
-            ps.unsubscribe()
-
-    def min_refresh(self, sesh=None):
-        """what things need to be refreshed per execution, this is important whenever items are replaced"""
-        sesh = sesh if sesh is not None else self.sesh
-
-        if self.log_level < 5:
-            self.info(f"min refresh")
-
-        # `full_update` (the default) refreshes unconditionally — accuracy
-        # first. With it off, the structural-change EVENT is what forces the
-        # expensive refresh, so replacing a component is still correct.
-        if sesh.full_update or sesh.comp_changed:
-            sesh.full_refresh(sesh=sesh)
-            sesh._comp_changed = False
-
-        # final ref's after update
-        # after updates
-        sesh._all_refs = sesh.system.system_references(
-            recache=True,
-            check_config=False,
-            ignore_none_comp=False,
-            none_ok=True,
-            only_inst=False,
-        )
-
-        # Problem Variable Definitions
-        sesh.Xref = sesh.all_problem_vars
-
-        cons = {}  # TODO: parse additional constraints
-        sesh.constraints = sesh.sys_solver_constraints(cons)
+        sesh._dynamics_seen = sesh._dynamics
 
     def print_all_info(self, keys: str = None, comps: str = None):
         """
@@ -881,8 +1154,8 @@ class ProblemExec:
         """
         from pprint import pprint
 
-        keys = keys.split(",")
-        comps = (comps + ",").split(",")  # always top level
+        keys = [k.strip() for k in keys.split(",")]
+        comps = [c.strip() for c in (comps + ",").split(",")]  # always top level
         print(f"CONTEXT: {self}")
 
         mtch = lambda key, ptrns: any(
@@ -897,6 +1170,8 @@ class ProblemExec:
         for cn, comp in itrs.items():
             if comps is not None and not mtch(cn, comps):
                 continue
+            if comp.value() is None:
+                continue  # an empty slot
 
             dct = comp.value().as_dict
             if keys:  # filter keys
@@ -913,8 +1188,6 @@ class ProblemExec:
 
     # Context Manager Interface
     def __enter__(self):
-        # Set the new state
-
         if self.entered:
             # TODO: enable env-var STRICT MODE to fail on things like this
             self.warning(f"context already entered!")
@@ -923,23 +1196,66 @@ class ProblemExec:
                 f"enter context: {self.level_name} {self._dxdt} {self.dynamics_updated}"
             )
 
-        # Important managed updates / refs from Xnew input
-        self.activate_temp_state()
-        self.entered = True
+        if self._changes is not None:
+            raise IllegalArgument(
+                "this problem context is still open: it cannot be entered again before it exits"
+            )
+        # from here on this context owns what changes on the objects of its root's problem: what
+        # the system reaches (its scope, which grows with what a slot write brings in)
+        if self.is_root:
+            graph.open(self, self.system)
+            self._dynamic = bool(self.dynamic_solve)
+        self._changes = configuration.scope_open(self.root)
+        try:
+            return self._enter()
+        except BaseException:
+            # the block never started: what its entry wrote goes back (its exit will not run)
+            self._release_changes(revert=True)
+            self._release_dynamic()
+            raise
 
-        # signals / updates
-        if self.pre_exec:
+    def _release_changes(self, revert=False):
+        """close this context's change log: what it still holds is handed to the enclosing one, or
+        put back (`revert`)"""
+        entries, self._changes = self._changes, None
+        if entries is not None:
+            # the engine cannot tell a block left open from one that exits out of order: say so
+            problem = entries.problem
+            logs = problem._logs or ()
+            if not any(s is entries for s in logs):
+                self.warning(
+                    "this problem's change log was closed by the exit of a problem opened before "
+                    "it: what changed after that is not put back"
+                )
+            elif configuration._open_logs()[-1] is not entries:
+                self.warning(
+                    "problems opened inside this one are still open: their change logs close with it"
+                )
+            configuration.scope_close(entries, revert=revert)
+        if self.is_root:
+            graph.close(self)  # and any problem left open inside it
+
+    def _release_dynamic(self):
+        self._dynamic = False
+
+    def _enter(self):
+        # the point (if any) goes on, then the system is brought up to date once
+        # the clock is state too: a block that reverts puts its problem's clock back where it was
+        sesh = self.sesh
+        self._clock_start = (sesh._time, sesh._last_time, getattr(sesh, "_dt", 0))
+        if self._point:
+            if self.log_level < 3:
+                self.debug(f"point: {self._point}")
+            self.write_point(self._point)
+        self.entered = True
+        if self._point is not None:
+            self._propagate_settled(self._changes)  # a verb's point: its row is a settled state
+        else:
             self.pre_execute()
 
-        # TODO: create a component-slot ref-update graph, and update the system references accordingly.
-        # TODO: map the signals to the system references, and update the system references accordingly.
-        # TODO:
-        # transients wont update components/ methods dynamically (or shouldn't) so we can just update the system references once and be done with it for other cases, but that is not necessary unless a component changes or a component has in general a unique reference update system (economics / component-iterators)
         sesh = self.sesh
-        if not sesh._dxdt is True and self.enter_refresh:
-            sesh.min_refresh(sesh=sesh)
-
-        elif sesh.dynamics_updated:
+        if sesh.dynamics_updated or (self.is_root and self.dynamic_solve):
+            # a root builds its matrices from the parameters as they are when it is entered
             sesh.update_dynamics(sesh=sesh)
 
         # Check for existing session
@@ -957,14 +1273,6 @@ class ProblemExec:
         # return New — become the active root (pushing any prior active root)
         self._activate_root()
 
-        # EVENTS: the root session listens for STRUCTURAL change (a slot's
-        # component swapped, a collection member set/appended) for its
-        # lifetime. Those are the changes that invalidate the reference graph,
-        # so `min_refresh` can trust `comp_changed` instead of refreshing
-        # everything unconditionally (problem_context TODO: "replace this
-        # function with an event based responsiblity model").
-        self._subscribe_structural_events()
-
         if self.log_level < 10:
             refs = {k: v for k, v in self.sesh._sys_refs.get("attrs", {}).items() if v}
             self.debug(
@@ -974,23 +1282,39 @@ class ProblemExec:
         return self  # return the local problem context, use self.sesh to get top values
 
     def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            try:
+                return self._exit(exc_type, exc_value, traceback)
+            except Exception as err:
+                if exc_type is not None and not isinstance(exc_value, ProblemExit):
+                    raise  # the error path itself failed: the error was handled already
+                # leaving the block failed (its post phase, its row): the block failed
+                if self.error_action(err):
+                    return True
+                raise
+        finally:
+            # whatever the exit raised, this context lets go of its log and of the session
+            self._release_changes()
+            self._release_dynamic()
+            self.clean_context()
+            if type(self.problems_dict) is not dict:
+                self.problems_dict.pop(self._problem_id, None)
+
+    def _exit(self, exc_type, exc_value, traceback):
         # define exit action, to handle the error here return True. Otherwise error propigates up to top level
         self.exited = True
         if self.log_level < 10:
             self.debug(f"exit action {exc_type} {exc_value}")
 
-        # Last opprotunity to update the system  at tsate
-        if self.post_exec:
-            # a component cutsom callback + signals
-            self.post_execute()
-
-        if self.post_callback:
-            # a context custom callback
-            self.post_callback()
-
-        # save state to dataframe
-        if self.save_on_exit:
-            self.save_data()
+        if exc_type is None or isinstance(exc_value, ProblemExit):
+            # the post phase (post signals, post procedures) of the state the block leaves, and its
+            # row. A block that puts everything back has no such state: a root redoes the post
+            # phase where it reverts to (see _revert)
+            reverting = exc_value.revert if exc_type is not None else self.revert
+            if self.save_on_exit or not reverting:
+                self.post_execute()
+            if self.save_on_exit:
+                self.save_data()
 
         # drop this context's own level entry
         sesh = self.sesh
@@ -1005,9 +1329,9 @@ class ProblemExec:
 
             # first things first
             if exc_value.revert:
-                self.revert_to_start()
-                if self.pre_exec:
-                    self.pre_execute()
+                self._revert()
+            elif self.is_root:
+                self._hand_clock_up()
 
             lvl_match = False
             # Decide our exit conditon (if we should exit)
@@ -1025,21 +1349,14 @@ class ProblemExec:
 
                 # Check if we missed a level name and its the top level, if so then we raise a real error!
                 # always exit with level_name='top' at outer context
-                if (
-                    not ext
-                    and self.class_cache.session is self
-                    and exc_value.level == "top"
-                ):
+                is_session = getattr(self.class_cache, "session", None) is self
+                if not ext and is_session and exc_value.level == "top":
                     if self.log_level <= 11:
                         self.debug(f"exit at top")
 
                     ext = True  # top override
 
-                elif self.class_cache.session is self and not ext:
-                    # never ever leave the top level without releasing the session
-                    if type(self.problems_dict) is not dict:
-                        self.problems_dict.pop(self._problem_id, None)
-                    self._deactivate_root()
+                elif is_session and not ext:
                     raise KeyError(f"cant exit to level! {exc_value.level} not found!!")
 
             else:
@@ -1048,9 +1365,6 @@ class ProblemExec:
 
                 ext = True  # basic exit is one level up
 
-            self.clean_context()
-            if type(self.problems_dict) is not dict:
-                self.problems_dict.pop(self._problem_id, None)
             return ext
 
         # default exit scenerios
@@ -1059,45 +1373,7 @@ class ProblemExec:
         else:
             ext = self.exit_action()
 
-        self.clean_context()
-        if type(self.problems_dict) is not dict:
-            self.problems_dict.pop(self._problem_id, None)
         return ext
-
-    def debug_levels(self):
-        """debug the levels of the context"""
-        if hasattr(self.class_cache, "session"):
-            for k, v in self.class_cache.session._prob_levels.items():
-                self.info(f"level: {k} | {v} | {v.x_start}")
-
-        else:
-            raise IllegalArgument(f"no session available")
-
-    # Multi Context Exiting:
-    # TODO: rethink this
-    def persist_contexts(self):
-        """convert all contexts to a new storage format"""
-        self.info(f"persisting contexts!")
-        current_problems = self.problems_dict
-        ProblemExec.problems_dict = {}
-        for k, v in current_problems.items():
-            self.problems_dict[k] = v  # you will go on!
-
-    def discard_contexts(self):
-        """discard all contexts"""
-        current_problems = self.problems_dict
-        ProblemExec.problems_dict = weakref.WeakValueDictionary()
-        for k, v in current_problems.items():
-            ProblemExec.problems_dict[k] = v  # you will go on!
-
-    def reset_contexts(self, fail_if_discardmode=True):
-        """reset all contexts to a new storage format"""
-        if isinstance(self.problems_dict, dict):
-            ProblemExec.problems_dict = {}
-        elif fail_if_discardmode:
-            raise IllegalArgument(
-                f"cant reset contexts! {self.problems_dict} while not in persistance mode"
-            )
 
     def exit_with_state(self):
         raise ProblemExit(self, revert=False)
@@ -1109,37 +1385,38 @@ class ProblemExec:
         raise ProblemExitAtLevel(self, level=level, revert=revert)
 
     def exit_action(self):
-        """handles the exit action wrt system"""
-        EOL = self.class_cache.session is self or self.level_name == "top"
-        if self.revert_last and EOL:
+        """a normal exit: put back what changed, or keep it, per `revert`"""
+        if self.revert:
             if self.log_level <= 8:
-                self.debug(f"revert last!")
-                self.debug(f"revert to{self.x_start}")
-            self.revert_to_start()
-
-            # run execute
-            if self.pre_exec:
-                self.pre_execute()
-
-        elif self.revert_every:
-            if self.log_level <= 8:
-                self.debug(f"revert to{self.x_start}")
-            self.revert_to_start()
-
-            # run execute
-            if self.pre_exec:
-                self.pre_execute()
-
-        # TODO: add exit on success option
+                self.debug(f"revert")
+            self._revert()
+        elif self.is_root:
+            self._hand_clock_up()
         return True  # continue as normal
 
+    def _hand_clock_up(self):
+        """a problem that keeps what it did inside another problem that answers for its system
+        hands that problem its clock: a kept transient goes on from where it ended"""
+        stack = self.class_cache._root_stack
+        outer = stack[-1] if stack and getattr(self.class_cache, "session", None) is self else None
+        if outer is None or outer is self:
+            return
+        scope = getattr(outer, "_scope", None)
+        if scope is not None and graph.uid(self.system) in scope:
+            outer._time, outer._last_time = self._time, self._last_time
+
     def error_action(self, error):
-        """handles the error action wrt to the problem"""
+        """an error left the block: put back what it changed and bring the system up to date there
+        (`fail_revert`), then send the error on (`exit_on_failure`) or go on"""
         if self.log_level <= 11:
             self.debug(f" with input: {self.kwargs}")
 
         if self.fail_revert:
-            self.revert_to_start()
+            try:
+                self._revert(exact=True)
+            except Exception as again:
+                # the error being handled is the one to raise; say that this one happened too
+                self.warning(f"putting the system back after {error!r} raised as well: {again!r}")
 
         if self.exit_on_failure:
             self.error(error, f"error in execution context")
@@ -1154,13 +1431,21 @@ class ProblemExec:
         policy lives in Case.record; tabulation is owned by the Result)"""
 
         sesh = self.sesh
-        if not self.exited and self.post_exec:
-            # a context custom callback
-            sesh.post_execute()
+        sesh.post_execute()  # a row holds the post phase of its state (runs once per state)
 
         case = sesh._active_case
-        changed = bool(sesh.system.anything_changed)
+        # anything written anywhere since the last row counts: a nested system or a component
+        # held outside a slot does not reach this system's own change token
+        changed = (
+            graph.stamp != getattr(sesh, "_last_saved_epoch", None)
+            or sesh.tree_always_save
+            # a transient row at a new time is a new row, even when no field moved
+            or (sesh._dxdt is True and sesh._time != getattr(sesh, "_last_saved_time", None))
+        )
         if force or not case.rows or changed:
+            # the row is read through the references of the tree as it is now
+            if not sesh.compile(sesh=sesh) and sesh._volatile_refs:
+                sesh.gather_record_refs(sesh=sesh)
             out = sesh.output_state
             if index is None and sesh._dxdt == True:  # integration
                 index = sesh._time
@@ -1172,21 +1457,32 @@ class ProblemExec:
 
             if sesh.save_mode == "sparse":
                 # delta row: only values that changed since the prior recorded
-                # state of THIS case (attr changes arrive via the event signal
-                # through anything_changed; properties diff against prior)
+                # state of THIS case (properties diff against prior)
                 case.record_sparse(out, index=index)
             else:
                 case.record(out, index=index, force=True)
 
-            # reset the data for changed items
-            sesh.system._anything_changed = False
+            # dedup marker: the write count this row captured
+            sesh._last_saved_epoch = graph.stamp
+            sesh._last_saved_time = sesh._time
             self.debug(f"data saved = {index}")
 
         elif self.log_level < 15:
             self.warning(f"no data saved, nothing changed")
 
+    def _check_thread(self):
+        """the active problem is process-wide: refuse one opened from a second thread, which
+        would otherwise replace the first thread's problem mid-solve and return wrong numbers."""
+        cur = getattr(self.class_cache, "session", None)
+        if cur is not None and getattr(cur, "_thread", self._thread) != self._thread:
+            raise IllegalArgument(
+                "another thread has a problem open: engforge problems are process-wide, "
+                "run them from one thread (or in separate processes)"
+            )
+
     def _activate_root(self):
         """make this context the active root, pushing any prior active root."""
+        self._check_thread()
         cc = self.class_cache
         prev = getattr(cc, "session", None)
         if prev is not None and prev is not self:
@@ -1198,16 +1494,34 @@ class ProblemExec:
         """restore the previously-active root (LIFO), or clear if none left."""
         cc = self.class_cache
         cc.level_number = 0
+        prev = None
         if cc._root_stack:
-            cc.session = cc._root_stack.pop()
+            cc.session = prev = cc._root_stack.pop()
         elif hasattr(cc, "session"):
             del cc.session
+        # restore the system's last_context to the now-active parent root when
+        # it drives the SAME system (a nested episode — e.g. an MPC horizon —
+        # overwrote `_last_context` to itself; on exit the clock/last_context
+        # reads must fall back to the parent, not the exited child's stale
+        # state). A top-level exit (prev is None) leaves `_last_context` on the
+        # just-finished run, preserving `system.dataframe`/`time` reads.
+        if prev is not None and getattr(prev, "system", None) is self.system:
+            self.system._last_context = prev
 
     def clean_context(self):
+        cc = self.class_cache
+        if self.is_root and self in cc._root_stack:
+            # a root opened inside this one was never closed: drop it and what it stacked
+            at = cc._root_stack.index(self)
+            leaked = [cc.session] + cc._root_stack[at + 1 :]
+            del cc._root_stack[at:]
+            cc.session = self
+            for root in leaked:
+                root._release_dynamic()
+
         if hasattr(self.class_cache, "session") and self.class_cache.session is self:
             if self.log_level <= 8:
                 self.debug(f"closing execution session")
-            self._unsubscribe_structural_events()
             self._deactivate_root()
         elif hasattr(self.class_cache, "session"):
             # global level number
@@ -1229,14 +1543,15 @@ class ProblemExec:
         self._time = time
         dt_calc = time - lt
         self._dt = dt if dt_calc <= 0 else dt_calc
-        # self.system.set_time(time) #system times / subcomponents too
 
     def integrate(self, endtime, dt=0.001, max_step_dt=0.01, X0=None, **kw):
-        # Unpack Transient Problem
+        """integrate the problem's states from the current time to `endtime`.
+
+        :param X0: where this transient starts: values for states, and any other input of it (a
+            field, a component for a slot). The inputs are written and the system is brought up
+            to date before the states are read, so what is integrated is what is in the slots then.
+        """
         sesh = self.sesh
-        intl_refs = sesh.integrator_var_refs  # order forms problem basis
-        sesh.prv_ingtegral_refs = intl_refs  # for rate function
-        refs = sesh._sys_refs
         system = sesh.system
 
         min_kw = sesh._minimizer_kw
@@ -1246,6 +1561,21 @@ class ProblemExec:
         if dt > max_step_dt:
             self.warning(f"dt {dt} > max_step_dt {max_step_dt}!")
             dt = max_step_dt
+
+        # the inputs that are not states go on first (they may fill a slot), then the signals and
+        # procedures they feed (those may too): only then is it known what is integrated
+        sesh.compile(sesh=sesh)
+        sesh._check_signal_writes(sesh=sesh, states=True)  # no signal overwrites a state
+        given = dict(X0) if X0 else {}
+        inputs = {k: v for k, v in given.items() if k not in sesh.integrator_var_refs}
+        if inputs:
+            self.write_point(inputs, scope="integ")
+        self.pre_execute()
+        sesh.update_dynamics(sesh=sesh)  # this transient's matrices, from its own parameters
+
+        intl_refs = sesh.integrator_var_refs  # order forms problem basis
+        sesh.prv_ingtegral_refs = intl_refs  # for rate function
+        refs = sesh._sys_refs
 
         if self.log_level < 15:
             self.info(f"simulating {system},{sesh}| int:{intl_refs} | refs: {refs}")
@@ -1258,25 +1588,19 @@ class ProblemExec:
         if self.log_level < 10:
             self.debug(f"initial state {X0} {intl_refs}| {refs}")
 
-        if X0 is None:
-            # get current
-            X0 = x_cur
-        elif set(X0) != set(x_cur):
-            # X0 may carry an input-matrix point: apply NON-state keys (gains,
-            # dotted paths, slot components) through the normal ref channel,
-            # then merge state keys over the current state.
-            # (was: `X0 = x_cur.update(X0)` — dict.update returns None, which
-            #  crashed sim_matrix for any point with non-state keys)
-            non_state = {k: v for k, v in X0.items() if k not in intl_refs}
-            if non_state:
-                Ref.refset_input(
-                    sesh.all_comps_and_vars, non_state, fail=False, scope="integ"
-                )
-            X0 = {**x_cur, **{k: v for k, v in X0.items() if k in intl_refs}}
+        X0 = {**x_cur, **{k: v for k, v in given.items() if k in intl_refs}}
 
         # this will fail if X0 doesn't have solver vars!
         X0 = np.array([X0[p] for p in intl_refs])
-        Time = np.arange(sesh.system.time, endtime + dt, dt)
+        sesh._state_layout = Layout(intl_refs)  # the integrator's state vector
+        start = sesh._time  # the problem's clock: where the last transient that kept it left it
+        if not endtime > start:
+            raise IllegalArgument(
+                f"endtime {endtime} is not after the clock {start}: a transient runs from the "
+                f"clock forward (a simulate with revert=False keeps the clock where it ended)"
+            )
+        # output times every dt from the clock, none past endtime (round-off included)
+        Time = np.minimum(start + dt * np.arange(int(np.floor((endtime - start) / dt + 1e-9)) + 1), endtime)
 
         rate_kw = {"min_kw": min_kw, "dt": dt}
 
@@ -1284,19 +1608,38 @@ class ProblemExec:
         Xss = sesh.problem_opt_vars
         Yobj = sesh.final_objectives
 
-        # run the simulation from the current state to the endtime
-        ans = solve_ivp(
-            sesh.integral_rate,
-            [sesh.system.time, endtime],
-            X0,
-            method="RK45",
-            t_eval=Time,
-            max_step=max_step_dt,
-            args=(dt, Xss, Yobj),
-            **kw,
-        )
+        # M9: ONE persistent transient sub-context for the whole integration.
+        # integral_rate reuses it on every rate evaluation instead of
+        # rebuilding tr_slvr/ss_slvr contexts (session copy + uuid + full-state
+        # checkpoint, several times per RK45 step) — the compiled structure is
+        # reused across the run.
+        sesh._tr_ctx = ProblemExec(system, level_name="tr_slvr", revert=False, dxdt=True)
+        sesh._tr_changes = configuration.scope_open(sesh)
+        try:
+            # run the simulation from the current state to the endtime
+            ans = solve_ivp(
+                sesh.integral_rate,
+                [start, endtime],
+                X0,
+                method="RK45",
+                t_eval=Time,
+                max_step=max_step_dt,
+                args=(dt, Xss, Yobj),
+                **kw,
+            )
+        finally:
+            configuration.scope_close(sesh._tr_changes)
+            sesh._tr_changes = None  # closed: what it logged goes with it
+            tr = sesh._tr_ctx
+            sesh._tr_ctx = None
+            if tr is not None:
+                if type(tr.problems_dict) is not dict:
+                    tr.problems_dict.pop(tr._problem_id, None)
+                if sesh._prob_levels.get("tr_slvr") is tr:
+                    sesh._prob_levels.pop("tr_slvr")
 
-        print(ans)
+        if self.log_level < 15:
+            self.info(f"integration result: {ans.message} ({ans.t.size} steps)")
 
         return ans
 
@@ -1308,115 +1651,122 @@ class ProblemExec:
         system = sesh.system
 
         out = {p: np.nan for p in intl_refs}
-        Xin = {p: x[i] for i, p in enumerate(intl_refs)}
+        layout = getattr(sesh, "_state_layout", None)
+        if layout is None or layout.names != tuple(intl_refs):
+            layout = sesh._state_layout = Layout(intl_refs)  # a rate asked for outside integrate
 
         if self.log_level < 10:
-            self.info(f"sim_iter {t} {x} {Xin}")
+            self.info(f"sim_iter {t} {x} {layout.as_dict(x)}")
 
-        with ProblemExec(
-            system,
-            level_name="tr_slvr",
-            Xnew=Xin,
-            revert_last=False,
-            revert_every=False,
-            dxdt=True,
-        ) as pbx:
-            # test for record time
+        # one context for the whole integration (created in `integrate`; built here for a rate
+        # asked for on its own)
+        pbx = getattr(sesh, "_tr_ctx", None)
+        if pbx is None:
+            sesh._tr_ctx = pbx = ProblemExec(system, level_name="tr_slvr", revert=False, dxdt=True)
 
-            self.set_time(t, dt)
+        # the rate is a function of (t, x): set both, then bring the system up to date. A second
+        # pass checks that the first left nothing to move (see _propagate_settled).
+        self.set_time(t, dt)
+        entries = configuration.scope_open(sesh)
+        try:
+            layout.scatter(x)
+            pbx._propagate_settled(entries)
+        finally:
+            configuration.scope_close(entries)  # kept: handed to the integration's log
+        if sesh.dynamics_updated:
+            sesh.update_dynamics(sesh=sesh)
 
-            # save data at the start
-            pbx.save_data()  # TODO: check_enable/ rate_check
+        # the unknowns of this state are solved before the rates read them
+        if self.run_solver and Xss and Yobj and self.solveable:
+            ss_out = pbx.solve_min(Xss, Yobj, post=False, **self._step_minimizer_kw())
+            if ss_out["ans"].success:
+                if self.log_level <= 9:
+                    self.info(f'exiting solver {t} {ss_out["Xans"]} {ss_out["Xstart"]}')
+            else:
+                self.warning(
+                    f'solver failed to converge {ss_out["ans"].message} {ss_out["Xans"]} {ss_out["Xstart"]}'
+                )
+                if pbx.opt_fail:
+                    # abort the transient; its point puts the state back
+                    pbx.exit_to_level("point", pbx.fail_revert)
+                elif pbx.fail_revert:
+                    # go on integrating from the unknowns this step started with
+                    entries = configuration.scope_open(sesh)
+                    try:
+                        Layout(Xss).scatter(ss_out["Xstart"].values())
+                        pbx._propagate_settled(entries)
+                    finally:
+                        configuration.scope_close(entries)
 
-            # ad hoc time integration
-            for name, trdct in pbx.integrators.items():
-                if self.log_level <= 10:
-                    self.info(
-                        f"updating {trdct.var}|{trdct.var_ref.value(self.system,self)}<-{trdct.rate}|{trdct.current_rate}|{trdct.rate_ref.value(trdct.comp,system.last_context)}"
-                    )
-                    print(getattr(self.system, trdct.var, None))
-                    print(getattr(self.system, trdct.rate, None))
-
-                out[trdct.var] = trdct.current_rate
-
-            # dynamics
-            for compnm, compdict in pbx.dynamic_comps.items():
-                comp = compdict  # ["comp"]
-                if not comp.dynamic_state_vars and not comp.dynamic_input_vars:
-                    continue  # nothing to do...
-
-                Xds = np.array([r.value() for r in comp.Xt_ref.values()])
-                Uds = np.array([r.value() for r in comp.Ut_ref.values()])
-                # time updated in step
-                # system.info(f'comp {comp} {compnm} {Xds} {Uds}')
-                dxdt = comp.step(t, dt, Xds, Uds, True)
-
-                for i, (p, ref) in enumerate(comp.Xt_ref.items()):
-                    out[(f"{compnm}." if compnm else "") + p] = dxdt[i]
-
-            # solvers
-            if self.run_solver and Xss and Yobj and self.solveable:
-                # TODO: add in any transient
-                with ProblemExec(
-                    system,
-                    level_name="ss_slvr",
-                    revert_last=False,
-                    revert_every=False,
-                    dxdt=True,
-                ) as pbx:
-                    ss_out = pbx.solve_min(Xss, Yobj, **self._minimizer_kw)
-                    if ss_out["ans"].success:
-                        if self.log_level <= 9:
-                            self.info(
-                                f'exiting solver {t} {ss_out["Xans"]} {ss_out["Xstart"]}'
-                            )
-                        pbx.set_ref_values(ss_out["Xans"], scope="intgrl")
-                        pbx.exit_to_level("ss_slvr", False)
-                    else:
-                        self.warning(
-                            f'solver failed to converge {ss_out["ans"].message} {ss_out["Xans"]} {ss_out["X0"]}'
-                        )
-                        if pbx.opt_fail:
-                            pbx.exit_to_level("sim", pbx.fail_revert)
-                        else:
-                            pbx.exit_to_level("ss_slvr", pbx.fail_revert)
-
-            V_dxdt = np.array([out[p] for p in intl_refs])
+        # ad hoc time integration
+        for name, trdct in pbx.integrators.items():
             if self.log_level <= 10:
-                self.info(f"exiting transient {t} {V_dxdt} {Xin}")
-            pbx.exit_to_level("tr_slvr", False)
+                self.info(
+                    f"updating {trdct.var}|{trdct.var_ref.value(self.system,self)}<-{trdct.rate}|{trdct.current_rate}|{trdct.rate_ref.value(trdct.comp,system.last_context)}"
+                )
+
+            out[_state_name(name, trdct)] = trdct.current_rate
+
+        # dynamics
+        for compnm, compdict in pbx.dynamic_comps.items():
+            comp = compdict  # ["comp"]
+            if not comp.dynamic_state_vars and not comp.dynamic_input_vars:
+                continue  # nothing to do...
+
+            Xds = np.array([r.value() for r in comp.Xt_ref.values()])
+            Uds = np.array([r.value() for r in comp.Ut_ref.values()])
+            # time updated in step
+            dxdt = comp.step(t, dt, Xds, Uds, True)
+
+            for i, (p, ref) in enumerate(comp.Xt_ref.items()):
+                out[(f"{compnm}." if compnm else "") + p] = dxdt[i]
+
+        V_dxdt = np.array([out[p] for p in intl_refs])
+        if self.log_level <= 10:
+            self.info(f"exiting transient {t} {V_dxdt} {layout.as_dict(x)}")
+
+        pbx.post_execute()
+
+        # the row of this rate evaluation: its state, its solved unknowns and its outputs
+        pbx.save_data()  # TODO: check_enable/ rate_check
 
         if any(np.isnan(V_dxdt)):
+            Xin = layout.as_dict(x)
             self.warning(f"solver got infeasible: {V_dxdt}|{Xin}")
-            pbx.exit_and_revert()
-            # TODO: handle this better, seems to cause a warning
+            configuration.scope_revert(getattr(sesh, "_tr_changes", None))
             raise ValueError(f"infeasible! nan result {V_dxdt} {out} {Xin}")
 
         elif self.log_level <= 5:
-            self.debug(f"rate {self._dt} {t:5.3f}| {x}<-{V_dxdt} {Xin}")
+            self.debug(f"rate {self._dt} {t:5.3f}| {x}<-{V_dxdt}")
 
         return V_dxdt
 
-    def solve_min(self, Xref=None, Yref=None, output=None, **kw):
-        """
-        Solve the minimization problem using the given vars and constraints. And sets the system state to the solution depending on input of the following:
+    def solve_min(self, Xref=None, Yref=None, output=None, post=True, **kw):
+        """solve the selected problem from the current state: minimize the objectives over the
+        unknowns under the problem's constraints, and leave the answer applied to the system.
 
-        Solve the root problem using the given vars.
-        :param Xref: The reference input values.
-        :param Yref: The reference objective values to minimize.
-        :param output: The output dictionary to store the results. (default: None)
-        :param fail: Flag indicating whether to raise an exception if the solver doesn't converge. (default: True)
-        :param kw: Additional keyword arguments.
-        :return: The output dictionary containing the results.
+        Every x the optimizer asks about is evaluated once: x is written, the system is brought up
+        to date, the objective and every constraint are read, and the system is put back. The
+        optimizer's objective and constraint functions all read from that one evaluation.
+
+        :param Xref: the unknowns, name -> reference (default: the problem's)
+        :param Yref: the objectives, name -> reference (default: the problem's)
+        :param output: a dictionary the results are added to
+        :param post: run the post phase at the answer before it is reported (a transient's rate
+            evaluation runs its own, once, at its end)
+        :param kw: optimizer arguments (method, tol, options, Xo, ...)
+        :return: the output dictionary: Xstart, Ystart, Xans, Yobj, Ycon, success, ans
         """
         sesh = self.sesh
+        sesh.compile(sesh=sesh)  # the unknowns of the structure as it is now
+        sesh._check_signal_writes(sesh=sesh)  # no signal overwrites what the solver sets
         if Xref is None:
             Xref = sesh.Xref
 
         if Yref is None:
             Yref = sesh.final_objectives
 
-        thresh = kw.pop("thresh", sesh.success_thresh)
+        kw.pop("thresh", None)
 
         # TODO: options for solver detail in response
         dflt = {
@@ -1464,36 +1814,250 @@ class ProblemExec:
         if sesh._weights is not None:
             kw["weights"] = sesh._weights
 
-        sesh._ans = refmin_solve(sesh.system, self, Xref, Yref, **kw)
+        layout = Layout(Xref)
+        constraints = kw.pop("constraints")
+        weights = handle_normalize(kw.pop("weights", None), Xref, Yref)
+
+        Xo = kw.pop("Xo", None)
+        if Xo is None:
+            Xo = layout.gather()
+        elif isinstance(Xo, dict):
+            Xo = [Xo[p] for p in layout.names]
+
+        start = list(Xo)
+        for attempt in (1, 2):
+            evaluate = self._evaluator(layout, Yref, weights, constraints)
+            sesh._ans = run_minimizer(
+                lambda x, *a: evaluate(x)[0],
+                Xo,
+                layout.names,
+                constraints=[
+                    {"type": con["type"], "fun": lambda x, *a, i=i: evaluate(x)[1][i]}
+                    for i, con in enumerate(constraints)
+                ],
+                **kw,
+            )
+            one_pass = sesh._settled is not False  # how the evaluations were made
+            self.apply_answer(layout, sesh._ans.x)
+            if attempt == 1 and one_pass and sesh._settled is False:
+                # the answer needed more passes than the evaluations got: solve again from it,
+                # now repeating passes at every evaluation
+                Xo = layout.gather()
+                continue
+            if attempt == 1 and one_pass and not sesh._ans.success:
+                # the check made once per unknown can miss a read-ahead that shows only at some x.
+                # Where the solver ended is where it would show: check the last x it evaluated. If
+                # one is unsettled (that is reported) solve again from the start, repeating passes
+                # at every evaluation; otherwise the failure is the model's
+                if self._read_ahead_at(layout, evaluate.recent):
+                    Xo = start
+                    continue
+            break
         output["ans"] = sesh._ans
 
+        if post:
+            self.post_execute()  # once, at the answer that is kept
         sesh.handle_solution(sesh._ans, Xref, Yref, output)
 
         return output
 
+    def _step_minimizer_kw(self) -> dict:
+        """the optimizer settings of a transient's step solves: the engine's defaults, then the
+        problem's run_config, then min_kw as given"""
+        sesh = self.sesh
+        kw = dict(min_kw_dflt)
+        rc = getattr(sesh, "_run_config", None)
+        if rc is not None:
+            kw.update(rc.minimizer_kwargs())
+        kw.update(getattr(sesh, "_min_kw_given", None) or {})
+        return kw
+
+    def _read_ahead_at(self, layout, xs) -> bool:
+        """after a failed solve: does one pass settle the system at the x it evaluated last? True
+        when one does not (the check reports which fields moved)"""
+        sesh = self.sesh
+        for x in reversed(list(xs)):
+            entries = configuration.scope_open(sesh)
+            try:
+                layout.scatter(x)
+                self._propagate_settled(entries)
+            finally:
+                configuration.scope_close(entries, revert=True)
+            if sesh._settled is False:
+                return True
+        return False
+
+    def _evaluator(self, layout, Yref, weights, constraints):
+        """``evaluate(x) -> (objective, constraint values)`` for one solve. An x seen before in
+        this solve is answered from memory. Otherwise x is written, the system is brought up to
+        date, the objective and the constraints are read, and everything written is put back, so
+        every evaluation starts from the state the solve started in. `evaluate.recent` holds the
+        last few x evaluated.
+
+        The objective is the weighted sum of the ``min`` objectives minus that of the ``max`` ones.
+        """
+        sesh = self.sesh
+        # whether one pass settles this problem is checked for each unknown the first time an x
+        # moves it (see _propagate_settled); a problem found unsettled stays so
+        if sesh._settled is not False:
+            sesh._settled = None
+        sesh._verified = set()
+        start = layout.gather()
+        every = frozenset(range(len(layout)))
+
+        kinds = sesh.solver_inst
+        terms = []
+        for (name, ref), weight in zip(Yref.items(), weights):
+            decl = kinds.get(name, None)
+            is_max = decl is not None and getattr(decl.solver, "kind", "min") == "max"
+            terms.append((ref, weight, is_max))
+        readers = [con["value"] for con in constraints]
+        seen = {}
+        recent = collections.deque(maxlen=3)
+
+        def evaluate(x):
+            key = np.asarray(x).tobytes()
+            out = seen.get(key)
+            if out is not None:
+                return out
+            recent.append(np.array(x, copy=True))
+
+            entries = configuration.scope_open(sesh)
+            try:
+                layout.scatter(x)
+                if sesh._settled is None:
+                    moved = frozenset(i for i, (xi, x0) in enumerate(zip(x, start)) if xi != x0)
+                    if sesh._verified >= every:
+                        sesh._settled = True
+                else:
+                    moved = every
+                self._propagate_settled(entries, moved)
+                pos, neg = [], []
+                for ref, weight, is_max in terms:
+                    (neg if is_max else pos).append(ref.value(ref.comp, self) * weight)
+                if neg:
+                    objective = np.sum(np.array(pos)) - np.sum(np.array(neg))
+                else:
+                    objective = np.sum(np.array(pos))
+                out = (objective, tuple(read() for read in readers))
+            finally:
+                configuration.scope_close(entries, revert=True)
+
+            if len(seen) >= 4096:
+                seen.clear()  # a long search: bound the memory, at the price of a few repeats
+            seen[key] = out
+            return out
+
+        evaluate.recent = recent
+        return evaluate
+
+    def propagate(self):
+        """bring the system up to date with its inputs: rebuild the references if the structure
+        changed, apply the pre signals, then run the procedures, parents before children"""
+        sesh = self.sesh
+        sesh.compile(sesh=sesh)
+        sesh.apply_pre_signals()
+        sesh.run_procedures()
+
+    def _propagate_settled(self, entries, moved=None):
+        """bring the system up to date and make sure nothing is left to move. `entries` is the open
+        change log that holds what was written since the inputs changed.
+
+        One pass is enough when no signal or procedure reads what a later one writes. A second
+        pass checks that: it must change nothing. In a solve the check is made once for each
+        unknown, the first time an x moves it (`moved`: the unknowns, by position, that this x
+        moved from where the solve started). With `moved=None` it is made every time: at the
+        answer of a solve and at every rate evaluation of a transient.
+
+        If the second pass does change something the problem says so once, and from then on
+        repeats passes until one changes nothing, raising after `MAX_PASSES`."""
+        sesh = self.sesh
+        self.propagate()
+        settled = sesh._settled
+        if moved is not None:
+            if settled is True:
+                return
+            if settled is None and not (moved - sesh._verified):
+                return  # this x moves nothing that was not checked already
+
+        changes = self._another_pass(entries)
+        if not changes:
+            if settled is None and moved is not None:
+                sesh._verified |= moved
+            return
+
+        if settled is not False:
+            sesh._settled = False
+            self.warning(
+                f"one pass of signals and procedures leaves {[c[0] for c in changes[:6]]} "
+                f"unsettled: a second pass changed them. Something reads what runs after it "
+                f"(procedures run parents first, in definition order), or a procedure does not give "
+                f"the same result when it runs again from the same inputs. Passes are repeated "
+                f"until nothing changes."
+            )
+        for _ in range(MAX_PASSES - 2):
+            changes = self._another_pass(entries)
+            if not changes:
+                return
+        if all(_close(was, now) for name, was, now in changes):
+            return  # round-off that never comes to rest exactly
+        raise IllegalArgument(
+            f"signals and procedures do not settle: {[c[0] for c in changes[:6]]} still change "
+            f"after {MAX_PASSES} passes. A procedure must give the same result when it runs again "
+            f"from the same inputs."
+        )
+
+    def _another_pass(self, entries) -> list:
+        """run one more pass; returns ``(field, value before, value after)`` for what it changed. A
+        component put in the tree during the pass is compared through the field that holds it (one
+        built again from the same inputs is the same value), not field by field."""
+        tree = entries.tree
+        size = len(tree) if tree is not None else 0
+        before = {key: getattr(obj, name, None) for key, (obj, name, old) in entries.items()}
+        self.propagate()
+        joined = ()
+        if tree is not None and len(tree) > size:  # new objects are added at the end of the tree
+            joined = set(itertools.islice(tree, size, None))
+        changes = []
+        for key, (obj, name, old) in entries.items():
+            if name in _BOOKKEEPING or key[0] in joined:
+                continue
+            now = getattr(obj, name, None)
+            was = before.get(key, old)
+            if not _unchanged(was, now):
+                label = f"{getattr(obj, 'name', type(obj).__name__)}.{name}"
+                changes.append((label, was, now))
+        return changes
+
+    def apply_answer(self, layout, x):
+        """write x onto the system and bring it up to date: pre signals and procedures until
+        settled. The post phase is the caller's: it runs once, at the answer that is kept."""
+        sesh = self.sesh
+        entries = configuration.scope_open(sesh)
+        try:
+            layout.scatter(x)
+            self._propagate_settled(entries)
+        finally:
+            configuration.scope_close(entries)  # kept: it belongs to the enclosing block now
+
     def handle_solution(self, answer, Xref, Yref, output):
-        # TODO: move exit condition handiling somewhere else, reduce cross over from process_ans
+        """report the answer the optimizer returned and `apply_answer` wrote: the objective and
+        constraint values are read off the system as it is. A failed answer is reported the same
+        way before `opt_fail` is followed."""
         sesh = self.sesh
         if self.log_level < 10:
             self.info(f"handiling solution: {answer}")
         thresh = sesh.success_thresh
-        vars = list(Xref)
 
-        # Output Results
-        Xa = {p: answer.x[i] for i, p in enumerate(vars)}
-        output["Xans"] = Xa
-        Ref.refset_input(Xref, Xa, scope="solvd")
-
-        Yout = {p: yit.value(yit.comp, self) for p, yit in Yref.items()}
-        output["Yobj"] = Yout
-
-        Ycon = {}
-        if sesh.constraints["constraints"]:
-            x_in = answer.x
-            for c, k in zip(sesh.constraints["constraints"], sesh.constraints["info"]):
-                cv = c["fun"](x_in, self, {})
-                Ycon[k] = cv
-        output["Ycon"] = Ycon
+        output["Xans"] = dict(zip(Xref, answer.x))
+        for name, kept in sesh._var_alias.items():  # an unknown merged into another by a signal
+            if kept in output["Xans"]:
+                output["Xans"][name] = output["Xans"][kept]
+        output["Yobj"] = {p: yit.value(yit.comp, self) for p, yit in Yref.items()}
+        cons = sesh.constraints
+        output["Ycon"] = {
+            name: con["value"]() for con, name in zip(cons["constraints"], cons["info"])
+        }
 
         de = answer.fun
         if answer.success and de < thresh if thresh else True:
@@ -1631,6 +2195,8 @@ class ProblemExec:
             assert not all(
                 (slvr in slv_inst, slvr in trv_inst)
             ), f"solver and integrator share parameter {slvr} "
+            # an unknown merged into another (one signal class) bounds the one it joined
+            xname = sesh._var_alias.get(slvr, slvr)
             if slvr in slv_inst:
                 slv = slv_inst[slvr]
                 slv_var = True  # mark a static varible
@@ -1653,7 +2219,7 @@ class ProblemExec:
                 if log.log_level < 3:
                     self.msg(f"const: {slvr} {ctype}")
 
-                if cval is not None and slvr in Xvars:
+                if cval is not None and xname in Xvars:
                     # Check for combos & activation
                     combos = None
                     if "combos" in ctype:
@@ -1703,7 +2269,7 @@ class ProblemExec:
                         self.debug(f"adding var constraint {var,slvr,ctype,combos}")
 
                     # get the index of the variable
-                    x_inx = Xvars.index(slvr)
+                    x_inx = Xvars.index(xname)
 
                     # lookup rates for overlapping dynamic variables
                     rate_val = None
@@ -1717,7 +2283,7 @@ class ProblemExec:
                     if not slv_var and rate_val is not None:
                         # print(f'adding dynamic constraint {slvr} {rate_val}')
                         # if kind in ('min','max') and slvr in Xvars:
-                        varref = Xrefs[slvr]
+                        varref = Xrefs[xname]
                         # varref = slv.rate_ref
                         # Ref Case
                         ccst = ref_to_val_constraint(
@@ -1741,18 +2307,20 @@ class ProblemExec:
                         # establish simple bounds w/ solver
                         if (
                             kind in ("min", "max")
-                            and slvr in Xvars
+                            and xname in Xvars
                             and isinstance(cval, (int, float))
                         ):
+                            # intersected: names merged into one unknown each bound it
                             minv, maxv = bnd_list[x_inx]
-                            bnd_list[x_inx] = [
-                                cval if kind == "min" else minv,
-                                cval if kind == "max" else maxv,
-                            ]
+                            if kind == "min":
+                                minv = cval if minv is None else max(minv, cval)
+                            else:
+                                maxv = cval if maxv is None else min(maxv, cval)
+                            bnd_list[x_inx] = [minv, maxv]
 
                         # add the bias of cval to the objective function
-                        elif kind in ("min", "max") and slvr in Xvars:
-                            varref = Xrefs[slvr]
+                        elif kind in ("min", "max") and xname in Xvars:
+                            varref = Xrefs[xname]
                             # Ref Case
                             ccst = ref_to_val_constraint(
                                 system,
@@ -1771,6 +2339,14 @@ class ProblemExec:
                             self.warning(
                                 f"bad constraint: {cval} {kind} {slv_var}|{slvr}"
                             )
+
+        for x_inx, (lo, hi) in enumerate(bnd_list):
+            if lo is not None and hi is not None and lo > hi:
+                names = [Xvars[x_inx]] + [n for n, k in sesh._var_alias.items() if k == Xvars[x_inx]]
+                raise IllegalArgument(
+                    f"the bounds of the unknown {' / '.join(names)} do not overlap: min {lo} > "
+                    f"max {hi}" + (" (its names are one quantity, so their bounds meet)" if len(names) > 1 else "")
+                )
 
         # Add Constraints
         for slvr, ref in self.problem_ineq.items():
@@ -1864,6 +2440,8 @@ class ProblemExec:
 
                 option = option.split(",")
 
+            if isinstance(option, (list, tuple)):  # names, without the spaces around them
+                option = [o.strip() if isinstance(o, str) else o for o in option]
             return option, False
 
         elif key in defaults:
@@ -1910,19 +2488,6 @@ class ProblemExec:
 
     # State Interfaces
     @property
-    def record_state(self) -> dict:
-        """records the state of the system using session"""
-        # refs = self.all_variable_refs
-        sesh = self.sesh
-        # only get used refs modified no need for properties
-        # TODO: more elegant solution
-        chk = self.temp_state if self.temp_state else {}
-        # FIXME: only record state as it changes
-        # refs = {k:v for k,v in sesh.all_comps_and_vars.items()} # if k in chk
-        refs = {k: v for k, v in sesh.all_comps_and_vars.items()}
-        return Ref.refset_get(refs, sys=sesh.system, prob=self)
-
-    @property
     def output_state(self) -> dict:
         """records the state of the system"""
         sesh = self.sesh
@@ -1960,8 +2525,30 @@ class ProblemExec:
         """returns the values of the refs"""
         sesh = self.sesh
         if refs is None:
+            if sesh._volatile_refs:
+                sesh.gather_record_refs(sesh=sesh)  # what the components just computed
             refs = sesh.all_system_references
         return Ref.refset_get(refs, sys=self.system, prob=self)
+
+    def values(self, keys=None):
+        """live snapshot of the system's references as a plain dict — the 1.0
+        state inspector that replaces the `data_dict` object surface.
+
+        :param keys: optional glob pattern or iterable of patterns (fnmatch,
+            case-insensitive) filtering the dotted ref names; default is every
+            system reference. Example: ``prob.values("comp.*")``.
+        """
+        vals = self.get_ref_values()
+        if keys is None:
+            return vals
+        import fnmatch
+
+        pats = [keys] if isinstance(keys, str) else list(keys)
+        return {
+            k: v
+            for k, v in vals.items()
+            if any(fnmatch.fnmatch(k.lower(), p.lower()) for p in pats)
+        }
 
     def set_ref_values(self, values, refs=None, scope="sref"):
         """returns the values of the refs"""
@@ -1971,71 +2558,81 @@ class ProblemExec:
             refs = sesh.all_comps_and_vars
         return Ref.refset_input(refs, values, scope=scope)
 
-    def change_sys_var(self, key, value, refs=None, doset=True, attr_key_map=None):
-        """use this function to change the value of a system var and update the start state, multiple uses in the same context will not change the record preserving the start value
-
-        :param key: a string corresponding to a ref, or an `attrs.Attribute` of one of the system or its component's.
-        """
-        if self.log_level < 5:
-            self.msg(f"setting var: {key} <= {value}")
-
-        if refs is None:
-            refs = self.sesh.all_comps_and_vars
-        if key in refs:
-            ref = refs[key]
-            if key not in self.x_start:
-                cur_value = ref.value()
-                self.x_start[key] = cur_value
-                if self.log_level < 5:
-                    self.msg(f"setting var: {key} <= {value} from {cur_value}")
-            if doset:
-                ref.set_value(value)
-        elif isinstance(key, Ref):
-            ref = key
-            self.x_start[key] = key.value()
-            if doset:
-                ref.set_value(value)
-
-    def set_checkpoint(self):
-        """sets the checkpoint as an explicit SystemState snapshot"""
-        from engforge.state import SystemState
-
-        self.x_state = SystemState.capture(self)
-        # legacy dict view (x_start consumers expect a {ref: value} mapping)
-        self.x_start = self.x_state.values
-        if log.log_level <= 7:
-            self.debug(f"set checkpoint: {list(self.x_start.values())}")
-
     def revert_to_start(self):
-        """restore the checkpoint SystemState (fields only — NEVER the clock:
-        integration advances time across nested context exits)"""
-        if log.log_level < 5:
-            xs = list(self.x_start.values())
-            rs = list(self.record_state.values())
-            self.debug(f"reverting to start: {xs} -> {rs}")
-        # TODO: STRICT MODE Fail for refset_input (inside SystemState.apply)
-        self.x_state.apply(self, restore_time=False)
+        """put back every field changed since this context was entered; nothing when it is not
+        open. Fields only, never the clock: integration advances time across nested context exits."""
+        if self._changes is not None:
+            configuration.scope_revert(self._changes)
 
-    def activate_temp_state(self, new_state=None):
-        """apply an input-matrix point (or the stored temp_state) as an
-        explicit state overlay"""
-        from engforge.state import SystemState
-
-        # TODO: determine when components change, and update refs accordingly!
-        point = new_state or self.temp_state
-        if point:
-            if self.log_level < 3:
-                self.debug(f"act-state: {point}")
-            SystemState(values=point).apply(self)
-        elif self.log_level < 3:
-            self.debug(f"no-state: {new_state}")
-
-        # initial establishment costs / ect
+    def _revert(self, exact=False):
+        """put back what changed since this context was entered, then bring the system up to date at
+        those inputs: the pre phase runs once (what it writes stays, as it always has), and at a root
+        the post phase, whose field writes are put back (a booking or a count is not made again for
+        a state it was made for). `exact` (an error): the pre phase's writes are put back too, so
+        what failed is not done again; only what is kept outside fields is refreshed. A verb's point
+        leaves this to the next point or to its verb. If it raises, the fields stay put back and the
+        problem says so."""
+        self.revert_to_start()
         sesh = self.sesh
-        if sesh.pre_exec:
-            sesh.pre_execute()
+        if getattr(self, "_clock_start", None) is not None:
+            sesh._time, sesh._last_time, sesh._dt = self._clock_start
+        if self._point is not None:
+            return
+        try:
+            if exact:
+                self._refresh(sesh, self.pre_execute)
+            else:
+                self.pre_execute()  # rebuilds the references first if a component was put back
+            if self.is_root:
+                self._refresh(sesh, self.post_execute)
+        except Exception as again:
+            self.warning(
+                f"bringing the system up to date after putting it back raised {again!r}: its "
+                f"fields are back, what it keeps outside them may not match"
+            )
+
+    @staticmethod
+    def _refresh(problem, phase):
+        """run `phase` and put back every field it writes: only what is kept outside fields moves"""
+        entries = configuration.scope_open(problem)
+        try:
+            phase()
+        finally:
+            configuration.scope_close(entries, revert=True)
+
+    def write_point(self, point: dict, scope="state"):
+        """write an input point onto the system. Components go in first, outermost slot first,
+        and the references are rebuilt after each one, so a value given for a field of a component
+        of the same point lands on that component. A key nothing answers to is warned about."""
+        sesh = self.sesh
+        sesh.compile(sesh=sesh)  # e.g. the active item of a collection moved since the last point
+        rest = dict(point)
+        while rest:
+            comps = sesh.all_comps
+            slots = [k for k in rest if not isinstance(k, Ref) and k in comps]
+            if not slots:
+                break
+            key = min(slots, key=lambda k: k.count("."))
+            comps[key].set_value(rest.pop(key))
+            sesh.compile(sesh=sesh)
+        if rest:
+            rest = sesh._inputs_at_roots(rest, sesh=sesh)
+            Ref.refset_input(sesh.all_comps_and_vars, rest, fail=False, scope=scope)
+            sesh.compile(sesh=sesh)
 
     # System Events
+    def _apply_signal(self, sig):
+        """a field-to-field signal of the pre phase copies its class's root, so a chain of them
+        needs no order; any other signal copies its source"""
+        aliases = self.sesh._aliases
+        if aliases and sig.mode in ("pre", "both") and _is_field(sig.source):
+            leaves = _leaves(sig.target)
+            root = aliases.get(leaves[0].address) if leaves else None
+            if root is not None:
+                sig.target.set_value(root.value())
+                return
+        sig.apply()
+
     def apply_pre_signals(self):
         """applies all pre signals"""
         msg_lvl = self.log_level <= 2
@@ -2044,8 +2641,8 @@ class ProblemExec:
         for signame, sig in self.sesh.signals.items():
             if sig.mode == "pre" or sig.mode == "both":
                 if msg_lvl:
-                    self.msg(f"applying post signals: {signame}", lvl=3)
-                sig.apply()
+                    self.msg(f"applying pre signals: {signame}", lvl=3)
+                self._apply_signal(sig)
 
     def apply_post_signals(self):
         """applies all post signals"""
@@ -2056,37 +2653,75 @@ class ProblemExec:
             if sig.mode == "post" or sig.mode == "both":
                 if msg_lvl:
                     self.msg(f"applying post signals: {signame}", lvl=3)
-                sig.apply()
+                self._apply_signal(sig)
 
-    def update_system(self, *args, **kwargs):
-        """updates the system"""
-        for ukey, uref in self.sesh._update_refs.items():
-            self.debug(f"context updating {ukey}")
-            uref.value(*args, **kwargs)
+    def run_procedures(self, post=False):
+        """run the selected procedures of the pre phase (or of the post phase) once each, parents
+        before children. When one changes the structure (it puts a component in a slot), the problem
+        is rebuilt, the phase's signals are applied again, and the procedures not run yet go on: the
+        component now in the slot runs its own, and the one that put it there does not run again."""
+        sesh = self.sesh
+        done = set()
+        rebuilt_by = {}  # dotted name -> how often it changed the structure in this pass
+        while True:
+            rebuilt = None
+            for name, fn in list((sesh._post_procedures if post else sesh._procedures).items()):
+                # the object and the procedure's own name on it (two procedures may share a function)
+                key = (id(fn.__self__), name.rsplit(".", 1)[-1])
+                if key in done:
+                    continue
+                done.add(key)
+                if self.log_level < 10:
+                    self.debug(f"procedure {name}")
+                if key in _running_procedures:
+                    raise IllegalArgument(
+                        f"procedure {name} started a problem that runs {name} again; tag it "
+                        f"@Solver.procedure(combos=...) with a combo the inner problem does not select"
+                    )
+                _running_procedures.add(key)
+                try:
+                    fn()
+                finally:
+                    _running_procedures.discard(key)
+                if sesh.compile(sesh=sesh):
+                    rebuilt = name
+                    break
+            if rebuilt is None:
+                return
+            rebuilt_by[rebuilt] = rebuilt_by.get(rebuilt, 0) + 1
+            if rebuilt_by[rebuilt] > MAX_PASSES:
+                raise IllegalArgument(
+                    f"procedure {rebuilt} put a new component in the tree {MAX_PASSES} times in one "
+                    f"pass, and the new one's procedures do the same: a pass of it never ends"
+                )
+            if sum(rebuilt_by.values()) > 10 * MAX_PASSES:  # a tree that grows at every rebuild
+                raise IllegalArgument(
+                    f"procedures changed the structure {10 * MAX_PASSES} times in one pass (the last "
+                    f"was {rebuilt}): each new component puts in another, a pass of them never ends"
+                )
+            if not post:  # the new component's inputs; post signals apply once per post phase
+                sesh.apply_pre_signals()
 
-    def post_update_system(self, *args, **kwargs):
-        """updates the system"""
-        for ukey, uref in self.sesh._post_update_refs.items():
-            self.debug(f"context post updating {ukey}")
-            uref.value(*args, **kwargs)
-
-    def pre_execute(self, *args, **kwargs):
-        """Updates the pre/both signals after the solver has been executed. This is useful for updating the system state after the solver has been executed."""
+    def pre_execute(self):
+        """bring the system up to date with its inputs before anything is read (see `propagate`)"""
         if log.log_level < 5:
             self.msg(f"pre execute")
+        self.propagate()
 
+    def post_execute(self):
+        """the post phase: apply the post/both signals, then run the post procedures (at the answer
+        of a steady point, at the end of a transient's rate evaluation, before a row and when a
+        context exits that keeps). It runs once per state: again only after something changed. Each
+        runs once: a post signal does not see what a post procedure writes in the same phase."""
         sesh = self.sesh
-        sesh.apply_pre_signals()
-        sesh.update_system(*args, **kwargs)
-
-    def post_execute(self, *args, **kwargs):
-        """Updates the post/both signals after the solver has been executed. This is useful for updating the system state after the solver has been executed."""
+        state = (graph.stamp, sesh._time)
+        if sesh._posted_at == state:
+            return
         if log.log_level < 5:
             self.msg(f"post execute")
-
-        sesh = self.sesh
         sesh.apply_post_signals()
-        sesh.post_update_system(*args, **kwargs)
+        sesh.run_procedures(post=True)
+        sesh._posted_at = (graph.stamp, sesh._time)
 
     # Logging to class logger
     @property
@@ -2284,6 +2919,12 @@ class ProblemExec:
             return True
         return False
 
+    @classmethod
+    def is_nested(cls) -> bool:
+        """True when a problem started now runs inside another: a problem is active, or a
+        procedure is running (a problem runs its procedures before it becomes the active one)."""
+        return cls.cls_is_active() or bool(_running_procedures)
+
     @property
     def solveable(self):
         """checks the system's references to determine if its solveabl"""
@@ -2294,26 +2935,26 @@ class ProblemExec:
 
     @property
     def integrator_rate_refs(self):
-        """combine the dynamic state and the integrator rates to get the transient state of the system, but convert their keys to the target var names"""
+        """the rates of the transient state: the dynamic states' and the integrators', each under
+        its state's path from the system"""
         dc = self.dynamic_state.copy()
         for int_name, intinst in self.integrators.items():
-            if intinst.var in dc:
-                raise KeyError(
-                    f"conflict with integrator name {intinst.var} and dynamic state"
-                )
-            dc.update({intinst.var: intinst.rate_ref})
+            key = _state_name(int_name, intinst)
+            if key in dc:
+                raise KeyError(f"conflict with integrator name {key} and dynamic state")
+            dc.update({key: intinst.rate_ref})
         return dc
 
     @property
     def integrator_var_refs(self):
-        """combine the dynamic state and the integrator rates to get the transient state of the system, but convert their keys to the target var names"""
+        """the transient state: the dynamic states and the integrated fields, each under its path
+        from the system (two components of one class each have their own)"""
         dc = self.dynamic_state.copy()
         for int_name, intinst in self.integrators.items():
-            if intinst.var_ref in dc:
-                raise KeyError(
-                    f"conflict with integrator name {intinst.var_ref} and dynamic state"
-                )
-            dc.update({intinst.var: intinst.var_ref})
+            key = _state_name(int_name, intinst)
+            if key in dc:
+                raise KeyError(f"conflict with integrator name {key} and dynamic state")
+            dc.update({key: intinst.var_ref})
         return dc
 
     # Dataframe support
@@ -2328,7 +2969,10 @@ class ProblemExec:
         """the run's combined dataframe (all cases); per-case frames live on
         `self.result.cases[i].dataframe`"""
         res = pd.DataFrame(self.numeric_data)
-        self.system.format_columns(res)
+        if not res.empty:
+            from engforge.dataframe import format_columns
+
+            format_columns(res)
         return res
 
     # TODO: expose optoin for saving all or part of the system information, for now lets default to all (saftey first, then performance :)
@@ -2411,7 +3055,6 @@ class ProblemExec:
 
     @property
     def all_comps_and_vars(self) -> dict:
-        # TODO: ensure system refes are fresh per system runtime events
         sesh = self.sesh
         refs = sesh.all_refs
         attrs = refs["attributes"].copy()

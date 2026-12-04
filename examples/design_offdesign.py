@@ -19,14 +19,20 @@ changes is which symbols you are allowed to move.
 
 That is the whole idea here. In engforge a residual is a statement about the
 world; *which symbol is unknown* is a separate, run-time choice. You tag the
-unknowns with `combos=` and pick the tag at `run()` time:
+unknowns with `combos=` and pick the tag at `solve()` time:
 
     size_A  = Solver.declare_var("A_t", combos="design")      # hardware
     run_N   = Solver.declare_var("N",   combos="offdesign")   # operating point
     r_flow  = Solver.con_eq("flow_net", 0.0, combos="design,offdesign")
 
-    spool.run(combos="design")      -> unknowns are (A_t, S_t), duty is held
-    spool.run(combos="offdesign")   -> unknowns are (N, W),  hardware is held
+    spool.solve(combos="design")    -> unknowns are (A_t, S_t), duty is held
+    spool.solve(combos="offdesign") -> unknowns are (N, W),  hardware is held
+
+The spool owns all four and broadcasts them to the compressor and turbine
+with signals, so whichever partition is unknown, the children see it:
+
+    s_A  = Signal.define("turb.A_t", "A_t")    # spool -> turbine
+    s_PR = Signal.define("turb.PR", "comp.PR") # the turbine sees the compressor
 
 One class. One residual set. Two unknown partitions. That is the turbomachinery
 cycle-deck workflow, and it works today.
@@ -67,7 +73,7 @@ import math
 
 from scipy.optimize import brentq
 
-from engforge import System, Component, forge, field, Slot, Solver
+from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge.properties import system_property
 
 M = 2.0 / 7.0  # (gamma-1)/gamma for air, gamma = 1.4
@@ -127,13 +133,11 @@ class Turbine(Component):
 class Spool(System):
     """Compressor + turbine on one shaft.
 
-    All four unknowns are fields HERE, not on the children, because engforge
-    resolves solver declarations downward only: the node that declares a
-    residual must be able to see every term in it, and only the parent can see
-    both the compressor and the turbine. (Declaring `A_t` through a dotted path
-    -- Solver.declare_var("turb.A_t") -- does not work: it logs
-    `WARN: state| key A_t not in refs` and the "solved" value comes back equal
-    to the start value. Verified. Keep unknowns local and broadcast them.)
+    All four unknowns are fields HERE, not on the children: the node that
+    declares a residual must be able to see every term in it, and only the
+    parent can see both the compressor and the turbine. The spool owns the
+    operating point and the hardware; its signals broadcast them to the
+    children before every evaluation, whichever partition is unknown.
     """
 
     comp: Compressor = Slot.define(Compressor)
@@ -160,26 +164,16 @@ class Spool(System):
     r_flow = Solver.con_eq("flow_net", 0.0, combos="design,offdesign")
     r_shaft = Solver.con_eq("shaft_net", 0.0, combos="design,offdesign")
 
-    def update(self, parent, *a, **kw):
-        """Push the parent's unknowns down into the children.
-
-        `update()` is the only channel for sharing an unknown across siblings
-        today. It must stay idempotent: engforge calls it once per residual
-        evaluation, not once per run -- measured on the runs below at 58 calls
-        for section 1's design solve (nfev 6) and 136 for section 2's
-        off-design solve (nfev 17); a single off-design point started on the
-        answer costs 36 (nfev 3). The count tracks solver iterations, so do not
-        depend on any particular value -- depend on it being many. Assignments
-        only; put an accumulator in here and it will be wrong by a factor
-        nobody can predict.
-        """
-        self.comp.N = self.N
-        self.comp.W = self.W
-        self.turb.W = self.W
-        self.turb.theta = self.theta
-        self.turb.A_t = self.A_t
-        self.turb.S_t = self.S_t
-        self.turb.PR = self.comp.PR
+    # THE BROADCAST: push the spool's unknowns down into the children. A signal
+    # without combos= is part of every problem, so these hold in both modes;
+    # each is applied before every evaluation, whatever the solver moved.
+    s_cN = Signal.define("comp.N", "N")
+    s_cW = Signal.define("comp.W", "W")
+    s_tW = Signal.define("turb.W", "W")
+    s_th = Signal.define("turb.theta", "theta")
+    s_A = Signal.define("turb.A_t", "A_t")
+    s_S = Signal.define("turb.S_t", "S_t")
+    s_PR = Signal.define("turb.PR", "comp.PR")  # the turbine sees the compressor
 
     @system_property
     def flow_net(self) -> float:
@@ -199,14 +193,11 @@ def spool(**kw):
 
 
 def solve(system, mode, **matrix):
-    """Run one partition and hand back (Result, first scipy OptimizeResult)."""
-    res = system.run(
-        combos=mode,
-        slv_vars="*",
-        revert_last=False,  # keep the answer ON the object
-        revert_every=False,  # and warm-start each sweep point from the last
-        **matrix,
-    )
+    """Run one partition and hand back (Result, first scipy OptimizeResult).
+
+    solve keeps the answer ON the object and warm-starts each sweep point
+    from the last (revert=False, carry=True are its defaults)."""
+    res = system.solve(combos=mode, slv_vars="*", **matrix)
     return res, res["output"][0]["ans"]
 
 
@@ -277,6 +268,9 @@ if __name__ == "__main__":
         else:
             sym = f"{slv.lhs.key} = {slv.rhs}"
         print(f"  {name:<11} {slv.slvtype:<5} {sym:<16} {','.join(slv.combos)}")
+    for name, sig in probe.signals.items():
+        sym = f"{sig.signal.target} <- {sig.signal.source}"
+        print(f"  {name:<11} {'sig':<5} {sym:<16} (every problem)")
 
     # ======================================================================
     # 1. DESIGN -- the duty is given, the hardware is unknown.
@@ -400,6 +394,9 @@ if __name__ == "__main__":
     # vs the closed form: A_t to 2.8e-17, S_t to 6.9e-10
     assert abs(A_t - hA) < 1e-12 and abs(S_t - hS) < 1e-8
     assert sized.A_t == A_t and sized.S_t == S_t
+    # the broadcast held at the answer: the turbine carries the spool's sizes
+    assert (sized.turb.A_t, sized.turb.S_t) == (sized.A_t, sized.S_t)
+    assert sized.turb.PR == sized.comp.PR
 
     # 2. the consistency check: the sized machine, asked where it runs at
     #    design conditions, comes back to the design point. Kicked to
@@ -409,6 +406,8 @@ if __name__ == "__main__":
     assert abs(sized.comp.PR - PR_DESIGN) < 1e-7, sized.comp.PR
     assert set(res_c["output"][0]["Xans"]) == {"N", "W"}  # partition really swapped
     assert sized.A_t == A_t and sized.S_t == S_t  # hardware bit-for-bit untouched
+    # the broadcast held: both children run at the spool's operating point
+    assert (sized.comp.N, sized.comp.W, sized.turb.W) == (sized.N, sized.W, sized.W)
 
     # 3. the sweep: 7 thetas -> 7 cases, each agreeing with an independent
     #    brentq on the reduced 1-D residual. Worst observed error 7.425e-06,
@@ -456,7 +455,7 @@ if __name__ == "__main__":
     #
     # * The partition is not in the model, it is in the CALL. Section 1 and
     #   section 2 are the same object, the same class, the same two equations,
-    #   one `run()` apart. All that differs is the string: "design" selects
+    #   one `solve()` apart. All that differs is the string: "design" selects
     #   {A_t, S_t}, "offdesign" selects {N, W}. engforge re-selects the unknown
     #   set at problem-build time, so the partition is a run-time argument,
     #   never a second subclass with the arrows reversed.
@@ -479,7 +478,7 @@ if __name__ == "__main__":
     #   enforced where it is physical. Real decks also carry "windmill",
     #   "starting", "max-climb" -- each one a tag over the SAME residuals.
     #
-    # * `run(combos=...)` takes fnmatch wildcards, which is how you select a
+    # * `solve(combos=...)` takes fnmatch wildcards, which is how you select a
     #   family of operating modes at once -- and it is sharp in both
     #   directions. Verified on this model:
     #       combos="offdes*"   -> unknowns ['N', 'W']            (what you meant)

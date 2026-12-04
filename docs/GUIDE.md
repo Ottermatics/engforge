@@ -49,8 +49,9 @@ s.simulate(dt=0.1, endtime=20, revert=False)  # ... and continue from t = 10
 `solve`, `search` and `simulate` take the selection options (`combos=`, `slv_vars=`, `add_vars=`,
 `only_*`, `ign_*`, `activate=`, `deactivate=`, `weights=`, `dxdt=`), `save_mode=`, `inputs=`,
 `sequence=`, and optimizer settings as `config=` (a `RunConfig` of `method` / `tol` / `options`).
-`eval` takes `combos=` (which signals and procedures are on), `save_mode=`, `inputs=` and
-`sequence=`; a solver option raises `IllegalArgument`.
+`eval` takes the selection of what exists (`combos=`, `ign_combos=`, `only_combos=`, `activate=`,
+`deactivate=`: which signals and procedures are on), `save_mode=`, `inputs=` and `sequence=`; a
+solver option raises `IllegalArgument`.
 
 `search` needs a min and a max on every unknown (`add_var_constraint`); `config.options` go to
 `scipy.optimize.differential_evolution` (`seed`, `maxiter`, `popsize`, …).
@@ -69,9 +70,8 @@ what the block changed, and the default puts it back, inside another block too.
 **One clock per problem.** While a problem runs, every object it answers for reads the problem's
 clock (`self.time`), a system in a slot included. A transient kept inside it
 (`simulate(revert=False)` in a block) hands the problem its clock, so the next one goes on from
-there; if the problem reverts, the clock goes back with everything else. Outside a problem an object
-reads the clock of the last problem it was the system of (a component: its parent's; a system in a
-slot has no parent and reads its own).
+there; if the problem reverts, the clock goes back with everything else. Outside a problem a system
+reads the clock of the last problem it was the system of; a component that is not a system reads 0.
 
 ## Procedures
 
@@ -124,6 +124,27 @@ Plant(sizer=Sizer()).solve(combos="outer")    # d -> 9 when the sizer solves x**
   a combo the inner problem does not select.
 - `update()` is an ordinary method: the engine never calls it. Tag it `@Solver.procedure` to run it
   on every evaluation.
+
+## Signals
+
+`Signal.define(target, source, mode="pre")` copies `source` onto `target` in the pre phase (every
+evaluation), the post phase, or both.
+
+- **Which are on.** A signal without `combos=` is part of every problem, like an untagged procedure.
+  With `combos=` it is on when one of them is selected, and in the default problem.
+  `deactivate="name"` (dotted for a signal declared below: `"sub.name"`) drops either kind;
+  `slv_vars` never adds or drops a signal.
+- **One quantity.** A pre (or both) signal from a field to a field makes the target its source
+  under another name: an unknown declared on any name of it is one unknown (bounds of every name
+  intersected, `Xans` reports every name), and an input given for any name is written to the source.
+  A chain of them needs no order.
+- **One source.** A field has at most one signal writing it, in either phase. A signal that writes
+  a field the solver sets (an unknown, from a property or after the answer), an integrated state
+  while a transient integrates it, or a field given as an input while it is written from a property,
+  raises `IllegalArgument` naming both.
+- **Into a collection.** A target through a collection names that field on every member, members
+  added later included: `Signal.define("branches.dP", "dP")` gives every branch the header pressure
+  (`examples/balanced_network.py`). Only a target fans out.
 
 ## The input matrix
 
