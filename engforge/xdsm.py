@@ -36,7 +36,10 @@ def xdsm(system, path=None, **selection) -> dict:
     list or an array sweeps). Written as JSON to `path` when given."""
     from engforge.problem_context import ProblemExec, slv_dflt_options, dflt_parse_kw
     from engforge.problem_context import refuse_removed_options
+    from engforge.problem_graph import graph
     from engforge.solver_utils import filter_combos
+
+    graph.verify(system)  # what the declarations name, as a problem on it would check
 
     # merged as solve merges them: inputs=, then scope=, then the keywords
     merged = dict(selection.get("inputs") or {})

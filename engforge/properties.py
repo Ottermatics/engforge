@@ -3,9 +3,9 @@ Like typical python properties, normal functions are embelished with additional 
 
 `system_properties` is a core function that adds meta information to a normal python property to include its output in the results. It is the "y" in y=f(x).
 
-`class_cache` a subclassing safe property that stores the result at runtime
+`instance_cached` a property that stores its result on the instance the first time it is read
 
-`solver_cache` a property that is recalculated any time there is an update to any attrs variable.
+`solver_cached` a property that is recalculated any time there is an update to any attrs variable.
 """
 
 import os
@@ -232,14 +232,22 @@ class system_property(engforge_prop):
             raise AttributeError("can't delete attribute")
         self.fdel(obj)
 
+    def _carry_meta(self, other):
+        """copy declaration metadata onto a derived descriptor (getter/setter
+        chains recreate positionally and would otherwise drop it)."""
+        other.desc = self.desc
+        other.label = self.label
+        other.stochastic = self.stochastic
+        return other
+
     def getter(self, fget):
-        return type(self)(fget, self.fset, self.fdel, self.__doc__)
+        return self._carry_meta(type(self)(fget, self.fset, self.fdel, self.__doc__))
 
     def setter(self, fset):
-        return type(self)(self.fget, fset, self.fdel, self.__doc__)
+        return self._carry_meta(type(self)(self.fget, fset, self.fdel, self.__doc__))
 
     def deleter(self, fdel):
-        return type(self)(self.fget, self.fset, fdel, self.__doc__)
+        return self._carry_meta(type(self)(self.fget, self.fset, fdel, self.__doc__))
 
 
 # aliases
@@ -267,6 +275,10 @@ class cached_system_property(system_property):
     def private_var(self):
         return f"_{self.gname}"
 
+    @property
+    def token_var(self):
+        return f"_{self.gname}_tok"
+
     def __get__(self, instance: "TabulationMixin", objtype=None):
         if instance is None:
             return self
@@ -277,7 +289,10 @@ class cached_system_property(system_property):
                 instance.__class__, TabulationMixin
             ), f"incorrect class: {instance.__class__.__name__}"
             return self.set_cache(instance, reason="set")
-        elif instance.anything_changed:
+        elif (
+            getattr(instance, self.token_var, None) != instance._subtree_token
+            or instance.always_save_data
+        ):
             return self.set_cache(instance)
         return getattr(instance, self.private_var)
 
@@ -289,6 +304,9 @@ class cached_system_property(system_property):
         if val is None:
             val = self.fget(instance)
         setattr(instance, self.private_var, val)
+        # token AFTER fget: writes the getter itself makes are absorbed into
+        # the cache rather than invalidating it forever
+        setattr(instance, self.token_var, instance._subtree_token)
         return val
 
 
@@ -307,6 +325,10 @@ class solver_cached(cache_prop):
     def private_var(self):
         return f"_{self.gname}"
 
+    @property
+    def token_var(self):
+        return f"_{self.gname}_tok"
+
     def __get__(self, instance: "TabulationMixin", objtype=None):
         if instance is None:
             return self  # class-level access returns the descriptor
@@ -318,7 +340,10 @@ class solver_cached(cache_prop):
             ), f"incorrect class: {instance.__class__.__name__}"
             return self.set_cache(instance, reason="set")
 
-        elif instance.anything_changed:
+        elif (
+            getattr(instance, self.token_var, None) != instance._subtree_token
+            or instance.always_save_data
+        ):
             return self.set_cache(instance)
 
         return getattr(instance, self.private_var)
@@ -331,6 +356,9 @@ class solver_cached(cache_prop):
         if val is None:
             val = self.fget(instance)  # default!
         setattr(instance, self.private_var, val)
+        # token AFTER fget: writes the getter itself makes are absorbed into
+        # the cache rather than invalidating it forever
+        setattr(instance, self.token_var, instance._subtree_token)
         return val
 
 
@@ -367,44 +395,6 @@ class instance_cached(cache_prop):
         if val is None:
             val = self.fget(instance)  # default!
         setattr(instance, self.private_var, val)
-        return val
-
-
-class class_cache(cache_prop):
-    """a property that caches a value on the class at runtime, and then maintains that value for the duration of the program. A flag with the class name ensures the class is correct. Intended for instance methods"""
-
-    @property
-    def private_var(self):
-        return f"_{self.gname}"
-
-    @property
-    def id_var(self):
-        return f"__{self.gname}"
-
-    def __get__(self, instance: "Any", objtype=None):
-        if instance is None:
-            return self  # class-level access
-        cls = instance.__class__
-        if hasattr(cls, self.private_var):
-            # check and gtfo
-            # print(f'getting private var {self.private_var}')
-            return getattr(cls, self.private_var)
-        else:
-            if not hasattr(cls, self.id_var):
-                # initial cache
-                return self.set_cache(instance, cls)
-            elif cls.__name__ != getattr(cls, self.id_var):
-                # recache the system if name doesn't match
-                return self.set_cache(instance, cls)
-        # print(f'getting private def {self.private_var}')
-
-        return getattr(cls, self.private_var)
-
-    def set_cache(self, instance, cls):
-        log.debug(f"cls caching for {cls.__name__}.{self.private_var}")
-        val = self.fget(instance)
-        setattr(cls, self.private_var, val)
-        setattr(cls, self.id_var, cls.__name__)
         return val
 
 

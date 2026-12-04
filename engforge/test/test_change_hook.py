@@ -8,6 +8,7 @@ import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver, Time
 from engforge import configuration
+from engforge.problem_graph import graph
 from engforge.component_collections import ComponentDict, ComponentIterator
 from engforge.problem_context import ProblemExec, IllegalArgument
 from engforge.properties import system_property
@@ -183,7 +184,7 @@ class TestChangeLog(unittest.TestCase):
                 with ctx:
                     pass
         self.assertEqual(s.a, 1.0)
-        self.assertEqual(configuration._scopes, [])
+        self.assertEqual(graph.logs, [])
         self.assertFalse(ProblemExec.cls_is_active())
         with ctx:  # one after the other is fine
             s.a = 6.0
@@ -237,7 +238,7 @@ class TestChangeLog(unittest.TestCase):
     def test_nothing_is_logged_outside_a_problem(self):
         s = board()
         s.a = 5.0
-        self.assertEqual(configuration._scopes, [])
+        self.assertEqual(graph.logs, [])
 
     def test_a_failing_restore_does_not_stop_the_rest(self):
         s = board()
@@ -247,8 +248,8 @@ class TestChangeLog(unittest.TestCase):
                 s.mode = "high"
                 s.a = 5.0
         self.assertEqual(s.a, 1.0)  # restored although putting `mode` back raised
-        self.assertFalse(configuration._restoring)
-        self.assertEqual(configuration._scopes, [])
+        self.assertFalse(graph.restoring)
+        self.assertEqual(graph.logs, [])
         with ProblemExec(s, {}):  # and the next problem logs as usual
             s.b = 9.0
         self.assertEqual(s.b, 2.0)
@@ -260,7 +261,7 @@ class TestChangeLog(unittest.TestCase):
             leaked.__enter__()  # never exited
             other.a = 5.0
         self.assertEqual(other.a, 5.0)  # it never exited, so nothing of its own was put back
-        self.assertEqual(configuration._scopes, [])
+        self.assertEqual(graph.logs, [])
         self.assertFalse(ProblemExec.cls_is_active())
         leaked.__exit__(None, None, None)  # exiting it late does no harm
         self.assertFalse(ProblemExec.cls_is_active())
@@ -344,7 +345,7 @@ class TestTransientBookkeeping(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.simulate(dt=0.01, endtime=1.0, fail_revert=False)
         self.assertEqual((b.x, b.time), (0.0, 0))
-        self.assertEqual(configuration._scopes, [])
+        self.assertEqual(graph.logs, [])
 
 
 class TestChangeHook(unittest.TestCase):
@@ -352,7 +353,6 @@ class TestChangeHook(unittest.TestCase):
         one, two = board(), board()
         moved = one.cell
         one.cell = Cell()
-        self.assertIsNone(moved.parent)  # it left
         two.cell = moved
         self.assertIs(moved.parent, two)
         tree = two._subtree_token
@@ -364,31 +364,30 @@ class TestChangeHook(unittest.TestCase):
         first, new = s.cell, Cell()
         with ProblemExec(s, {}):
             s.cell = new
-        self.assertIs(first.parent, s)
-        self.assertIsNone(new.parent)
+        self.assertIs(first.parent, s)  # `parent` is the last object that held it
 
     def test_numpy_scalars_compare_by_value(self):
         s = board()
         s.a = np.float32(1.5)
-        before = configuration.write_epoch
+        before = graph.writes
         s.a = 1.5
-        self.assertEqual(configuration.write_epoch, before)
+        self.assertEqual(graph.writes, before)
 
     def test_unchanged_writes_are_not_changes(self):
         s = board()
-        before = configuration.write_epoch
+        before = graph.writes
         s.a = 1.0
         s.cell = s.cell
-        self.assertEqual(configuration.write_epoch, before)
+        self.assertEqual(graph.writes, before)
         s.a = 2.0
-        self.assertEqual(configuration.write_epoch, before + 1)
+        self.assertEqual(graph.writes, before + 1)
 
     def test_nan_to_nan_is_not_a_change(self):
         s = board()
         s.a = math.nan
-        before = configuration.write_epoch
+        before = graph.writes
         s.a = float("nan")
-        self.assertEqual(configuration.write_epoch, before)
+        self.assertEqual(graph.writes, before)
 
     def test_tokens_reach_every_owner(self):
         s = board()
@@ -401,20 +400,20 @@ class TestChangeHook(unittest.TestCase):
         s = board()
         new = Cell()
         self.assertIsNone(new.parent)
-        structure = configuration.structure_epoch
+        structure = graph.domain(s).structure
         s.cell = new
         self.assertIs(new.parent, s)
-        self.assertEqual(configuration.structure_epoch, structure + 1)
+        self.assertEqual(graph.domain(s).structure, structure + 1)
         s.cell = new  # the same component again is not a structure change
-        self.assertEqual(configuration.structure_epoch, structure + 1)
+        self.assertEqual(graph.domain(s).structure, structure + 1)
 
     def test_a_collection_member_gets_its_parent(self):
         s = board()
         member = Cell()
-        structure = configuration.structure_epoch
+        structure = graph.domain(s).structure
         s.cells["m"] = member
         self.assertIs(member.parent, s.cells)
-        self.assertGreater(configuration.structure_epoch, structure)
+        self.assertGreater(graph.domain(s).structure, structure)
         tree = s._subtree_token
         member.v = 5.0
         self.assertEqual(s._subtree_token, tree + 1)
@@ -463,10 +462,10 @@ class TestStructure(unittest.TestCase):
 
     def test_an_append_is_a_structure_change(self):
         cells = CellList()
-        before = configuration.structure_epoch
+        before = graph.domain(cells).structure
         member = Cell()
         cells.append(member)
-        self.assertGreater(configuration.structure_epoch, before)
+        self.assertGreater(graph.domain(cells).structure, before)
         self.assertIs(member.parent, cells)
         self.assertIsNone(cells.current_item)
 
@@ -479,12 +478,12 @@ class TestStructure(unittest.TestCase):
     def test_a_member_added_behind_the_hook_is_found_at_the_next_point(self):
         s = board()
         with ProblemExec(s, {}) as px:
-            before = configuration.structure_epoch
+            before = graph.domain(s).structure
             member = Cell()
             s.cells.data["m"] = member  # a direct edit: nothing sees it
-            self.assertEqual(configuration.structure_epoch, before)
+            self.assertEqual(graph.domain(s).structure, before)
             px.check_membership()
-            self.assertGreater(configuration.structure_epoch, before)
+            self.assertGreater(graph.domain(s).structure, before)
             self.assertIs(member.parent, s.cells)
             px.compile()
             self.assertIn("cells.m.v", px.sesh.all_comps_and_vars)
@@ -492,9 +491,9 @@ class TestStructure(unittest.TestCase):
     def test_the_active_item_of_a_collection_is_structure(self):
         s = board()
         s.cells["m"] = Cell()
-        before = configuration.structure_epoch
+        before = graph.domain(s).structure
         s.cells.current_item = "m"
-        self.assertEqual(configuration.structure_epoch, before + 1)
+        self.assertEqual(graph.domain(s).structure, before + 1)
 
     def test_a_transient_integrates_the_component_a_sweep_put_in(self):
         f = Fill(tank=Tank())
@@ -516,7 +515,7 @@ class TestScopes(unittest.TestCase):
         self.assertEqual({name for (_o, name, _old) in outer.values()}, {"a", "b"})
         configuration.scope_close(outer, revert=True)
         self.assertEqual((s.a, s.b), (1.0, 2.0))
-        self.assertEqual(configuration._scopes, [])
+        self.assertEqual(graph.logs, [])
 
     def test_revert_keeps_the_log_open(self):
         s = board()

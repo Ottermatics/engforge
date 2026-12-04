@@ -134,36 +134,11 @@ class Time(ATTR_BASE):
 
     @classmethod
     def class_validate(cls, instance, **kwargs):
-        from engforge.properties import system_property
-        from engforge.solver import SolveableMixin
+        """the integrated var must be an int or float field and the rate a field or a numeric
+        property, through what the object being built holds (problem_graph.check_declaration)"""
+        from engforge.problem_graph import graph
 
-        system = cls.config_cls
-        assert issubclass(system, SolveableMixin), f"must be a solveable system"
-
-        var_type = instance.locate(cls.var)
-        if var_type is None:
-            raise Exception(f"var not found: {cls.var}")
-        assert isinstance(
-            var_type, attrs.Attribute
-        ), f"bad var {cls.var} not attribute: {var_type}"
-        assert var_type.type in (
-            int,
-            float,
-        ), f"bad var {cls.var} not numeric"
-
-        driv_type = instance.locate(cls.rate)
-        if driv_type is None:
-            raise Exception(f"rate not found: {cls.rate}")
-        assert isinstance(
-            driv_type, (system_property, attrs.Attribute)
-        ), f"bad rate {cls.rate} type: {driv_type}"
-        if isinstance(driv_type, system_property):
-            assert driv_type.return_type in (
-                int,
-                float,
-            ), f"bad var {cls.rate} not numeric"
-
-        # else: attributes are not checked, youre in command
+        graph.check_declaration(instance, cls)
 
     @classmethod
     def add_var_constraint(cls, value, kind="min", **kwargs):

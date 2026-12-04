@@ -42,9 +42,9 @@ class TestDynamics(unittest.TestCase):
 
     def test_steady_state_full_mode_reports_failure(self):
         """the FULL 'time' mode adds trns: a double-integrator position
-        (trns.x, free at steady state) and a rate equation on an undriven
-        field (trns.a, its driver signal isn't tagged for 'time'). The solve
-        reports non-success instead of a masked least-squares pass."""
+        (trns.x) that no steady-state equation involves, so the problem is
+        singular. The solve reports non-success instead of a masked
+        least-squares pass."""
         ds = DynamicSystem(comp=DynamicComponent())
         ans = ds.solve(dxdt=0, combos="time")
         self.assertFalse(ans["output"][0]["success"])

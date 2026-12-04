@@ -261,6 +261,18 @@ class Guard(System):
         self.z = 10.0 * self.x
 
 
+@forge
+class Undeclared(System):
+    """an equation and no declared unknown: the unknown comes from add_vars"""
+
+    x: float = field(default=1.0)
+    eq = Solver.con_eq("err")
+
+    @system_property
+    def err(self) -> float:
+        return self.x - 3.0
+
+
 class TestSolveAndEval(unittest.TestCase):
     def test_solve_keeps_the_answer(self):
         w = Wavy(x=3.0)
@@ -289,6 +301,11 @@ class TestSolveAndEval(unittest.TestCase):
 
     def test_run_is_gone(self):
         self.assertFalse(hasattr(Root(), "run"))
+
+    def test_add_vars_on_a_class_that_declares_no_unknown(self):
+        u = Undeclared()
+        u.solve(add_vars="x")  # raised KeyError: 'solver.var'
+        self.assertAlmostEqual(u.x, 3.0, places=6)
 
 
 class TestRevertAndCarry(unittest.TestCase):

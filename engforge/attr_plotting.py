@@ -228,7 +228,7 @@ class PlottingMixin:
             pre = f"{pre}.{self.classname}"
 
         if analysis and store_figures is True:
-            imgstore = analysis._stored_plots
+            imgstore = analysis.stored_plots
         elif store_figures == True:
             imgstore = {}  # gotta store somewhere
         elif isinstance(store_figures, dict):

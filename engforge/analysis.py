@@ -52,7 +52,6 @@ class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
         factory=list, validator=make_reporter_check(PlotReporter)
     )
 
-    _stored_plots: dict = attrs.field(factory=dict)
     _uploaded = False
 
     show_plots: bool = attrs.field(default=True)

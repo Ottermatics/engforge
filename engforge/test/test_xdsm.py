@@ -191,7 +191,8 @@ class TestXDSM(unittest.TestCase):
 
 @unittest.skipIf(design_offdesign is None, "the examples are not importable here")
 class TestSpool(unittest.TestCase):
-    """one model, two problems: the unknowns move from the turbine (design) to the compressor"""
+    """one model, two problems: the spool's unknowns switch from the hardware (design) to the
+    operating point (offdesign), and its signals broadcast them to both children"""
 
     def doc(self, combos):
         return design_offdesign.spool(theta=1.0).xdsm(combos=combos)
@@ -202,21 +203,22 @@ class TestSpool(unittest.TestCase):
         self.assertEqual(
             edges(doc),
             {
-                ("solver", "c_turb"): "A_t, S_t",
+                ("solver", "system"): "A_t, S_t",
                 ("system", "solver"): "r_flow, r_shaft",
-                ("c_comp", "c_turb"): "W, PR",
-                ("system", "c_turb"): "theta",
+                ("system", "c_comp"): "N, W",
+                ("system", "c_turb"): "W, theta, A_t, S_t",
+                ("c_comp", "c_turb"): "PR",
             },
         )
         self.assertEqual(doc["workflow"], ["solver", ["system", "c_comp", "c_turb"]])
-        self.assertTrue(doc["optpb"].startswith("over turb.A_t, turb.S_t\n"))
+        self.assertTrue(doc["optpb"].startswith("over A_t, S_t\n"))
         self.assertTrue(doc["optpb"].endswith("unknowns - equations = 0"))
 
     def test_offdesign(self):
         doc = self.doc("offdesign")
-        self.assertEqual(edges(doc)[("solver", "c_comp")], "N, W")
-        self.assertNotIn(("solver", "c_turb"), edges(doc))
-        self.assertTrue(doc["optpb"].startswith("over comp.N, comp.W\n"))
+        self.assertEqual(edges(doc)[("solver", "system")], "N, W")
+        self.assertEqual(edges(doc)[("system", "c_turb")], "W, theta, A_t, S_t")
+        self.assertTrue(doc["optpb"].startswith("over N, W\n"))
 
 
 if __name__ == "__main__":

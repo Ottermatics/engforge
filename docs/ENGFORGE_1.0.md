@@ -1,5 +1,14 @@
 # engforge 1.0 — Design Document
 
+> **Status (2026-12-03).** Landed: immediate mode (the objects hold the state; a problem owns what
+> it changed and undoes it exactly on revert) and the verbs `eval` / `solve` / `search` / `simulate`,
+> each with `revert=` and `carry=` (see [GUIDE.md](GUIDE.md)). Not adopted: the static function
+> scanner, state snapshots, the event bus. Open, and the current work: the problem classes of Part I
+> and the changes of Part IV (signals that broadcast declared unknowns, collection members in a
+> problem, nested solves in compositional order, several holders of one component) and the
+> graph-first organization of **Part XI**: the problem graph maps and routes, problems own state.
+> The idea ledger is [IDEAS.md](IDEAS.md).
+
 *The unified design for engforge 1.0. Parts I–IV are the drawing-board foundation: the update
 cycles our problem classes require, what the current system executes, the measured gap, and the
 minimal engine changes — expressed through existing engforge idioms (decorator marking + combos,
@@ -25,6 +34,7 @@ from `sandbox/cycles/run_probes.py` (P-A … P-H).*
 | VIII | test & evaluation strategy | design |
 | IX | the compiled-graph engine design | design |
 | **X** | **worst-case stress tests & core purpose** — MPC-in-transient, CFD/FEA black boxes | **critical analysis** |
+| **XI** | **graph-first organization** — the graph maps and routes, problems own state | **the direction (2026-12)** |
 
 *Companion: [`SCALING.md`](SCALING.md) — parallel execution (measured feasibility, Ray mapping,
 executor seam), the size problem, and the cloud commercial analysis.*
@@ -492,7 +502,75 @@ engforge-econ / -structures / -thermo, which read/write the public `anything_cha
 #iii). Verified (`test_problem_state`): a value write marks its attr dirty, the checkpoint is a
 `SystemState`, and the listener is removed when the root exits.
 
-### What remains (behavior-changing / cross-repo — focused work per stage)
+### 1.0 ALPHA PASS — LANDED (2026-10)
+
+The four behavior-changing stages and both Part X worst-case validation examples landed in
+priority order, each gated on the full suite. **Green throughout: 183 core, 17 econ, 1 thermo,
+9 examples.** Cross-repo migration was lockstep (no shim).
+
+- **Stage 4 (complete) — retired the tree-walk `anything_changed`.** Monotonic change tokens
+  (`Configuration._change_token` / `_subtree_token`; `mark_changed()` bumps self + ancestors,
+  O(depth) write / O(1) read) replace the flag. `cached_system_property` / `solver_cached` compare
+  a per-property token; run-gating uses `SolveableMixin.tree_changed`; `save_data` dedups on
+  `_last_saved_token`. Deleted `System._anything_changed`/`mark_all_comps_changed`,
+  `TabulationMixin.anything_changed`, the `_anything_changed_` flag. **Writable clock:**
+  `_deactivate_root` restores `system._last_context` to the active parent root, so `system.time`
+  reads the active root's clock (nested-episode clock isolation — the MPC prerequisite). Lockstep:
+  econ `costs.py` → `mark_changed()`, thermo `fluid_material.py` → token compare, structures
+  `structure.py` → `mark_changed()` + `save_data(force=True)`.
+- **Stage 6 (partly RETIRED) — persistent transients.** Kept: the transient inner solve is a
+  single persistent `tr_slvr` context reused per rate eval (was rebuilt per RHS call),
+  bit-equivalent. Removed (2026-11-30): the `@system_property(depends=, opaque=)` escape hatch —
+  it only fed the report-only graph.
+  **REMOVED — the `capture_state`/`apply_state` hooks and `SystemState.opaque`.** They let a
+  component snapshot data it holds outside its fields, but only `SystemState.capture`/`apply` ever
+  consulted them: `diff()` could not see the data, `updated()` shared it between branches,
+  `copy_config_at_state()` dropped it, and restoring it did not invalidate cached properties. No
+  toolbox used them — the two that hold data outside fields (`engforge-structures`: the FEA model;
+  `engforge-econ`: cost tallies) recompute it from fields and call `mark_changed()`. That is the
+  rule now: **state is fields; anything else a component keeps is a cache it re-derives or keys on
+  its inputs.**
+  **REMOVED — `SolveableMixin.solve_locally` + `SolverMixin.local_solve`** (and the subtree prune in
+  `collect_solver_refs`): "local solve" re-rooted a fresh `ProblemExec` + `solve_min` at least twice
+  per parent residual evaluation, cached nothing, and ignored the parent's scope — an inner iterative
+  solve, which makes the outer residual noisy at the inner tolerance and so corrupts the gradient the
+  outer solve estimates (the steady solve is scipy 2-point finite differences — §VII.1, §15.11 — not
+  complex step). It had no consumer anywhere (core examples, sandbox, thermo, structures, econ all
+  grep-clean). Its replacement is one solve narrowed by selection. **Selection closure** — the
+  selected unknowns expanded to whole coincidence classes and whole matched blocks, unselected blocks
+  frozen and reported — is the planned form and is **NOT implemented**: today `slv_vars` name-filters
+  residuals and signals too, so naming only an unknown drops the residual that closes it (pinned in
+  `test_local_solve.py`).
+- **Stage 3b — update collection recurses the whole subtree** (grandchildren now participate).
+  The dependency graph stays an opt-in diagnostic: `cycle_check` is off by default
+  (`'warn'`/`'error'` on request). The BlockPlan structural planner, graph-layer update ordering and
+  the 2026-11 `engforge.problems` kernel were removed 2026-11-30 (archived in `sandbox/attempt1/`).
+- **Stage 5 (partial) — `values()` + `format_columns` untangle landed.** `ProblemExec.values(keys=...)`
+  is the 1.0 live-state inspector (replaces the `data_dict` object surface); `format_columns` is now a
+  pure helper (no system callback). The hard-DROP of `data_dict` + system-object `dataframe` is
+  **deferred** — pure API churn, wide blast radius (plotting, CSV, econ's 22 keyed asserts +
+  `internal_references`, structures `beam_dataframe`), no capability gain. Best done as a focused
+  follow-up at commit time.
+- **Worst-case examples (both CUT — see the rescope).** `examples/aeroelastic_blackbox.py` and
+  `examples/mpc_transient.py` were written to anchor Part X and are cut by the 1.0 corpus audit
+  (the two files are still on disk, untracked, until the deletion is signed off):
+  - *aeroelastic_blackbox* contained **no black box** — both "external solvers" were ~10-line
+    in-file relaxations converging to the closed form, every coupling went through one `update()`
+    with 3 cross-component writes (the deprecated pattern), and its assertions duplicated
+    `test_properties_cache` and `test_graph_cycles.TestOpaqueDepends` (plus the hook tests, removed
+    with the hooks). The declared-dependency seam is tested directly and remains supported. The real black-box
+    anchor is the `engforge-structures`/PyNite integration, which is also the trigger for any
+    opaque-node gradient policy.
+  - *mpc_transient* used engforge only as a `simulate()` subroutine: scipy `minimize_scalar` called
+    directly, 20 hand-stitched episodes with the state carried in a Python variable and re-injected
+    via `X0`, clock restarting each episode — no native nesting at all. `examples/transient_control.py`
+    is the native closed-loop pattern (controller as a Component, one transient, `simulate` sweep).
+    MPC returns when trajectory decision variables exist (Part X names that axis unbuilt).
+
+**Not committed yet** (standing per-action-permission rule): the working tree holds all of the above.
+`NEXT_STEPS_2026-10-18.md` is ready to delete once this pass is committed.
+
+### What remains (behavior-changing / cross-repo — focused work per stage) [SUPERSEDED — see "1.0 ALPHA PASS — LANDED" above]
 
 The additive per-root foundation is complete and green (165 core, 17 econ, 1 thermo, 7 examples).
 The static part of the graph is now computed at **startup**: `TabulationMixin.cls_property_dependencies`
@@ -617,7 +695,9 @@ wrong numbers, **no exception**. **Session isolation without entity duplication 
 failures into silent ones**, which is strictly worse. The invariant to document alongside any
 isolation work is *one entity graph per context*.
 
-The copy mechanism to use is `copy_config_at_state()` (`configuration.py:433`, recursive
+*(2026-12-03: `copy_config_at_state()` was deleted in S1 of Part XI. Nothing called it, and
+`parent`, which it kept, goes in S2. Read the rest of this paragraph as the record of that
+measurement.)* The copy mechanism to use is `copy_config_at_state()` (`configuration.py:433`, recursive
 `attrs.evolve` with an identity map): `B.comp is A.comp` → `False`, mutations do not leak either
 direction, and `B.comp.parent is B` → `True`. **Avoid `clone()`** (`system.py:114`,
 `copy.deepcopy`): `TabulationMixin.__getstate__` (`tabulation.py:53-58`) pops `parent`, so the
@@ -694,7 +774,8 @@ heavy = df[df["motor.mass"] == 4.0]     # 8 rows
 
 Escalation ladder: reach for the explicit `SystemState` tree (VI.1) only when fronts need
 *different sweep grids*; adopt thread-local sessions (option ii) when wall time actually hurts,
-and only together with `copy_config_at_state()` duplicates; fan out to processes only when one
+and only together with per-context duplicates (`copy_config_at_state()` is deleted, see above);
+fan out to processes only when one
 front's run takes seconds, not milliseconds.
 
 ## VI.7 What was NOT verified
@@ -933,6 +1014,11 @@ scaling/perturbation); wall-time at N; model LOC; concept count added.
 ---
 
 # PART IX — The compiled-graph engine design
+
+> **Read Part XI first.** The organization engforge is built around is the graph-first one of
+> Part XI: a networkx map of classes, instances, declarations and combos that validates and routes,
+> with problems owning state. The compiled execution engine below (an immutable Plan, a flat u
+> vector, BlockPlan-driven per-block solvers) is not the direction; its analysis stands as reference.
 
 *The engine that implements Parts I–VIII: everything below compiles the declarations into one
 problem graph (R(u)=0), which is precisely what delivers C1 (topological order), C2 (SCC blocks
@@ -1286,7 +1372,7 @@ or `∂R/∂u` unless they ask.
 | solveable, solver, solver_utils, problem_context | **superseded** by core/ — selection algebra (`combo_filter`, `filter_vals`) ports verbatim as a graph query; ProblemExec exit/checkpoint protocol vocabulary kept, re-based on vector+shadow checkpoints |
 | tabulation, dataframe | **core**, re-based on u-slices ∪ shadow (declared dtypes preserved) |
 | attr_plotting, analysis, reporting | **core** (product feature); Plot/Trace get graph-node handles → compile-time validation |
-| datastores/* | **core** (product feature); fix `datastores/reporting.py:3` broken import; delete pip-install-on-import in `datastores/__init__.py` |
+| datastores/* | **DONE — extracted to `engforge-data`** (removed from core, with the database/google/cloud/distributed extras; re-attaches through the `Result`/`ResultExporter` seam, see `test_result_exporter.py`) |
 | dynamics | **core** — A,B,C,D become exact Jacobian blocks; integrator-as-component |
 | eng/costs | → **engforge-econ** |
 | eng/fluid_material, thermodynamics, pipes | → **engforge-thermo** |
@@ -1536,7 +1622,8 @@ never under-covered).
   needed:** opaque-state checkpoint hooks (`capture_state()` / `apply_state()` the component can
   override) so `SystemState`/`ProblemState` delegate the part they cannot see — or a contract that
   the wrapper is pure-per-eval (re-init from inputs). Without this, episodes and revert silently
-  corrupt external solver state.
+  corrupt external solver state. *(Outcome: the hooks were built, found no consumer, and were
+  removed. The pure-per-eval contract is the rule — see Part V, Stage 6.)*
 - **Per-ref dirty invalidation is a prerequisite, not an optimization.** A CFD eval costs minutes;
   the class-coarse `anything_changed` re-runs it on *any* change anywhere in the tree — catastrophic.
   The black box is the case that makes **Stage 4's per-ref dirty-set replacing the tree-walk flag the
@@ -1561,8 +1648,9 @@ the wrong path (rejected earlier, correctly); the win is orchestration *around* 
 **Add (as few, explicit, bounded primitives — escape hatches, not a new ontology):**
 1. `@system_property(depends=[...], opaque=True)` — declared dependencies for unscannable bodies
    (both cases). The highest-leverage single addition.
-2. Opaque-state checkpoint hooks (`capture_state`/`apply_state`) — delegate the state the framework
-   cannot snapshot (black box).
+2. ~~Opaque-state checkpoint hooks (`capture_state`/`apply_state`) — delegate the state the framework
+   cannot snapshot (black box).~~ *Built, unused, removed: a wrapper's outputs are a function of
+   its fields.*
 3. Component-provided derivatives — a node supplies its Jacobian (CFD adjoint, reduced-model analytic)
    instead of FD (both cases, at scale).
 4. Trajectory / time-expanded decision variables — optimize over a control horizon, not a point (MPC).
@@ -1600,3 +1688,128 @@ it does not belong. These two worst cases are worth building for precisely becau
 discipline, a framework that can *schedule and differentiate coupled black-box and self-solving nodes
 uniformly* is something essentially no open Python tool offers — that is the high-impact prize, and
 also the reason to be ruthless about scope.
+
+---
+
+# PART XI — Graph-first organization (the direction, 2026-12)
+
+*Kevin's direction after the December review. It replaces Part IX's compiled execution engine as
+the organizing idea: the problem graph is a networkx map that validates and routes, and problems own
+the state. Build order and status are tracked in the plan; this part is the design.*
+
+## XI.1 Who owns what
+
+| who | owns |
+|---|---|
+| the problem graph | the **map**: classes, attributes, declarations, combos, instances and how they hold each other; the validation of every inter-component path; the **routing** of events; which open problems each instance is part of |
+| a problem | the **state** of its run: its scope, its change log (what to revert), cache validity, the references it uses, its virtual references, its time (simulation only). All of it is cleaned when it closes: immediate mode |
+| an instance | its own values (immediate mode), and `_problem_refs` while a problem uses it |
+| a component's code | its own fields, properties and declarations. Introspecting another component is the graph's work, never the component's |
+
+## XI.2 Nodes and edges
+
+`engforge/problem_graph.py`: `graph.G` is a `networkx.MultiDiGraph`.
+
+| node | key | made by |
+|---|---|---|
+| class | the class | `@forge` registers it |
+| attribute | (class, name) | the class's attrs fields, `@system_property`s and slots |
+| declaration | (class, name) | Signal (targets split on commas), Solver var / eq / ineq / obj, Time, procedure, Plot, Trace |
+| combo | name, and `*` for every problem | the declarations' tags |
+| instance | a uuid4 integer | construction |
+
+| edge | from → to | meaning |
+|---|---|---|
+| inherits | class → base | subclass scans |
+| has | class → attribute | fields, properties, slots |
+| accepts | slot attribute → class | what a slot may hold |
+| member_type | collection class → class | a collection's `component_type` |
+| declares | class → declaration | what a class declares |
+| names (role) | declaration → attribute | each path a declaration names: **the inter-component validation**. When what a path names depends on what an instance holds (a slot typed by a base class, a collection whose members' class is given per instance), the edge goes to the slot it passes through, with the rest of the path as `rest`. Procedures get none: their I/O is not inferred |
+| tagged | declaration → combo | the combo index: a selection is its combos' in-edges |
+| instance_of | instance → class | membership by class |
+| holds (slot) | instance → instance | parent → child, with any number of parents: a mesh element held by its six neighbours |
+| member (item key) | collection → instance | collection membership |
+
+References are not nodes. Beside `G` the graph keeps indexes: instances by class, declarations by
+combo, the open problems each instance is part of, ancestors and names per structure epoch, and one
+event stamp. networkx is touched when the structure changes and when a problem binds, never on a
+value write.
+
+## XI.3 Events: references drive them, the graph routes them
+
+| event | driver | the graph | each problem the instance is part of |
+|---|---|---|---|
+| value write | `Ref.set_value`; the attrs hook for direct writes | stamps, routes | the innermost logs the old value; all stamp the object and its ancestors |
+| slot write | the slot's reference, or the hook | moves the `holds` edge, routes | grows its scope with the newcomer, rebinds, the innermost logs the old component |
+| membership change | the collection's container | updates `member` edges, routes | as a slot write |
+| construction | the instance | adds the node and its edges | — |
+
+Events are direct calls into the one graph: there is no listener registry.
+
+## XI.4 References per problem
+
+There may be very many instances, so references are only made for what a problem uses. They live
+on the instance while a problem uses it (`_problem_refs`); the problems an instance is part of share
+them, and they go when the last of those problems closes. A key such as `"sub.part.x"` is resolved by
+the graph along the `holds` / `member` edge keys to (instance, name), so any path to an object finds
+the same reference, and a row uses the shortest one.
+
+## XI.5 Signals in a problem: one virtual value
+
+A signal, or a class of field-to-field signals, is one **virtual reference** owned by the problem.
+It has one value, starting at the source's; each pre pass sets it from the source, and setting it
+writes every target. Every target key (and the source key of a field-to-field class) names it. When
+a problem's unknown is a variable of an active signal, the virtual reference is the entry in the x
+array, so the solver moves one value and every target follows. Targets may be comma-separated:
+`Signal.define("comp.W,turb.W", "W")`.
+
+## XI.6 Time
+
+Time exists only in a problem opened by `simulate`: it starts at the transient's t0, the integrator
+advances it, rows record it. `eval`, `solve` and `search` have none, and nothing is left on an object
+when a simulation closes. Open question: how a system reads the time during a simulation (a lookup
+through the graph, a delegated virtual reference declared by the class, or an argument).
+
+## XI.7 Lifecycle, and nested problems whose slots change
+
+1. A problem opens on a root: its scope is what the root reaches, registered with the graph.
+2. It binds: the graph resolves the selected declarations of the scope's classes; the problem makes
+   the references it lacks, its key index and its virtual references.
+3. It runs: writes go through references (or the hook) to the graph, which routes them.
+4. A slot changes inside a nested problem (P2 on `R.sub`, inside P1 on `R`, sets `R.sub.part`): the
+   graph moves the edge and routes the event to P2 and P1. Both grow their scope with the new part,
+   both rebind; P2 logs the old part, which a revert puts back through the same event, and a keep
+   hands to P1. The old part stays in both scopes until they close, so its writes are put back too.
+5. It closes: revert or hand on the log, unregister the scope, drop references no open problem
+   still uses, drop virtual references and time. Nothing of the problem remains on the objects.
+
+## XI.8 Validation (S1, 2026-12-03)
+
+The paths a declaration names (signal target and source, unknown, equation and limit sides,
+objective, integrated state and rate) are checked in three places:
+
+| when | against | outcome |
+|---|---|---|
+| an object is built | what it holds then (`check_declaration`, from each declaration's `class_validate`: signals, solver declarations, integrators) | a path that names nothing or the wrong kind raises a `SchemaError` naming the class, declaration, role and path; a path through an empty slot or collection waits for a problem, since a class defined later may complete it |
+| a problem starts | every object its root reaches, against what each holds (`verify(root)`, once per structure) | the same; a held object of a @forge class that has what a path names is never refused for what its slot's class lacks. Through an empty slot or collection the classes decide: what no registered class can complete is refused by name |
+| on request | the classes alone, as the registered classes stand (`graph.verify()`) | the class findings: a static lint, never what a problem relies on |
+
+The registry holds the latest class of each name (module and qualified name): a class defined
+again, by a notebook cell or a function run again, replaces the one before. Objects of the replaced
+class still work, since problems check objects. The replaced class stays in `G`, marked
+superseded, while a class in the map still accepts or names it. Until S2 maps instances, the map
+and the lint see only the registered classes: two different classes one factory makes under one
+name are linted as one.
+
+A class's verdicts are verified again only when a class that can change them is registered or
+forgotten, a subclass of what the slots on its unsettled paths hold (`graph.watch`). What `resolve`
+gives is kept until the registry changes, and collection classes are not counted as the subclasses
+that may complete a path. A class's schema is kept on the class itself, for as long as the class
+lives.
+
+A plain (not @forge) subclass of a @forge class shows its own properties but not the fields and
+slots it inherits, to the graph and to the references alike. Decorate subclasses with @forge.
+
+Combo and variable names in declarations and selections are names without the spaces around them:
+`combos="flow, design"` is selected by `combos="design"`.

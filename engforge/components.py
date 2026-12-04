@@ -6,7 +6,6 @@ import typing
 from engforge.tabulation import TabulationMixin, system_property
 from engforge.configuration import forge, Configuration
 from engforge.solver import SolveableMixin
-from engforge.properties import class_cache
 from engforge.dynamics import DynamicsMixin
 
 

@@ -38,8 +38,7 @@ change_all_log_levels(30)  # warnings and worse only
 
 import numpy as np
 
-from engforge import System, Component, forge, field, Slot, Solver
-from engforge import events
+from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
 
@@ -117,11 +116,13 @@ class Manifold(System):
         # (a) a child reaching up and across to a sibling
         @forge
         class BadBranch(Component):
+            w: float = field(default=0.0)
             r = Solver.con_eq("parent.pump.head", "w", combos="bad")
 
         # (b) a child naming a sibling slot directly
         @forge
         class BadBranch(Component):
+            w: float = field(default=0.0)
             r = Solver.con_eq("pump.head", "w", combos="bad")
 
         @forge
@@ -130,8 +131,8 @@ class Manifold(System):
             pump: Pump = Slot.define(Pump)
 
         Bad(b=BadBranch(), pump=Pump())
-        # (a) -> AssertionError: invalid parent in parent.pump.head
-        # (b) -> AssertionError: invalid pump in pump.head
+        # (a) -> SchemaError: BadBranch.r: lhs 'parent.pump.head': BadBranch has no slot 'parent'
+        # (b) -> SchemaError: BadBranch.r: lhs 'pump.head': BadBranch has no slot 'pump'
 
     Both messages above are quoted from running it. There is no sideways
     channel: a residual that spans two siblings belongs to their parent.
@@ -154,17 +155,12 @@ class Manifold(System):
     continuity = Solver.con_eq("flow_resid", 0.0, combos="balance")
     head_match = Solver.con_eq("head_resid", 0.0, combos="balance")
 
-    def update(self, parent, *a, **kw):
-        """Broadcast the parent's unknowns down to the children.
-
-        This is the only channel today for sharing an unknown across siblings,
-        and it is called by the solver on every residual evaluation. Keep it
-        idempotent — pure assignment, no accumulators, no counters. The engine
-        makes no promise about how many times it runs per solve.
-        """
-        for b in self.branches.data.values():
-            b.dP = self.dP
-        self.pump.w = self.w_total
+    # The broadcast of the parent's unknowns down to the children, declared.
+    # A path through the collection names that field on EVERY branch, members
+    # appended later included. Untagged, so part of every problem; applied
+    # before every evaluation, whatever the solver moved.
+    s_dP = Signal.define("branches.dP", "dP")
+    s_w = Signal.define("pump.w", "w_total")
 
     @system_property
     def branch_flow_sum(self) -> float:
@@ -199,28 +195,29 @@ def exact_balance(Ks, dp0, kf):
 def residual_norm(man):
     """||(flow_resid, head_resid)||, with the children synced first.
 
-    Calling update() by hand is what makes the *before* number honest: without
-    it the children still hold whatever they were last handed, and you would be
+    An ``eval`` applies the signals before it records the residuals, then puts
+    the system back. That is what makes the *before* number honest: without it
+    the children still hold whatever they were last handed, and you would be
     measuring a residual of a state the system is not actually in.
     """
-    man.update(None)
-    return float(np.hypot(man.flow_resid, man.head_resid))
+    row = man.eval().dataframe.iloc[0]
+    return float(np.hypot(row["flow_resid"], row["head_resid"]))
 
 
 def solve_balance(man):
     """turn on the "balance" combo and leave the answer on the object.
 
     ``combos="balance"`` selects both declare_vars and both con_eqs in one
-    shot. ``revert_last`` / ``revert_every`` off means the solved state STAYS
-    on the instance, which is what you want when the solve is the deliverable
-    rather than one point of a sweep.
+    shot. ``solve`` keeps the solved state on the instance (``revert=True``
+    would put it back), which is what you want when the solve is the
+    deliverable rather than one point of a sweep.
 
     Returns the output dict: ``["Xans"]`` is the solved unknowns, ``["ans"]``
     is the raw scipy OptimizeResult (nfev / nit / success).
     """
     # engforge writes one progress "." to stdout per run; give it a label
     print("  solving            ", end="", flush=True)
-    res = man.run(combos="balance", slv_vars="*", revert_last=False, revert_every=False)
+    res = man.solve(combos="balance", slv_vars="*")
     print()
     return res["output"][0]
 
@@ -302,22 +299,16 @@ if __name__ == "__main__":
     # ----------------------------------------------------------------------
     # ACT 3 - someone taps the header for an instrument line. The network grows
     # by one leg; the solver declarations do not change at all. Two unknowns
-    # before, two unknowns after. And the append announces itself on the event
-    # bus, so machinery that caches a problem graph can know it went stale.
+    # before, two unknowns after. The next problem rebuilds its references for
+    # the new member by itself, and the broadcast reaches the new leg.
     # ----------------------------------------------------------------------
     print("\n=== ACT 3 - append a branch; the problem grows, the code does not ===")
 
     n_before = len(bl.data)
     before_props = len(man.system_references(recache=True)["properties"])
-    seen = []
-    with events.watch(
-        events.COLLECTION_CHANGED,
-        lambda coll, key, item: seen.append((type(coll).__name__, key, item.K)),
-    ):
-        bl["tap"] = Branch(K=36.0)  # a small, very restrictive instrument tap
+    bl["tap"] = Branch(K=36.0)  # a small, very restrictive instrument tap
     after_props = len(man.system_references(recache=True)["properties"])
 
-    print(f"  COLLECTION_CHANGED {seen}")
     print(f"  branches           {n_before} -> {len(bl.data)}")
     print(f"  tabulated props    {before_props} -> {after_props}")
 
@@ -393,7 +384,6 @@ if __name__ == "__main__":
     print(f"  act 2  frame closure {closure:.3e}  (< 1e-6)")
 
     # ACT 3: the append changed the network, not the declarations.
-    assert seen == [("Branches", "tap", 36.0)], f"COLLECTION_CHANGED payload {seen}"
     assert after_props == before_props + 1, f"{before_props} -> {after_props}"
     assert len(bl.data) == n_before + 1, "the collection did not grow"
     unknowns = sorted(xans4)

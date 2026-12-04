@@ -24,11 +24,11 @@ requires-python = ">=3.9"
 # Minimal "problem-response" core deps only. Non-core concerns (plotting, data,
 # google, distributed) live in optional extras / downstream packages. Dropped as
 # unused: arrow, jupyter, scikit-learn, tabulate, networkx-query, methodtools.
-# networkx dropped with problem_graph.py (1.0: the static dependency graph is gone).
 # matplotlib + seaborn moved to the [viz] extra.
 dependencies = [
     "attrs~=23.2.0",
     "deepdiff>=6.3.1",
+    "networkx>=2.8",
     "numpy>=1.24.3,<2",
     "scipy",
     "pandas>=2.1,<2.2",

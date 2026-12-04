@@ -210,6 +210,16 @@ class TestPoints(unittest.TestCase):
         self.assertEqual(s.cells.current.v, 2.0)
         self.assertEqual(s.eval().dataframe["cur"].tolist(), [2.0, 3.0])
 
+    def test_a_collection_set_to_one_at_a_time_after_a_verb(self):
+        # the holder kept the collections it goes through one at a time from its first verb, and
+        # `wide` is not a field: the second verb still saw every member in one row
+        s = Wide(cells=Cells(), cell=Cell())
+        for key, v in (("p", 1.0), ("q", 2.0)):
+            s.cells[key] = Cell(v=v)
+        self.assertEqual(len(s.eval().dataframe), 1)
+        s.cells.wide = False
+        self.assertEqual(s.eval().dataframe["cells.v"].tolist(), [1.0, 2.0])
+
 
 class TestBuilds(unittest.TestCase):
     def test_solving_after_a_swap_by_hand(self):

@@ -13,6 +13,7 @@ Types:
 """
 
 from collections import UserDict, UserList
+from engforge import configuration
 from engforge.components import Component
 from engforge.attr_slots import Slot
 from engforge.configuration import forge
@@ -42,7 +43,6 @@ class iter_tkn:
 class ComponentIter(Component):
     """Iterable components are designed to eval a large selection of components either one-by-one or all at once at the system level depending on if `wide` property is set."""
 
-    _ref_cache: dict = None
     _item_refs: dict = None
 
     wide: bool = True
@@ -50,9 +50,15 @@ class ComponentIter(Component):
     # what holds the components
     data: iter
 
-    # current item keu, non table type, this triggers `anything_changed` in `system._iterate_component()`
+    # the active item's key when not wide: it decides which item's references the system sees
     current_item: iter_tkn = attr.ib(factory=lambda: None, hash=False, eq=False)
-    _first_item_key: iter_tkn
+    _structural_fields = ("current_item",)
+
+    @property
+    def _first_item_key(self):
+        """the key of the first member as the collection is now"""
+        for key, item in self._item_gen():
+            return key
 
     @property
     def current(self):
@@ -61,27 +67,53 @@ class ComponentIter(Component):
             return self.data
         else:
             if self.current_item is None:
-                if not hasattr(self, "_first_item_key"):
-                    next(self._item_gen())
                 return self.data[self._first_item_key]
             return self.data[self.current_item]
 
     def _item_gen(self):
         for key, item in self.data.items():
-            if not hasattr(self, "_first_item_key"):
-                self._first_item_key = key
             yield key, item
 
-    def __setitem__(self, key, value):
-        from engforge import events
-
+    def _check(self, member):
         assert isinstance(
-            value, self.component_type
-        ), f"{value} is not of type: {self.component_type}"
-        super().__setitem__(key, value)
+            member, self.component_type
+        ), f"{member} is not of type: {self.component_type}"
+
+    def __setitem__(self, key, value):
+        self._check(value)
+        return self._mutating(lambda: super(ComponentIter, self).__setitem__(key, value))
+
+    def __delitem__(self, key):
+        return self._mutating(lambda: super(ComponentIter, self).__delitem__(key))
+
+    # Membership: every change goes through `_mutating`
+    @property
+    def _members(self):
+        """the container of the members; set (a revert puts the old one back), it is announced as
+        a structure change"""
+        return self.data
+
+    @_members.setter
+    def _members(self, value):
+        self.data = value
         self.reset()
-        # a collection member changed — structural change event
-        events.emit_collection_changed(self, key, value)
+        configuration.structure_changed(self)
+        self.mark_changed()
+
+    def _mutating(self, change):
+        """run `change` (it changes the members): an open problem keeps the membership it had (a
+        revert puts it back), what holds this collection reaches the new members at once, and
+        problems rebuild their references"""
+        configuration.log_old(self, "_members", type(self.data)(self.data))
+        before = set(map(id, configuration.members_of(self)))
+        out = change()
+        self.reset()
+        configuration.structure_changed(self)
+        for member in configuration.members_of(self):
+            if id(member) not in before:
+                configuration.structure_changed(self, member)
+        self.mark_changed()
+        return out
 
     def reset(self):
         # reset reference cache
@@ -181,7 +213,6 @@ class ComponentDict(ComponentIter, UserDict):
 
     # tabulate_depth:int = attrs.field(default=1) #TODO: impement this
 
-    _ref_cache: dict = None
 
     # Dict Setup
     def __on_init__(self):
@@ -192,6 +223,14 @@ class ComponentDict(ComponentIter, UserDict):
 
     def __repr__(self) -> str:
         return str(self)
+
+    def __ior__(self, other):
+        """`|=` writes `data` directly: it goes through `_mutating` like every other change"""
+        other = other.data if isinstance(other, UserDict) else other
+        for member in dict(other).values():
+            self._check(member)
+        self._mutating(lambda: UserDict.__ior__(self, other))
+        return self
 
 
 @forge
@@ -206,25 +245,50 @@ class ComponentIterator(ComponentIter, UserList):
 
     def _item_gen(self):
         for i, item in enumerate(self.data):
-            if not hasattr(self, "_first_item_key"):
-                self._first_item_key = i
             yield i, item
 
     def _item_key(self, itkey, item):
         return f"{self.component_type.__name__.lower()}.{itkey}"
 
+    # UserList changes `data` directly: every change goes through `_mutating`, members typed
     def append(self, item):
-        """typed append that resets reference caches and emits a
-        collection-changed event (the raw UserList.append bypassed both —
-        a verified defect)"""
-        from engforge import events
+        self._check(item)
+        return self._mutating(lambda: UserList.append(self, item))
 
-        assert isinstance(
-            item, self.component_type
-        ), f"{item} is not of type: {self.component_type}"
-        super().append(item)
-        self.reset()
-        events.emit_collection_changed(self, len(self.data) - 1, item)
+    def insert(self, i, item):
+        self._check(item)
+        return self._mutating(lambda: UserList.insert(self, i, item))
+
+    def extend(self, other):
+        items = list(other)
+        for item in items:
+            self._check(item)
+        return self._mutating(lambda: UserList.extend(self, items))
+
+    def __iadd__(self, other):
+        self.extend(other)
+        return self
+
+    def __setitem__(self, i, item):
+        for each in item if isinstance(i, slice) else (item,):
+            self._check(each)
+        return self._mutating(lambda: UserList.__setitem__(self, i, item))
+
+
+def _mutator(name):
+    """a UserList method that changes the members, through `_mutating`"""
+    method = getattr(UserList, name)
+
+    def change(self, *args, **kw):
+        return self._mutating(lambda: method(self, *args, **kw))
+
+    change.__name__ = name
+    change.__doc__ = method.__doc__
+    return change
+
+
+for _name in ("pop", "remove", "clear", "reverse", "sort", "__delitem__", "__imul__"):
+    setattr(ComponentIterator, _name, _mutator(_name))
 
     # def __setitem__(self, key, value):
     #     assert isinstance(value,self.component_type)

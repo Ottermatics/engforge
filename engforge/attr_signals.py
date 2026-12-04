@@ -30,7 +30,8 @@ class SignalInstance(AttributeInstance):
 
     def compile(self, **kwargs):
         self.source = self.system.locate_ref(self.signal.source)
-        self.target = self.system.locate_ref(self.signal.target)
+        # a target through a collection is that field on every member (a RefFan)
+        self.target = self.system.locate_ref(self.signal.target, members=True)
         self.system.debug(f"SIGNAL| setting {self.target} with {self.source}")
 
     def apply(self):
@@ -68,10 +69,16 @@ class Signal(ATTR_BASE):
     config_cls: "System"
     attr_prefix = "SIGNAL"
     instance_class = SignalInstance
+    #: defined with combos=: on when one of them is selected, and in the default problem ("default"
+    #: and "signals" are always among a signal's combos). Untagged: part of every problem
+    tagged = False
 
     @classmethod
     def define(cls, target: str, source: str, mode="pre", **kw):
-        """taking a component or system class as possible input valid input is later validated as an instance of that class or subclass"""
+        """taking a component or system class as possible input valid input is later validated as an instance of that class or subclass
+
+        Without ``combos=`` the signal is part of every problem, like an untagged procedure; with
+        ``combos=`` it is on when one of them is selected, and in the default problem."""
         assert mode in VALID_MODES, f"invalid mode: {mode}"
 
         active = kw.get("active", True)
@@ -87,6 +94,7 @@ class Signal(ATTR_BASE):
             target=target,
             source=source,
             active=active,
+            tagged=combos is not None,
             combos=cls.process_combos(combos, combo_dflt, combo_dflt),
             default_options=cls.default_options.copy(),
         )
@@ -96,23 +104,13 @@ class Signal(ATTR_BASE):
         new_sig = cls._setup_cls(new_name, new_dict)
         return new_sig
 
-    # FIXME: move to
     @classmethod
     def class_validate(cls, instance, **kwargs):
-        from engforge.properties import system_property
+        """the target must be an attrs field and the source a field or a property, through what
+        the object being built holds (problem_graph.check_declaration)"""
+        from engforge.problem_graph import graph
 
-        system = cls.config_cls
-
-        var_type = system.locate(cls.target)
-        if var_type is None:
-            raise Exception(f"target not found: {cls.target}")
-        assert isinstance(
-            var_type, attrs.Attribute
-        ), f"bad var {cls.target} not attribute: {var_type}"
-
-        driv_type = system.locate(cls.source)
-        if driv_type is None:
-            raise Exception(f"source not found: {cls.source}")
+        graph.check_declaration(instance, cls)
 
 
 # Support Previous API

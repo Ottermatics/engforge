@@ -4,6 +4,7 @@ Additionally the Solver attribute is defined to add complex behavior to a system
 """
 
 import attrs
+import inspect
 import uuid
 import numpy
 from contextlib import contextmanager
@@ -224,6 +225,15 @@ class Solver(ATTR_BASE):
     active: bool
     instance_class = SolverInstance
 
+    @classmethod
+    def class_validate(cls, instance, **kwargs):
+        """an unknown must be an int or float field, the sides of an equation or a limit and an
+        objective fields or properties, through what the object being built holds
+        (problem_graph.check_declaration)"""
+        from engforge.problem_graph import graph
+
+        graph.check_declaration(instance, cls)
+
     @staticmethod
     def procedure(fn=None, *, combos=None, mode="pre"):
         """Tag a method as a procedure: code a component runs as part of every evaluation.
@@ -241,6 +251,22 @@ class Solver(ATTR_BASE):
         tags = (ATTR_BASE.process_combos(combos) if combos is not None else None, mode)
 
         def mark(f):
+            # the problem calls it with self alone: say so where it is defined, not at every evaluation
+            params = list(inspect.signature(f).parameters.values())
+            positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            takes_self = bool(params) and (
+                params[0].kind in positional or params[0].kind is inspect.Parameter.VAR_POSITIONAL
+            )
+            required = [
+                p.name
+                for p in params[1:]
+                if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+            ]
+            if not takes_self or required:
+                raise TypeError(
+                    f"procedure {f.__qualname__} must take no arguments besides self"
+                    + (f"; it requires {required}" if required else "")
+                )
             setattr(f, PROCEDURE_ATTR, tags)
             return f
 
@@ -383,47 +409,13 @@ class Solver(ATTR_BASE):
 
     # TODO: add minimize / maximize / objective options
 
-    @classmethod
-    def class_validate(cls, instance, **kwargs):
-        from engforge.properties import system_property
-
-        system = cls.config_cls
-
-        # TODO: normalize references to ref or constant here
-        # TODO: add a check for the solver to be a valid solver type
-
-        if cls.slvtype == "var":
-            var_type = system.locate(cls.var)
-            if var_type is None:
-                raise Exception(f"var not found: {cls.var}")
-            assert isinstance(
-                var_type, attrs.Attribute
-            ), f"bad var {cls.var} not attribute: {var_type}"
-            assert var_type.type in (
-                int,
-                float,
-            ), f"bad var {cls.var} not numeric"
-
-        elif cls.slvtype in ["ineq", "eq"]:
-            driv_type = system.locate(cls.lhs)
-            if driv_type is None:
-                raise Exception(f"LHS not found: {cls.lhs}")
-            assert isinstance(
-                driv_type, system_property
-            ), f"bad LHS {cls.lhs} type: {driv_type}"
-            if cls.rhs is not None:
-                driv_type = system.locate(cls.rhs)
-                if driv_type is None:
-                    raise Exception(f"RHS not found: {cls.rhs}")
-                assert isinstance(
-                    driv_type, system_property
-                ), f"bad RHS {cls.rhs} type: {driv_type}"
-
-        else:
-            raise Exception(f"bad slvtype: {cls.slvtype}")
+    # what a declaration names (an unknown is an int or float field; an equation's sides, a limit
+    # and an objective name fields or properties) is checked when the object is built
+    # (class_validate) and when a problem starts (engforge.problem_graph.ProblemGraph.verify)
 
     @classmethod
     def create_instance(cls, system: "System") -> SolverInstance:
+        cls.class_validate(instance=system)
         return SolverInstance(cls, system)
 
     @classmethod

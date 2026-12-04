@@ -25,42 +25,8 @@ class EngAttr(LoggingMixin):
 log = EngAttr()
 
 
-def get_attributes_of(cls, subclass_of: type = None, exclude=False):
-    choose = issubclass
-    if exclude:
-        choose = lambda ty, type_set: not issubclass(ty, type_set)
-
-    if subclass_of is None:
-        subclass_of = ATTR_BASE
-
-    # This handles the attrs class before or after compilation
-    attrval = {}
-    if "__attrs_attrs__" in cls.__dict__:  # Handle Attrs Class
-        for k, v in attrs.fields_dict(cls).items():
-            if isinstance(v.type, type) and choose(v.type, subclass_of):
-                attrval[k] = v
-
-    # else:  # Handle Pre-Attrs Class
-    # FIXME: should this run first?
-    for k, v in cls.__dict__.items():
-        if isinstance(v, type) and choose(v, subclass_of):
-            attrval[k] = v
-
-    return attrval
-
-
 class AttributedBaseMixin(LoggingMixin):
     """A mixin that adds the ability to configure all engforge.core attributes of a class"""
-
-    # Auto Configuration Methods
-    @classmethod
-    def collect_all_attributes(cls):
-        """collects all the attributes for a system"""
-        out = {}
-        for base_class in ATTR_BASE.subclasses():
-            nm = base_class.__name__.lower()
-            out[nm] = base_class.collect_cls(cls)
-        return out
 
     def collect_inst_attributes(self, **kw):
         """collects all the attributes for a system"""
@@ -91,10 +57,6 @@ class AttributedBaseMixin(LoggingMixin):
         return attrval
 
     # Attribute Methods
-    @property
-    def attrs_fields(self) -> set:
-        return set(attr.fields(self.__class__))
-
     @classmethod
     def _extract_type(cls, typ):
         """gathers valid types for an attribute.type"""

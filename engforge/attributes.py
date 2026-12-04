@@ -84,14 +84,16 @@ class ATTR_BASE(attrs.Attribute):
     # Activation & Combo Selection Functionality
     @classmethod
     def process_combos(cls, combos, default=None, add_combos=None):
+        """the combos a declaration is tagged with: a comma separated string or a list of names,
+        without the spaces around them (a selection reads its names the same way)"""
         if isinstance(combos, str):
             if "*" in combos:
                 raise KeyError("wildcard (*) not allowed in combos!")
-            out = combos.split(",")
+            out = [c.strip() for c in combos.split(",")]
         elif isinstance(combos, list):
             if any(["*" in c for c in combos]):
                 raise KeyError("wildcard (*) not allowed in combos!")
-            out = combos
+            out = [c.strip() for c in combos]  # (a new list: the caller's is not extended)
         else:
             out = []
 
@@ -156,7 +158,7 @@ class ATTR_BASE(attrs.Attribute):
 
     @classmethod
     def class_validate(cls, instance, **kwargs):
-        """validates onetime A method to validate the kwargs passed to the define method"""
+        """validates the declaration against the class of the object being built"""
         pass
 
     @classmethod
