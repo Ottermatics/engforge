@@ -150,8 +150,6 @@ class _MemberList(list):
 class ComponentIter(Component):
     """Iterable components are designed to eval a large selection of components either one-by-one or all at once at the system level depending on if `wide` property is set."""
 
-    _item_refs: dict = None
-
     # the active item's key when not wide: it decides which item's references the system sees
     current_item: iter_tkn = attr.ib(factory=lambda: None, hash=False, eq=False)
     _structural_fields = ("current_item",)
@@ -187,6 +185,8 @@ class ComponentIter(Component):
         else:
             list.__setitem__(box, slice(None), items)
 
+    # FIXME(points-language): `wide` as a STORED collection flag migrates to the problem input
+    # `iter=`/`iterfilter=` (one-at-a-time becomes a property of the problem). docs/IDEAS.md §10.
     @property
     def wide(self) -> bool:
         """every member's references in the row (True), or one member at a time (False)"""
@@ -198,7 +198,6 @@ class ComponentIter(Component):
         if old != value:
             configuration.log_old(self, "wide", old)  # a revert puts it back
             self.__dict__["_wide"] = value
-            self._prv_internal_references = self._item_refs = None  # what it reports changes
             configuration.structure_changed(self)
             self.mark_changed()
 
@@ -246,8 +245,7 @@ class ComponentIter(Component):
             self.__dict__["_data"] = self._container(self, value)
         else:
             self._fill(box, dict(value) if isinstance(box, dict) else list(value))
-        # what it reports changes; the member it was on is put back by its own log entry
-        self._prv_internal_references = self._item_refs = None
+        # (the member it was on is put back by its own log entry)
         configuration.structure_changed(self)
         self.mark_changed()
 
@@ -281,90 +279,44 @@ class ComponentIter(Component):
         return self.__copy__()
 
     def reset(self):
-        # reset reference cache
-        self._prv_internal_references = None
-        self._item_refs = None
         self.current_item = None
 
     def _item_key(self, itkey, item):
         """override this to customize data access to self.data or other container name"""
         return itkey
 
-    # TODO: way to update internal references in problem, do on update()?
-    @property
-    def _internal_references(self) -> dict:
-        """considers wide format to return active references"""
-        if self.wide:
-            return self._prv_internal_references
-        else:
-            if self.current_item is None:
-                return self._item_refs[self._first_item_key]
-            return self._item_refs[self.current_item]
-
     def comp_references(self, **kw):
-        """Returns this components global references"""
+        """the references to the collection's own fields and properties, by name"""
         out = {}
         out["attributes"] = at = {}
         out["properties"] = pr = {}
 
         for key in self.system_properties_classdef():
-            pr[key] = Ref(self, key, True, False)
+            pr[key] = graph.ref(self, key)
 
         for key in self.input_fields():
-            at[key] = Ref(self, key, False, True)
+            at[key] = graph.ref(self, key)
 
         return out
 
     def internal_references(self, recache=False, numeric_only=False):
-        """lists the this_name.comp_key.<attr/prop key>: Ref format to override data_dict"""
-
-        if (
-            recache == False
-            and hasattr(self, "_prv_internal_references")
-            and self._prv_internal_references
-        ):
-            return self._internal_references
-
-        keeprefcopy = lambda d: {k: {**c} for k, c in d.items()}
-
-        out = keeprefcopy(self.comp_references())
-        at = out["attributes"]  # = at = {}
-        pr = out["properties"]  # = pr = {}
-        _item_refs = {}
-
-        for itkey, item in self._item_gen():
-            it_base_key = self._item_key(itkey, item)
-
-            _item_refs[itkey] = ir = keeprefcopy(self.comp_references())
-            atr = ir["attributes"]  # = atr = {}
-            prr = ir["properties"]  # = prr = {}
-
-            # set property refs
-            for key in item.system_properties_classdef():
-                k = f"{it_base_key}.{key}"
-                rc = Ref(item, key, True, False)
-                pr[k] = rc
-                prr[key] = rc
-
-            # set attr refs
-            if numeric_only:
-                for key in item.numeric_fields():
-                    k = f"{it_base_key}.{key}"
-                    ri = Ref(item, key, False, True)
-                    at[k] = ri
-                    atr[key] = ri
-
-            else:
-                for key in item.input_fields():
-                    k = f"{it_base_key}.{key}"
-                    ri = Ref(item, key, False, True)
-                    at[k] = ri
-                    atr[key] = ri
-
-        # cache the references
-        self._prv_internal_references = out
-        self._item_refs = _item_refs
-        return self._internal_references
+        """the collection's own references; one at a time (not wide), also the current member's
+        under the bare names, a member's name taking the place of the collection's own. A wide
+        collection's members are parts of the problem themselves (binding.parts): each reports its
+        own, under ``key.``"""
+        out = self.comp_references()
+        at, pr = out["attributes"], out["properties"]
+        if self.wide:
+            return out
+        key = self.current_item if self.current_item is not None else self._first_item_key
+        members = [("", self.data[key])] if key is not None else []
+        for pre, item in members:
+            for name in item.system_properties_classdef():
+                pr[f"{pre}{name}"] = graph.ref(item, name)
+            fields = item.numeric_fields() if numeric_only else item.input_fields()
+            for name in fields:
+                at[f"{pre}{name}"] = graph.ref(item, name)
+        return out
 
     def __hash__(self):
         return hash(id(self))

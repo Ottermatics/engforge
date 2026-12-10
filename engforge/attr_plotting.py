@@ -292,7 +292,9 @@ class PlotInstance(AttributeInstance):
         self.plot_cls = plot_cls
         self.system = system
 
-        _sys_refs = self.system.system_references()
+        from engforge.binding import bind_records
+
+        _sys_refs = bind_records(self.system)
         sys_refs = {k: v for atr, grp in _sys_refs.items() for k, v in grp.items()}
 
         diff = set()
@@ -419,9 +421,11 @@ class PlotBase(ATTR_BASE):
 
     @classmethod
     def validate_plot_args(cls, system: "System"):
-        """Checks system.system_references that cls.plot_vars exists"""
+        """checks that cls.plot_vars are recorded names of the system (binding.bind_records)"""
+        from engforge.binding import bind_records
+
         log.info(f"validating: {system}")
-        sys_ref = system.system_references()
+        sys_ref = bind_records(system)
         attr_keys = set(sys_ref["attributes"].keys())
         prop_keys = set(sys_ref["properties"].keys())
         valid = attr_keys.union(prop_keys)

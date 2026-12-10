@@ -1029,6 +1029,18 @@ kitchen are ready, multipoint waits on its optimizer's accuracy (see the table).
 (dependency-ordered signal passes iterated to tolerance, a root solver for square equation sets,
 lift) follow.
 
+**Update 2026-12-10 — C1/C2 landed; the board is 11 of 11 (the 1.0 acceptance bar).** The "needs"
+column above is superseded: **C1** iterates a coupled signal loop to a fixed point (contraction, not
+a fixed pass cap) → `fixed_point` ready; **C2-root** solves a square equation set with
+`scipy.optimize.root` → `spool` off-design and every square balance to machine precision (and
+`fixed_point`'s 1-unknown design, so it needed only C1); **C2-tol** solves a single-unknown
+unconstrained smooth objective gradient-free (Nelder-Mead) → `multipoint`; **C2-lift** promotes a
+child's unknown into the enclosing solve (`lift="control.ki"`) → `control_gains`' kp-global /
+ki-scheduled case runs as one search instead of three nested solves per candidate. The one mode NOT
+built is `couple` (a coupling signal taken as an equation rather than iterated); `fixed_point`
+iterates instead. Gated on Python 3.9–3.12, all uncommitted. The method is chosen from the problem's
+shape; see `docs/GUIDE.md` "How a solve is solved".
+
 **The reference problems behind the classes** (answers now in the tests): 2×2 spool balance with
 design/off-design partitions (2); two-discipline fixed point at ρ = 0.9025, fixed point (20, 20)
 (3); 1-D conduction vs the linear profile (4); a 3-site weighted design with a hand-computed optimum

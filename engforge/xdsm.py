@@ -37,6 +37,7 @@ def xdsm(system, path=None, **selection) -> dict:
     from engforge.problem_context import ProblemExec, slv_dflt_options, dflt_parse_kw
     from engforge.problem_context import refuse_removed_options
     from engforge.problem_graph import graph
+    from engforge.binding import bind, declaring
     from engforge.solver_utils import filter_combos
 
     graph.verify(system)  # what the declarations name, as a problem on it would check
@@ -65,11 +66,12 @@ def xdsm(system, path=None, **selection) -> dict:
     slv_kw = ProblemExec.get_extra_kws(dict(options), slv_dflt_options)
     dxdt = slv_kw.get("dxdt")
     # the declarations follow the components in the slots now, as a problem's build makes them
-    for _, conf in graph.walk(system, members=False):
+    for _, conf in declaring(system):
         for kind in ("signals", "solvers", "transients"):
             for inst in (getattr(conf, kind, None) or {}).values():
                 inst.compile()
-    refs = system.solver_vars(check_dynamics=dxdt is not None and dxdt is not False, **slv_kw)
+    dynamics = dxdt is not None and dxdt is not False
+    refs = bind(system, slv_kw, check_dynamics=dynamics, records=False).solver
     procedures = [
         name
         for name, (fn, combos, mode) in system.collect_procedures().items()
@@ -87,7 +89,9 @@ def _document(system, refs, procedures, swept) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
     from engforge.problem_graph import graph
 
-    for prefix, conf in graph.walk(system, members=False):
+    from engforge.binding import parts
+
+    for prefix, conf in parts(system):
         paths.setdefault(id(conf), prefix[:-1])
 
     def owner(ref):
@@ -117,14 +121,23 @@ def _document(system, refs, procedures, swept) -> dict:
 
     def edge(a, b, name):
         if a is not None and b is not None:
-            edges.setdefault((a, b), []).append(name)
+            names = edges.setdefault((a, b), [])
+            if name not in names:
+                names.append(name)
+
+    def reads(ref):
+        """what `ref` reads: the references of an expression (`RSS(p1, cfg.y)`), else itself"""
+        return getattr(getattr(ref, "key", None), "refs", None) or (ref,)
 
     for inst in unknowns.values():
         edge(driver, node(owner(inst.var)), inst.var.key)
     for name, inst in list(equations.items()) + list(limits.items()):
-        edge(node(owner(inst.lhs)), driver, name)
+        for side in (inst.lhs, getattr(inst, "rhs", None)):
+            for ref in reads(side):
+                edge(node(owner(ref)), driver, name)
     for name, inst in objectives.items():
-        edge(node(owner(inst.obj_ref)), driver, name)
+        for ref in reads(inst.obj_ref):
+            edge(node(owner(ref)), driver, name)
     for sig in attrs.get("signal.signal", {}).values():
         src, tgt = getattr(sig, "source", None), getattr(sig, "target", None)
         if src is not None and tgt is not None:

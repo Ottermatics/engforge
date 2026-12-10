@@ -32,6 +32,33 @@ class Mini(System):
         return (self.a - self.c) ** 2 + (self.g - 2.0 * self.c) ** 2
 
 
+@forge
+class Leg(Component):
+    v: float = field(default=0.0)
+    tune = Solver.declare_var("v", combos="opt")
+    tune.add_var_constraint(-50.0, "min", combos="opt")
+    tune.add_var_constraint(50.0, "max", combos="opt")
+
+
+@forge
+class Pair(System):
+    """two components that share a field name `v`, so lifting both (`lift="hi.v,lo.v"`) is two
+    unknowns of one field name on different components — each must stay its own unknown"""
+
+    a: float = field(default=0.0)
+    c: float = field(default=1.0)
+    hi: Leg = Slot.define(Leg)
+    lo: Leg = Slot.define(Leg)
+
+    tune_a = Solver.declare_var("a", combos="opt")
+    tune_a.add_var_constraint(-50.0, "min", combos="opt")
+    tune_a.add_var_constraint(50.0, "max", combos="opt")
+
+    @system_property
+    def q(self) -> float:
+        return (self.a - self.c) ** 2 + (self.hi.v - 2.0 * self.c) ** 2 + (self.lo.v - 3.0 * self.c) ** 2
+
+
 class TestLift(unittest.TestCase):
     def test_a_lifted_unknown_is_solved_per_child_in_one_outer_solve(self):
         m = Mini()

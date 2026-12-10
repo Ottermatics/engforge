@@ -35,7 +35,7 @@ with signals, so whichever partition is unknown, the children see it:
     s_PR = Signal.define("turb.PR", "comp.PR") # the turbine sees the compressor
 
 One class. One residual set. Two unknown partitions. That is the turbomachinery
-cycle-deck workflow, and it works today.
+cycle-deck workflow.
 
 The physics (nondimensional, inlet conditions normalized to 1):
 

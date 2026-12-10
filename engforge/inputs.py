@@ -85,12 +85,15 @@ def expand_point_factors(singles: dict, groups: list, sequence: list = None):
     insertion order, matching legacy ordering exactly when no groups exist),
     then groups in declaration order; the last factor varies fastest and
     ``sequence`` rows are the innermost factor, OVERRIDING colliding keys
-    (legacy ``_iterate_input_matrix`` semantics).
+    (what ``Problem._points`` runs).
 
     :param singles: {key: [values]} — each key one factor (insertion order)
     :param groups:  [(subkeys, rows)] — each group ONE factor of zipped rows
     :param sequence: list of override dicts (or None/[] -> one empty row)
     """
+    # TODO(points-language): this eager product is where the points iteration language
+    # (outer/inner/filter/map, grouped iteration, sub_search) will compose; its result is a
+    # lazy stream of points, not a materialized list. Defined in docs/IDEAS.md §10.
     factors = []
     for k, vals in singles.items():
         factors.append([{k: v} for v in vals])

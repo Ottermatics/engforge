@@ -56,7 +56,7 @@ log = SystemsLog()
 class System(SolverMixin, SolveableInterface, PlottingMixin, GlobalDynamics):
     """A system defines SlotS for Components, and data flow between them using SignalS
 
-    The system records all attribues to its subcomponents via system_references with scoped keys to references to set or get attributes, as well as observe system properties. These are cached upon first access in an instance.
+    The system records all attribues to its subcomponents (binding.bind) with scoped keys to references to set or get attributes, as well as observe system properties. These are cached upon first access in an instance.
 
     The table is made up of these system references, allowing low overhead recording of systems with many variables.
 

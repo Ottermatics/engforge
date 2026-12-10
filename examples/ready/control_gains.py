@@ -24,9 +24,9 @@ What changed from today's interface:
 - No procedure runs a nested verb, and nothing outside the engine solves.
 
 The global search runs 3 simulates per candidate; a 10 s transient takes about 0.6 s (51 rows at
-dt 0.2), so its test takes 2.5 minutes. The kp-global / ki-scheduled search runs three nested
-solves at every candidate (about 40 minutes): its test runs with ENGFORGE_SLOW=1, until lift
-(C2) makes it one solve.
+dt 0.2), so its test takes 2.5 minutes. The kp-global / ki-scheduled case lifts each condition's ki
+into the kp search (`lift="control.ki"`), so one search over kp and a ki per condition replaces the
+three nested solves per candidate (which took about 40 minutes) with one solve (C2 lift).
 """
 
 import math
@@ -156,18 +156,21 @@ def schedule(SYS: Loop) -> dict:
 
 
 def kp_global_ki_scheduled(SYS: Loop, config=None) -> tuple:
-    """(kp, {condition: ki}): the search names kp around every condition; a solve around each
-    condition's simulate names ki. The search reads its objective at its own simulate of each
-    condition, after that condition's ki was solved."""
-    fits = {}
+    """(kp, {condition: ki}): the search names kp around every condition; each condition's ki is
+    LIFTED into the search (``lift="control.ki"``), so one search over kp and a ki per condition
+    replaces a solve nested inside every candidate — mathematically the same answer (for a fixed kp,
+    minimizing the summed quality over the per-condition ki's is each condition's own minimum), at a
+    fraction of the cost (C2 lift)."""
+    conds = list(SYS.env.conditions)
     with SYS.search(vars="control.kp", obj="SUM(runs.control_quality)", config=config) as pb1:
-        for condition in SYS.env.conditions:
-            with pb1.solve(vars="control.ki", obj="run.control_quality") as fit:
-                fit.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="run")
-            pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="runs")
-            fits[condition.name] = fit
-    # each nested solve ran once more at the search's answer: its Result holds that run
-    return SYS.control.kp, {n: fit.result.dataframe["control.ki"].iloc[-1] for n, fit in fits.items()}
+        runs = [
+            pb1.simulate(
+                site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs", lift="control.ki"
+            )
+            for c in conds
+        ]
+    # each lifted simulate's Result holds its run at the search's answer, with the ki it was given
+    return SYS.control.kp, {c.name: r.result.dataframe["control.ki"].iloc[-1] for c, r in zip(conds, runs)}
 
 
 if __name__ == "__main__":

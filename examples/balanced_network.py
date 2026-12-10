@@ -61,7 +61,7 @@ class Branch(Component):
     Note what is *absent* here: no ``Solver.declare_var``, no ``Solver.con_eq``. The
     leg's flow follows from the header pressure in closed form, so the one unknown is
     the pressure, upstairs. (A member of a wide collection may declare its own
-    unknowns and equations, and they join the problem under its path: since S3, see
+    unknowns and equations, and they join the problem under its path: see
     ``examples/ready/pipe_network.py``, where each leg's flow is its own unknown.)
     """
 

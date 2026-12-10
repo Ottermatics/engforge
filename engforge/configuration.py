@@ -256,7 +256,7 @@ def _log_for(instance, name):
 def log_old(instance, name, cur):
     """keep `cur` as the value `instance.name` goes back to, in the innermost open problem
     `instance` is part of (the first old value is the one to go back to). Logging only: a change
-    that is not a model input (a system's last problem, which holds its clock) is not routed."""
+    that is not a model input (a system's last problem, which holds its results) is not routed."""
     log = _log_for(instance, name)
     if log is not None:
         log[(instance.__dict__["_uid"], name)] = (instance, name, cur)
@@ -355,30 +355,57 @@ def scope_revert(entries):
     _put_back(list(todo.values()), logged=True)
 
 
-def scope_close(entries, revert: bool = False):
-    """end the log `entries`, and any opened after it that were left open: put their values back,
-    or hand each to the nearest log opened before it that answers for its object (which keeps its
-    own older value)"""
+def scope_drop_later(entries):
+    """the logs opened after `entries` and left open belong to problems abandoned inside it (they
+    never closed): put back what they changed, newest first, as for a problem that raised, and
+    close them. Done before `entries` is put back or handed on, so its own old values win."""
+    # (each problem's logs are in the order they opened: its last is its newest)
+    if not any(q._logs and q._logs[-1].seq > entries.seq for q in graph.open_problems):
+        return
     if not _is_open(entries):
         return
-    opened = _open_logs()
-    closing = [s for s in opened if s.seq >= entries.seq]
+    later = [s for s in _open_logs() if s.seq > entries.seq]
+    # the first problem opened after `entries` (every log of it is later): it and those after it close
+    gone = next((q for q in graph.open_problems if q._logs and q._logs[0].seq > entries.seq), None)
     for q in graph.open_problems:
         if q._logs:
-            q._logs[:] = [s for s in q._logs if s.seq < entries.seq]
-    if revert:
-        for s in reversed(closing):
+            q._logs[:] = [s for s in q._logs if s.seq <= entries.seq]
+    error = None
+    for s in reversed(later):
+        try:
             scope_restore(s)
+        except Exception as e:  # the rest are still put back
+            error = error or e
+    if gone is not None:
+        # they stop being routed to as well: a write on their objects from now on (this problem's
+        # own revert and refresh) is logged by the problems around them, not by a problem with no log
+        graph.close(gone)
+    if error is not None:
+        raise error
+
+
+def scope_close(entries, revert: bool = False):
+    """end the log `entries`: put its values back (`revert`), or hand each to the nearest log opened
+    before it that answers for its object (which keeps its own older value). Logs opened after it
+    and left open are put back first (`scope_drop_later`)."""
+    if not _is_open(entries):
+        return
+    try:
+        scope_drop_later(entries)
+    finally:
+        opened = _open_logs()
+        for q in graph.open_problems:
+            if q._logs:
+                q._logs[:] = [s for s in q._logs if s.seq < entries.seq]
+    if revert:
+        scope_restore(entries)
         return
     below = [s for s in reversed(opened) if s.seq < entries.seq]
-    if not below:
-        return
-    for s in closing:
-        for key, entry in s.items():
-            for log in below:
-                if key[0] in log.tree:
-                    log.setdefault(key, entry)
-                    break
+    for key, entry in entries.items():
+        for log in below:
+            if key[0] in log.tree:
+                log.setdefault(key, entry)
+                break
 
 
 def _chain_change_hook(attribute):

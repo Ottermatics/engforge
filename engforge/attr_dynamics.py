@@ -22,8 +22,10 @@ class IntegratorInstance(AttributeInstance):
         self.compile()
 
     def compile(self):
-        self.var_ref = self.system.locate_ref(self.solver.var)
-        self.rate_ref = self.system.locate_ref(self.solver.rate)
+        from engforge.problem_graph import graph
+
+        self.var_ref = graph.locate(self.system, self.solver.var)
+        self.rate_ref = graph.locate(self.system, self.solver.rate)
         self.system.debug(f"integrating {self.var_ref} with {self.rate_ref}")
 
     def as_ref_dict(self):

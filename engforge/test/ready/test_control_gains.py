@@ -13,9 +13,8 @@ from engforge.test.ready._ready import SLOW, load, forget_examples
 EXAMPLE = "control_gains"
 PROBLEM = "nested problems: one search around several simulates; a solve around each"
 NEEDS = (
-    "lift (C2) for speed: since I3 the global gains (2.5 minutes) and the schedule (1 minute) are "
-    "ready; the kp-global / ki-scheduled search runs three nested solves at every candidate "
-    "(about 40 minutes), so it runs only with ENGFORGE_SLOW=1"
+    "ready (C2 lift): each condition's ki is lifted into the kp search (lift=\"control.ki\"), so one "
+    "search over kp and a ki per condition replaces the three nested solves per candidate (~40 min)"
 )
 
 CONDITIONS = {"cold": (0.6, 2.0, 1.0), "nominal": (1.0, 1.0, 2.0), "hot": (1.8, 0.5, 1.0)}
@@ -94,8 +93,6 @@ class TestControlGains(unittest.TestCase):
             # scheduled gains beat the one global pair at their own condition
             self.assertLess(quality(kp, ki, *cond), quality(*glob, *cond), name)
 
-    @unittest.skipUnless(SLOW, "about 40 minutes (a search around three nested solves): ENGFORGE_SLOW=1 runs it")
-    @unittest.expectedFailure  # see NEEDS
     def test_kp_named_by_the_search_and_ki_by_a_solve_per_condition(self):
         ex = load(EXAMPLE)
         kp, kis = ex.kp_global_ki_scheduled(

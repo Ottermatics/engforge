@@ -18,16 +18,28 @@ _MISSING = object()  # sentinel for sparse diffs
 
 
 class Case:
-    """one point of the input matrix: its inputs, rows, and solver output"""
+    """one point of the input matrix: its inputs, rows, and solver output. `children` are the
+    Results of the problems run inside it (a nested solve in a procedure, a problem run in a step):
+    those of its latest pass of signals and procedures, which at a solve's answer is the answer's"""
 
-    __slots__ = ("inputs", "rows", "output", "_index", "_last_dense")
+    __slots__ = ("inputs", "rows", "output", "children", "_index", "_last_dense", "_children_at")
 
     def __init__(self, inputs: dict = None):
         self.inputs = dict(inputs) if inputs else {}
         self.rows = {}
         self.output = None
+        self.children = []
+        self._children_at = None
         self._index = 0
         self._last_dense = None
+
+    def add_child(self, result, at):
+        """the Result of a problem run inside this case during pass `at`: a later pass replaces
+        the earlier pass's children"""
+        if at != self._children_at:
+            self.children = []
+            self._children_at = at
+        self.children.append(result)
 
     def record(self, row: dict, index=None, force=False, changed=True) -> bool:
         """record one output-state row. The dedup policy (moved verbatim from
@@ -135,6 +147,9 @@ class Result(Mapping):
 
     def __init__(self, system=None):
         self.system = system
+        #: the name of the problem it is the result of, when that problem is another's child
+        #: (``pb.simulate(..., name="runs")``, or the step code that gave it)
+        self.name = None
         self.cases: list = []
         self.exporters: list = []  # attached ResultExporter instances (optional)
 
@@ -176,13 +191,8 @@ class Result(Mapping):
 
     @property
     def dataframe(self) -> "pandas.DataFrame":
-        df = pandas.DataFrame(self.numeric_rows)
-        if not df.empty:
-            # pure column formatting — no callback into the system object
-            from engforge.dataframe import format_columns
-
-            format_columns(df)
-        return df
+        """every case's rows; a column has the name its field or property was recorded under"""
+        return pandas.DataFrame(self.numeric_rows)
 
     # --- legacy mapping contract ----------------------------------------------
     _keys = ("output", "input_sets")

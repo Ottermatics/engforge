@@ -29,9 +29,11 @@ class SignalInstance(AttributeInstance):
         self.compile()
 
     def compile(self, **kwargs):
-        self.source = self.system.locate_ref(self.signal.source)
+        from engforge.problem_graph import graph
+
+        self.source = graph.locate(self.system, self.signal.source)
         # a target through a collection is that field on every member (a RefFan)
-        self.target = self.system.locate_ref(self.signal.target, members=True)
+        self.target = graph.locate(self.system, self.signal.target, members=True)
         self.system.debug(f"SIGNAL| setting {self.target} with {self.source}")
 
     def apply(self):
@@ -86,7 +88,8 @@ class Signal(ATTR_BASE):
         combos = kw.get("combos", None)
 
         # Create A New Signals Class
-        new_name = f"Signal_{mode}_{source}_to_{target}".replace(".", "_")
+        new_name = f"Signal_{mode}_{source}_to_{target}".replace(" ", "")
+        new_name = new_name.replace(".", "_").replace(",", "_")  # (a target may name several)
         new_name = new_name + "_" + str(uuid.uuid4()).replace("-", "")[0:16]
         new_dict = dict(
             name=new_name,

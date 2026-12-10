@@ -46,7 +46,7 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
     def __getstate__(self):
         """remove references and storage of properties, be sure to call super if overwriting this function in your subclass"""
         vs = super().__getstate__()
-        vs.pop("_prv_internal_references", None)
+        vs.pop("_problem_refs", None)  # the original's, while a problem holds it
         vs.pop("_system_properties_def", None)
         vs.pop("_uid", None)  # a copy (System.clone, deepcopy, pickle) is another node of the graph
 

@@ -35,7 +35,7 @@ the defaults.
   then brought up to date once at those inputs, so state kept outside fields matches: the pre phase
   runs, then the post phase, whose field writes are put back (a booking or a count is not made again
   for a state it was made for). If that raises, the fields stay put back and a warning says so. Not
-  put back yet: members a procedure adds to or removes from a collection, and a change made in place
+  put back: members a procedure adds to or removes from a collection, and a change made in place
   (`self.arr[0] = 1`, `self.items.append(x)`); see item broadcast in [IDEAS.md](IDEAS.md).
 - **`revert=False`**: nothing is put back. `simulate(revert=False)` keeps the time it ended at too,
   so a second `simulate` continues from there; an `endtime` at or before that time raises.
@@ -189,6 +189,22 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
 - `slv_vars=` is not this: it filters every selected declaration by name (unknowns, objectives,
   equations and limits alike).
 
+**How a solve is solved.** The engine chooses the method from the problem's shape — no `method=` or
+`config` needed:
+- **A square set of equations with no objective** (as many `con_eq` / `zeros=` as unknowns, no
+  inequality and no finite bound) is a root-find: `scipy.optimize.root` drives the residual vector to
+  zero, reaching the root where a least-squares objective stalls near it
+  (`examples/ready/spool.py` off-design, `examples/ready/fixed_point.py`).
+- **A single-unknown smooth objective with no constraints** is solved gradient-free (Nelder-Mead),
+  which reaches a flat optimum that a finite-difference gradient floors short of
+  (`examples/ready/multipoint.py`).
+- **Otherwise** — an objective with constraints, several unknowns, or an explicit `method=` — it is
+  a constrained minimization (SLSQP); `search` is differential evolution over the bounds.
+
+A root that does not converge falls back to the minimizer. A system with more than one root reaches
+the one nearest the state the solve opens from, so a warm start or a physical initial guess selects
+the branch.
+
 **Problems nest.** A problem run while another is open (from a procedure, or in the block of a
 `with`) has its own selection and `Result`, and the outer problem resumes when it returns.
 - It leaves alone the unknowns the problems around it solve: an unknown on an object that an open
@@ -229,7 +245,16 @@ pass, a rate evaluation or the refresh after a revert:
   `Result` goes under the problem's current case (`case.children`), named by `name=` (else the
   verb and its place, `simulate0`); `child.result` is its last run. A verb called on the system
   inside the block builds a free problem that nobody runs: it warns, and says to call the verb on
-  the open problem;
+  the open problem.
+
+  **Lifting a child's unknown** (`lift="path"` on the child verb) makes that unknown the enclosing
+  solve's, not the child's: the solve carries one value per child and applies it to the field just
+  before that child runs, so one search over `vars=` plus a value per child replaces a solve nested
+  inside every candidate — the kp-global / ki-scheduled case of `examples/ready/control_gains.py`
+  lifts `control.ki` on each condition's simulate, turning three nested solves per candidate into one
+  search over `(kp, ki per condition)`. The child does not solve the lifted unknown; its bounds come
+  from the field's declaration. (This is composition by *lifting*; plain nesting and the `over`
+  reduction over named children are the other ways a problem composes its children.)
 - the loop body, when the problem is stepped (`for step in pb:`).
 
 Then the objective and the equations are read. What the step code and the children leave changed
@@ -336,11 +361,11 @@ total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
   at the call (`obj=`, `zeros=`).
 - **Strategies:** how a problem's declarations become what its solver minimizes is registered by
   name too: `WSUM`, several objectives' weighted sum with a maximized one counted negative, and
-  `SS`, equations with no objective, each residual r giving 1 + r². (No option chooses another yet.)
+  `SS`, equations with no objective, each residual r giving 1 + r².
 - A string that is one path (names joined by dots: identifiers, and a member's number,
-  `cells.0.T`) is that path, as before; anything else is read as an expression (`p1-p2` is a
+  `cells.0.T`) is that path; anything else is read as an expression (`p1-p2` is a
   subtraction). So a member whose key is neither an identifier nor a number (`pump-1`) cannot be
-  named in a declaration's or an option's string (none is today).
+  named in a declaration's or an option's string.
 - Not part of the grammar: Python's own calls, attributes of a call, strings, slices, `and`/`or`.
   An expression is parsed (Python's `ast`), never run by Python.
 
@@ -391,7 +416,11 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
 - Pre procedures take only `self` and run many times per solve, so they must give the same result
   when they run again from the same inputs. The engine checks it: a second pass of signals and
   procedures must change nothing. If it does, the engine warns once, naming the fields, and repeats
-  passes until nothing changes (after ten it raises). The check sees fields only: keep what a
+  passes. A **coupled loop** — signals feeding each other toward a fixed point (`examples/ready/
+  fixed_point.py`) — is iterated until the change comes to rest, as long as it keeps shrinking (a
+  contraction); the engine does not give up at a fixed pass count. A change that does **not** shrink
+  — a procedure that reads what runs after it and never repeats, or one that marches a kept transient
+  further every pass — is not a loop and raises. The check sees fields only: keep what a
   procedure computes in fields, or compute it when it is read; a plain attribute (any `_name` is
   one) is not checked. When a solve fails, the last x it tried are checked too, so a read-ahead that
   shows only there is reported and the solve is made again repeating passes.
@@ -488,7 +517,7 @@ res["input_sets"][0]      # -> {'x': 1}
 `output` is a legitimate variable name in real models) — reach for `res.dataframe["x"]`.
 
 A column has the name its field or property was recorded under, with its path through the slots:
-`T`, `leg.dP`. (The run's frame used to lower-case them; a case's frame never did.)
+`T`, `leg.dP`.
 
 ## `save_mode` — what each row holds
 

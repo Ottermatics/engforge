@@ -167,7 +167,10 @@ SLVR_SCOPE_PARM = [
 ]
 
 
-def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None) -> bool:
+def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=None) -> bool:
+    """whether a problem with the options `extra_kw` takes the declaration `solver_inst` under the
+    name `var_name`: it is active (or activated), its combos are taken (`taken`, when the problem
+    graph answered it: ``graph.takes``), and its name passes ``slv_vars``"""
     from engforge.attr_signals import SignalInstance
 
     # TODO: allow solver_inst to be None for dyn-classes
@@ -187,7 +190,7 @@ def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None) -> boo
 
     both_match = extra_kw.get("both_match", True)
     # Otherwise look at the combo filter, its its false return that
-    outc = filter_combos(var_name, solver_inst, extra_kw, combos)
+    outc = taken if taken is not None else filter_combos(var_name, solver_inst, extra_kw, combos)
     if isinstance(solver_inst, SignalInstance):
         # combos (and deactivate=, above) say which signals exist; slv_vars chooses unknowns
         return bool(outc)
@@ -254,34 +257,14 @@ def filter_combos(var, inst, extra_kw=None, combos_in=None):
     if groups is None:
         return bm if bm is True else None
 
-    igngrp = ext_str_list(extra_kw, "ign_combos", None)
-    onlygrp = ext_str_list(extra_kw, "only_combos", None)
-
     if not combos:
         log.info(f"no combos for {var} {combos} {groups}")
         return None  # no combos to filter to match, its permanent
 
-    # check values, and return on first match
-    for var in combos:
-        initial_match = [grp for grp in groups if arg_var_compare(var, grp)]
-        if not any(initial_match):
-            if log.log_level < 3:
-                log.msg(f"skip {var}: nothing ")
-            continue  # not even
+    # taken when one of its combos is (the problem graph's combo index)
+    from engforge.problem_graph import graph
 
-        if onlygrp and not any(arg_var_compare(var, grp) for grp in onlygrp):
-            if log.log_level < 3:
-                log.msg(f"skip {var} not in {onlygrp}")
-            continue
-
-        if igngrp and any(arg_var_compare(var, grp) for grp in igngrp):
-            if log.log_level < 3:
-                log.msg(f"skip {var} in {igngrp}")
-            continue
-
-        return True  # you've passed all the filters and found a match
-
-    return False  # no matches, return false
+    return any(graph.combo_taken(extra_kw, combo) for combo in combos)
 
 
 def filter_vals(var, inst, extra_kw=None):

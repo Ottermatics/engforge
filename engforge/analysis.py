@@ -67,7 +67,7 @@ class Analysis(Configuration, TabulationMixin, PlottingMixin, DataframeMixin):
         :param revert: put the system back when the verb ends (default True)
         """
         self.info(f"running analysis {self.identity} with {verb} {inputs}")
-        out = getattr(self.system, verb)(revert=revert, **inputs)
+        out = getattr(self.system, verb)(revert=revert, **inputs)()
 
         self._stored_plots = {}
         self.make_plots(analysis=self, store_figures=self._stored_plots)

@@ -13,6 +13,7 @@ import datetime
 import typing
 
 from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.expressions import is_path, parse as parse_expression, reference
 from engforge.system_reference import Ref, maybe_attr_inst, maybe_ref
 from engforge.properties import *
 
@@ -23,7 +24,7 @@ INTEGRATION_MODES = ["euler", "trapezoid", "implicit"]
 #: function attribute set by ``@Solver.procedure``: ``(combos or None, mode)``
 PROCEDURE_ATTR = "__engforge_procedure__"
 #: when a procedure runs: with the pre signals, with the post signals, or both
-PROCEDURE_MODES = ("pre", "post", "both")
+PROCEDURE_MODES = ("pre", "post", "both", "each")
 
 
 class AttrSolverLog(LoggingMixin):
@@ -63,17 +64,25 @@ class SolverInstance(AttributeInstance):
 
     def compile(self, **kwargs):
         """establishes the references for the solver to use directly"""
+        from engforge.problem_graph import graph
+
+        def locate(path):
+            # a path, or an expression of the declaring object's paths (`RSS(p1, p2, config.y)`)
+            if isinstance(path, str) and not is_path(path):
+                return reference(self.system, path)
+            return graph.locate(self.system, path)
+
         if self.solver.slvtype == "var":
-            self.var = self.system.locate_ref(self.solver.var)
+            self.var = locate(self.solver.var)
             self.system.debug(f"solving with indpendent: {self.var}")
 
         elif self.solver.slvtype in ["ineq", "eq"]:
-            self.lhs = self.system.locate_ref(self.solver.lhs)
+            self.lhs = locate(self.solver.lhs)
 
             if hasattr(self.solver, "rhs") and (
                 isinstance(self.solver.rhs, str) or callable(self.solver.rhs)
             ):
-                self.rhs = self.system.locate_ref(self.solver.rhs)
+                self.rhs = locate(self.solver.rhs)
             elif hasattr(self.solver, "rhs") and self.solver.rhs is not None:
                 # raise Exception(f"bad rhs: {self.solver.rhs}")
                 self.rhs = self.solver.rhs
@@ -120,7 +129,7 @@ class SolverInstance(AttributeInstance):
             self.const_f = objfunc
 
         elif self.solver.slvtype == "obj":
-            self.obj_ref = self.system.locate_ref(self.solver.obj)
+            self.obj_ref = locate(self.solver.obj)
             if self.obj_ref is None:
                 self.obj = None  # it reaches into an empty slot
                 return
@@ -144,7 +153,6 @@ class SolverInstance(AttributeInstance):
             )
             fun.__name__ = f"obj_{self.solver.obj}_{self.solver.kind}"
             self.obj = Ref(self.system, fun)
-            # self.obj = self.system.locate_ref(fun)
             self.system.debug(f"solving with obj: {self.obj}")
 
     @property
@@ -240,7 +248,11 @@ class Solver(ATTR_BASE):
 
         ``mode="pre"`` (default) runs it after the pre signals and before anything is read, on every
         evaluation. ``mode="post"`` runs it after the post signals: once at the answer of a steady
-        point, at the end of each rate evaluation of a transient. ``mode="both"`` runs it in both.
+        point, and before every row (a transient's at its output times). ``mode="both"`` runs it in
+        both. ``mode="each"`` is step code: it runs once per step of its problem, where the step's
+        state is settled and before anything is read (each eval point; each x a solve evaluates, and
+        its answer; each output time of a transient), never in a settle pass or after a revert; it
+        may return a problem (or a list) or yield problems, which its problem runs there.
 
         ``@Solver.procedure`` runs in every problem. ``@Solver.procedure(combos="design")`` runs only
         when one of its combos is selected (``solve(combos="design")``), like any other declaration.
@@ -329,12 +341,21 @@ class Solver(ATTR_BASE):
         )
         return cls._setup_cls(new_name, new_dict)
 
+    @staticmethod
+    def _read(*values):
+        """a side or an objective given as a string is a path or an expression of paths: one that
+        cannot be read (its grammar, a function not registered) fails where it is declared"""
+        for value in values:
+            if isinstance(value, str):
+                parse_expression(value)
+
     @classmethod
     def objective(cls, obj: str, **kwargs):
         """
         Defines a solver variable for optimization in the class, constraints defined on this solver will correspond to the limits of that variable
 
-        :param obj: The var attribute for the solver variable.
+        :param obj: what is minimized (or maximized): a path, or an expression of paths
+            (``"RSS(p1, p2, config.y)"``, engforge.expressions)
         :param combos: The combinations of the solver variable.
         :vara kind: the kind of optimization, either min or max
         :return: The setup class for the solver variable.
@@ -344,6 +365,7 @@ class Solver(ATTR_BASE):
         combos = kwargs.get("combos", "default")
         kind = kwargs.get("kind", "min")
         assert kind in ("min", "max")
+        cls._read(obj)
 
         new_name = f"Solver_obj_{obj}_{kind}".replace(".", "_")
         bkw = {"var": obj, "value": None}
@@ -365,9 +387,10 @@ class Solver(ATTR_BASE):
     def constraint_equality(
         cls, lhs: "system_property", rhs: "system_property" = 0, **kwargs
     ):
-        """Defines an equality constraint based on a required lhs of equation, and an optional rhs, the difference of which will be driven to zero"""
+        """Defines an equality constraint based on a required lhs of equation, and an optional rhs, the difference of which will be driven to zero. A side is a path, an expression of paths (``"SUM(a, b)"``), a number or a function."""
         combos = kwargs.get("combos", "default")
         active = kwargs.get("active", True)
+        cls._read(lhs, rhs)
 
         # Create A New Signals Class
         new_name = f"Solver_coneq_{lhs}_{rhs}".replace(".", "_")
@@ -387,9 +410,11 @@ class Solver(ATTR_BASE):
 
     @classmethod
     def constraint_inequality(cls, lhs: ref_type, rhs: ref_type = 0, **kwargs):
-        """Defines an inequality constraint"""
+        """Defines an inequality constraint: lhs >= rhs. A side is a path, an expression of paths, a
+        number or a function."""
         combos = kwargs.get("combos", "default")
         active = kwargs.get("active", True)
+        cls._read(lhs, rhs)
 
         # Create A New Signals Class
         new_name = f"Solver_conineq_{lhs}_{rhs}".replace(".", "_")
