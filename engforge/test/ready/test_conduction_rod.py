@@ -8,7 +8,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "conduction_rod"
 PROBLEM = "class 4: a mesh of cells, each declaring its own unknown and balance"
-NEEDS = "S3/C4 (a collection's members' declarations join the problem)"
+NEEDS = ""
 
 
 def setUpModule():
@@ -20,7 +20,6 @@ def tearDownModule():
 
 
 class TestConductionRod(unittest.TestCase):
-    @unittest.expectedFailure  # needs C4: members' declarations join the problem
     def test_the_profile_is_a_straight_line_between_the_walls(self):
         ex = load(EXAMPLE)
         n, hot, cold = 8, 100.0, 0.0
@@ -29,7 +28,6 @@ class TestConductionRod(unittest.TestCase):
         for i, Ti in enumerate(T):
             self.assertLess(abs(Ti - (hot + (cold - hot) * (i + 1) / (n + 1))), 1e-9, f"cell {i}")
 
-    @unittest.expectedFailure  # needs C4
     def test_a_longer_rod_is_the_same_program(self):
         ex = load(EXAMPLE)
         n = 20

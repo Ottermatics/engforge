@@ -265,21 +265,21 @@ def header(*Ks):
 class TestSelection(unittest.TestCase):
     def test_an_untagged_signal_holds_under_a_named_combo(self):
         o = Owner(shaft=Shaft())
-        res = o.solve(combos="design")  # moved nothing: the signal was off under "design"
+        res = o.solve(combos="design")()  # moved nothing: the signal was off under "design"
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.x, 2.0, places=6)
         self.assertEqual(o.shaft.x, o.x)
 
     def test_a_tagged_signal_follows_its_combos(self):
         t = TaggedOwner(shaft=Shaft())
-        on = t.eval(x=5.0, combos="design")
-        off = t.eval(x=5.0, combos="other")
+        on = t.eval(x=5.0, combos="design")()
+        off = t.eval(x=5.0, combos="other")()
         self.assertEqual(on.dataframe["shaft.x"].tolist(), [5.0])
         self.assertEqual(off.dataframe["shaft.x"].tolist(), [0.0])
 
     def test_deactivate_drops_an_untagged_signal_by_name(self):
         o = Owner(shaft=Shaft())
-        o.solve(combos="design", deactivate="s_x")
+        o.solve(combos="design", deactivate="s_x")()
         self.assertEqual(o.shaft.x, 0.0)  # the owner's x never reached the shaft
 
 
@@ -288,14 +288,14 @@ class TestOneQuantity(unittest.TestCase):
 
     def test_an_unknown_on_the_target_is_the_sources_unknown(self):
         o = OnTarget(part=Part())
-        res = o.solve()  # the signal overwrote the solver's value: success False, nothing moved
+        res = o.solve()()  # the signal overwrote the solver's value: success False, nothing moved
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.part.u, 3.0, places=6)
         self.assertEqual(o.u, o.part.u)
 
     def test_unknowns_on_both_ends_are_one_unknown_within_both_bounds(self):
         b = BothEnds(part=Square(), u=2.0)  # nearest root 3; only the target's bounds exclude it
-        res = b.solve()
+        res = b.solve()()
         xans = res["output"][0]["Xans"]
         self.assertTrue(res["output"][0]["success"])
         self.assertEqual(set(xans), {"u", "part.u"})
@@ -305,34 +305,34 @@ class TestOneQuantity(unittest.TestCase):
 
     def test_an_input_for_the_target_is_the_sources_input(self):
         o = OnTarget(part=Part())
-        res = o.eval(**{"part.u": 7.0})  # the row recorded 1.0: the signal dropped the input
+        res = o.eval(**{"part.u": 7.0})()  # the row recorded 1.0: the signal dropped the input
         self.assertEqual(res.dataframe["part.u"].tolist(), [7.0])
         self.assertEqual((o.u, o.part.u), (1.0, 1.0))  # eval puts the system back
 
     def test_two_values_for_one_quantity_raise(self):
         o = OnTarget(part=Part())
         with self.assertRaises(Exception) as ctx:
-            o.eval(**{"u": 5.0, "part.u": 7.0})
+            o.eval(**{"u": 5.0, "part.u": 7.0})()
         self.assertIn("one quantity", str(ctx.exception))
 
     def test_two_signals_writing_one_target_raise(self):
         with self.assertRaises(Exception) as ctx:
-            TwoWriters(part=Part()).eval()
+            TwoWriters(part=Part()).eval()()
         self.assertIn("both write", str(ctx.exception))
 
     def test_a_ring_of_field_signals_raises(self):
         with self.assertRaises(Exception) as ctx:
-            Ring().eval()
+            Ring().eval()()
         self.assertIn("ring", str(ctx.exception))
 
     def test_bounds_of_merged_names_that_do_not_overlap_raise_naming_both(self):
         with self.assertRaises(IllegalArgument) as ctx:  # was scipy's opaque ValueError
-            Disjoint(part=Part()).solve()
+            Disjoint(part=Part()).solve()()
         self.assertIn("u / part.u do not overlap", str(ctx.exception))
 
     def test_a_chain_declared_out_of_order_settles_in_one_pass(self):
         c = Chain()
-        res = c.eval(a=[5.0, 6.0])
+        res = c.eval(a=[5.0, 6.0])()
         self.assertEqual(res.dataframe["c"].tolist(), [5.0, 6.0])
         self.assertEqual((c.a, c.b, c.c), (1.0, 1.0, 1.0))  # was 1, 1, 2: left half-propagated
 
@@ -343,30 +343,30 @@ class TestOneSource(unittest.TestCase):
     def test_a_pre_and_a_post_writer_of_one_target_raise(self):
         # the unknown went to a, then the post phase wrote b: success True, equation violated
         with self.assertRaises(IllegalArgument):
-            PrePost(part=Part()).eval()
+            PrePost(part=Part()).eval()()
 
     def test_a_signal_writing_an_unknown_after_the_answer_raises_when_solving(self):
         p = PostIntoUnknown()
         with self.assertRaises(IllegalArgument) as ctx:  # was success True, x 7, err 5
-            p.solve()
+            p.solve()()
         self.assertIn("after the answer", str(ctx.exception))
-        self.assertEqual(p.eval().dataframe["x"].tolist(), [7.0])  # nothing solves in eval
-        p.solve(deactivate="s")
+        self.assertEqual(p.eval()().dataframe["x"].tolist(), [7.0])  # nothing solves in eval
+        p.solve(deactivate="s")()
         self.assertAlmostEqual(p.x, 2.0, places=6)
 
     def test_a_bind_writing_an_unknown_raises_when_solving(self):
         with self.assertRaises(IllegalArgument) as ctx:
-            BindIntoUnknown().solve()
+            BindIntoUnknown().solve()()
         self.assertIn("from a property", str(ctx.exception))
 
     def test_a_signal_writing_an_integrated_state_raises_when_integrating(self):
         with self.assertRaises(IllegalArgument) as ctx:  # the state stayed frozen at h0
-            FillTank(tank=Tank()).simulate(dt=0.1, endtime=1.0)
+            FillTank(tank=Tank()).simulate(dt=0.1, endtime=1.0)()
         self.assertIn("integrated state", str(ctx.exception))
 
     def test_a_steady_state_reached_through_an_identity_signal(self):
         s = SteadyLevel()
-        res = s.solve(dxdt=0, combos="time")
+        res = s.solve(dxdt=0, combos="time")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(s.H, 4.0, places=5)  # q / k
         self.assertEqual(s.src, s.H)
@@ -402,11 +402,11 @@ class BoundInput(System):
 class TestOneSourceRound2(unittest.TestCase):
     def test_a_post_signal_into_the_root_of_a_merged_unknown_raises(self):
         with self.assertRaises(IllegalArgument):  # was success True, then a = 7
-            IntoRoot().solve()
+            IntoRoot().solve()()
 
     def test_an_input_for_a_bind_target_raises(self):
         with self.assertRaises(IllegalArgument) as ctx:  # was silently replaced by 0.5
-            BoundInput(part=Part()).eval(**{"part.u": 7.0})
+            BoundInput(part=Part()).eval(**{"part.u": 7.0})()
         self.assertIn("would be overwritten", str(ctx.exception))
 
     def test_an_input_for_an_alias_of_a_bound_field_raises(self):
@@ -422,23 +422,23 @@ class TestOneSourceRound2(unittest.TestCase):
                 return 0.5
 
         with self.assertRaises(IllegalArgument):  # the row recorded 0.5 for w = 7
-            Alias(part=Part()).eval(w=7.0)
+            Alias(part=Part()).eval(w=7.0)()
 
     def test_both_match_false_does_not_pull_in_an_unselected_tagged_signal(self):
         t = TaggedOwner(shaft=Shaft())
-        t.solve(combos="other", slv_vars="*", both_match=False, x=5.0)
+        t.solve(combos="other", slv_vars="*", both_match=False, x=5.0)()
         self.assertEqual(t.shaft.x, 0.0)  # s_x is tagged design
 
 
 class TestSelectionOptions(unittest.TestCase):
     def test_eval_takes_deactivate(self):
         o = Owner(shaft=Shaft())
-        res = o.eval(x=5.0, deactivate="s_x")  # refused as a solver option before
+        res = o.eval(x=5.0, deactivate="s_x")()  # refused as a solver option before
         self.assertEqual(res.dataframe["shaft.x"].tolist(), [0.0])
 
     def test_slv_vars_keeps_the_signals(self):
         o = Owner(shaft=Shaft())
-        res = o.solve(combos="design", slv_vars="x,fit")  # the signal was dropped: success False
+        res = o.solve(combos="design", slv_vars="x,fit")()  # the signal was dropped: success False
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.shaft.x, 2.0, places=6)
 
@@ -446,27 +446,27 @@ class TestSelectionOptions(unittest.TestCase):
 class TestCollectionTargets(unittest.TestCase):
     def test_a_signal_reaches_every_member(self):
         h = header(1.0, 4.0)
-        res = h.eval(dP=[4.0, 16.0])
+        res = h.eval(dP=[4.0, 16.0])()
         self.assertEqual(res.dataframe["legs.leg0.w"].tolist(), [2.0, 4.0])
         self.assertEqual(res.dataframe["legs.leg1.w"].tolist(), [1.0, 2.0])
 
     def test_the_parents_unknown_is_solved_through_the_members(self):
         h = header(1.0, 4.0)  # sqrt(dP) * (1 + 1/2) = 3  ->  dP = 4
-        h.solve(combos="balance")
+        h.solve(combos="balance")()
         self.assertAlmostEqual(h.dP, 4.0, places=6)
         self.assertEqual([leg.dP for leg in h.legs.data.values()], [h.dP, h.dP])
 
     def test_a_member_appended_later_is_reached(self):
         h = header(1.0, 4.0)
-        h.solve(combos="balance")
+        h.solve(combos="balance")()
         h.legs["late"] = Leg(K=16.0)  # sqrt(dP) * (1 + 1/2 + 1/4) = 3  ->  dP = (12/7)^2
-        h.solve(combos="balance")
+        h.solve(combos="balance")()
         self.assertAlmostEqual(h.dP, (12.0 / 7.0) ** 2, places=6)
         self.assertEqual(h.legs["late"].dP, h.dP)
 
     def test_an_empty_collection_takes_the_signal_as_a_no_op(self):
         h = header()
-        res = h.eval(dP=2.0)
+        res = h.eval(dP=2.0)()
         self.assertEqual(res.dataframe["flow_err"].tolist(), [-3.0])
 
     def test_into_a_slot_of_every_member_and_through_a_collection_of_collections(self):
@@ -477,7 +477,7 @@ class TestCollectionTargets(unittest.TestCase):
             legs = Legs()
             legs["l0"] = Leg()
             p.banks[k] = legs
-        p.eval(x=7.0, dP=9.0, revert=False)
+        p.eval(x=7.0, dP=9.0, revert=False)()
         self.assertEqual([g.shaft.x for g in p.gears.data.values()], [7.0, 7.0])
         self.assertEqual([l.dP for b in p.banks.data.values() for l in b.data.values()], [9.0, 9.0])
 

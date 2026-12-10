@@ -180,20 +180,20 @@ class TestPoints(unittest.TestCase):
     def test_a_field_of_the_component_the_point_puts_in(self):
         a, b = Part(gain=2.0), Part(gain=3.0)
         s = Bench(part=a)
-        df = s.solve(part=[a, b], **{"part.gain": [4.0, 5.0]}, revert=True).dataframe
+        df = s.solve(part=[a, b], **{"part.gain": [4.0, 5.0]}, revert=True)().dataframe
         self.assertEqual(df["part.gain"].tolist(), [4.0, 5.0, 4.0, 5.0])
         self.assertEqual((a.gain, b.gain), (2.0, 3.0))  # each got the value, and gave it back
 
     def test_a_slot_inside_a_slot_of_the_same_point(self):
         t = Top(mid=None)
-        df = t.eval(mid=[Mid(part=None)], **{"mid.part": [Part(gain=7.0)]}).dataframe
+        df = t.eval(mid=[Mid(part=None)], **{"mid.part": [Part(gain=7.0)]})().dataframe
         self.assertEqual(df["mid.part.gain"].tolist(), [7.0])
 
     def test_a_point_that_empties_a_slot_an_equation_reaches_through(self):
         a, b = Part(gain=2.0), Part(gain=3.0)
         s = two()(part=a)
         with Said() as said:
-            res = s.solve(part=[a, None, b])
+            res = s.solve(part=[a, None, b])()
         df = res.dataframe
         self.assertEqual([round(v, 6) for v in df["y"]], [4.0, 4.0, 4.0])
         self.assertAlmostEqual(df["part.x"].iloc[0], 3.0, places=5)
@@ -204,21 +204,21 @@ class TestPoints(unittest.TestCase):
     def test_the_error_policy_holds_when_a_point_empties_the_slot(self):
         s = two("error")(part=Part())
         with self.assertRaises(IllegalArgument):
-            s.solve(part=[None])
+            s.solve(part=[None])()
         self.assertFalse(ProblemExec.cls_is_active())
 
     def test_a_member_field_swept_over_a_collection_seen_one_at_a_time(self):
         s = narrow()
-        df = s.eval(**{"cells.v": [5.0, 6.0]}).dataframe
+        df = s.eval(**{"cells.v": [5.0, 6.0]})().dataframe
         self.assertEqual(df["cur"].tolist(), [5.0, 6.0, 5.0, 6.0, 5.0, 6.0])
         self.assertEqual([c.v for c in s.cells.data.values()], [1.0, 2.0, 3.0])
 
     def test_the_first_member_of_a_collection_seen_one_at_a_time_is_removed(self):
         s = narrow()
-        self.assertEqual(s.eval().dataframe["cur"].tolist(), [1.0, 2.0, 3.0])
+        self.assertEqual(s.eval()().dataframe["cur"].tolist(), [1.0, 2.0, 3.0])
         del s.cells["p"]
         self.assertEqual(s.cells.current.v, 2.0)
-        self.assertEqual(s.eval().dataframe["cur"].tolist(), [2.0, 3.0])
+        self.assertEqual(s.eval()().dataframe["cur"].tolist(), [2.0, 3.0])
 
     def test_a_collection_set_to_one_at_a_time_after_a_verb(self):
         # the holder kept the collections it goes through one at a time from its first verb, and
@@ -226,9 +226,9 @@ class TestPoints(unittest.TestCase):
         s = Wide(cells=Cells(), cell=Cell())
         for key, v in (("p", 1.0), ("q", 2.0)):
             s.cells[key] = Cell(v=v)
-        self.assertEqual(len(s.eval().dataframe), 1)
+        self.assertEqual(len(s.eval()().dataframe), 1)
         s.cells.wide = False
-        self.assertEqual(s.eval().dataframe["cells.v"].tolist(), [1.0, 2.0])
+        self.assertEqual(s.eval()().dataframe["cells.v"].tolist(), [1.0, 2.0])
 
 
 class TestBuilds(unittest.TestCase):
@@ -284,7 +284,7 @@ class TestTransients(unittest.TestCase):
         small, big = Tank(h=0.0, rate=1.0), Tank(h=5.0, rate=3.0)
         f = ChooseFill(tank=small)
         f.small, f.big = small, big
-        res = f.simulate(dt=0.01, endtime=1.0, size=[1.0, 7.0, 2.0])
+        res = f.simulate(dt=0.01, endtime=1.0, size=[1.0, 7.0, 2.0])()
         ends = [(c.dataframe["tank.h"].iloc[0], c.dataframe["tank.h"].iloc[-1]) for c in res.cases]
         for (first, last), (want_first, want_last) in zip(ends, [(0, 1), (5, 8), (0, 1)]):
             self.assertAlmostEqual(first, want_first, places=6)
@@ -299,7 +299,7 @@ class TestTransients(unittest.TestCase):
 
         first, second = Tank(), Tank(h=5.0, rate=3.0)
         f = Fill(tank=first)
-        res = f.simulate(dt=0.01, endtime=1.0, tank=[second], **{"tank.rate": [4.0]})
+        res = f.simulate(dt=0.01, endtime=1.0, tank=[second], **{"tank.rate": [4.0]})()
         df = res.cases[0].dataframe
         self.assertAlmostEqual(df["tank.h"].iloc[0], 5.0, places=6)
         self.assertAlmostEqual(df["tank.h"].iloc[-1], 9.0, places=6)
@@ -307,7 +307,7 @@ class TestTransients(unittest.TestCase):
 
     def test_matrices_follow_a_parameter_of_another_component(self):
         rig = lean_rig(K=10.0)
-        res = rig.simulate(dt=0.01, endtime=5.0, **{"gauge.offset": [0.0, 390.0, 0.0]})
+        res = rig.simulate(dt=0.01, endtime=5.0, **{"gauge.offset": [0.0, 390.0, 0.0]})()
         ends = [float(c.dataframe["comp.x"].iloc[-1]) for c in res.cases]
         self.assertAlmostEqual(ends[0], 0.495631, places=5)  # K = 10
         self.assertAlmostEqual(ends[1], 0.081444, places=5)  # K = 400

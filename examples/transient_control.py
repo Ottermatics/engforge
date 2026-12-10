@@ -116,7 +116,7 @@ if __name__ == "__main__":
             "pid.kp,pid.ki": [(2.0, 1.0), (8.0, 4.0)],      # tuned sets — JOINT
             "profile": [StepProfile(), SineProfile()],       # response cases
         },
-    )
+    )()
 
     pts = res["input_sets"]
     outs = res["output"]

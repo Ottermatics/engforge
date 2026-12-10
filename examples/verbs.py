@@ -79,7 +79,7 @@ class Kitchen(System):
     @Solver.procedure(combos="room")
     def fit_cup(self):
         self.cup.room = self.room
-        self.cup.solve(combos="fit")  # a nested problem: k for this room
+        self.cup.solve(combos="fit")()  # a nested problem: k for this room
 
     @system_property
     def late_miss(self) -> float:
@@ -100,25 +100,25 @@ if __name__ == "__main__":
 
     print("eval: the model at three values of k, no solver; the cup is put back")
     cup = Cup()
-    res = cup.eval(k=[0.05, 0.1, 0.2])
+    res = cup.eval(k=[0.05, 0.1, 0.2])()
     for k, miss in zip(res.dataframe["k"], res.dataframe["miss"]):
         print(f"  k = {k:.2f}/min   predicted - read at 5 min = {miss:+8.3f} C")
         assert close(miss, 20.0 + 70.0 * math.exp(-5.0 * k) - 70.0, 1e-12)
     assert cup.k == 0.1
 
     print("solve: fit k to the reading; the answer stays on the cup")
-    cup.solve(combos="fit")
+    cup.solve(combos="fit")()
     print(f"  k = {cup.k:.6f}/min   closed form {k_fit:.6f}")
     assert close(cup.k, k_fit, 1e-6)
 
     print("solve(revert=True): the answer is in the Result, the cup is put back")
     other = Cup(k=0.3)
-    res = other.solve(combos="fit", revert=True)
+    res = other.solve(combos="fit", revert=True)()
     assert close(res.dataframe["k"].iloc[-1], k_fit, 1e-6) and other.k == 0.3
 
     print("a sweep: each point warm-starts from the last answer (carry=True)")
     sweep = Cup()
-    res = sweep.solve(combos="fit", temp_read=[70.0, 60.0, 50.0])
+    res = sweep.solve(combos="fit", temp_read=[70.0, 60.0, 50.0])()
     for read, k in zip(res.dataframe["temp_read"], res.dataframe["k"]):
         print(f"  read {read:.0f} C -> k = {k:.6f}/min")
         assert close(k, k_for(read), 1e-6)
@@ -126,19 +126,19 @@ if __name__ == "__main__":
 
     print("search: global optimization over k's bounds, from a poor start")
     far = Cup(k=0.9)
-    far.search(combos="best", config={"options": {"seed": 0}})
+    far.search(combos="best", config={"options": {"seed": 0}})()
     print(f"  k = {far.k:.6f}/min")
     assert close(far.k, k_fit, 1e-4)
 
     print("simulate: march 10 minutes; the cup is put back, fields and clock")
-    res = cup.simulate(dt=0.01, endtime=10.0)
+    res = cup.simulate(dt=0.01, endtime=10.0)()
     temp10 = 20.0 + 70.0 * math.exp(-10.0 * k_fit)
     print(f"  temp(10) = {res.dataframe['temp'].iloc[-1]:.4f} C   closed form {temp10:.4f}")
     assert close(res.dataframe["temp"].iloc[-1], temp10, 1e-4)
     assert cup.temp == 90.0 and cup.time == 0
 
     print("simulate over two rooms: each transient starts from the same cup (carry=False)")
-    res = cup.simulate(dt=0.01, endtime=10.0, room=[15.0, 25.0])
+    res = cup.simulate(dt=0.01, endtime=10.0, room=[15.0, 25.0])()
     for case in res.cases:
         room, df = case.inputs["room"], case.dataframe
         assert df["temp"].iloc[0] == 90.0
@@ -146,15 +146,15 @@ if __name__ == "__main__":
         print(f"  room {room:.0f} C: 90.0 -> {df['temp'].iloc[-1]:.4f} C")
 
     print("simulate(revert=False): keep the state and the clock, then continue")
-    cup.simulate(dt=0.01, endtime=5.0, revert=False)
+    cup.simulate(dt=0.01, endtime=5.0, revert=False)()
     assert close(cup.temp, 70.0, 1e-4) and cup.time == 5.0
-    cup.simulate(dt=0.01, endtime=10.0, revert=False)
+    cup.simulate(dt=0.01, endtime=10.0, revert=False)()
     print(f"  t = {cup.time:.0f} min, temp = {cup.temp:.4f} C")
     assert close(cup.temp, temp10, 1e-4) and cup.time == 10.0
 
     print("a solve inside a procedure: the room temperature from two readings")
     kitchen = Kitchen(cup=Cup())
-    kitchen.solve(combos="room")
+    kitchen.solve(combos="room")()
     print(f"  room = {kitchen.room:.6f} C (closed form 70/3), k = {kitchen.cup.k:.6f}/min")
     assert close(kitchen.room, 70.0 / 3.0, 1e-5)
     assert close(kitchen.cup.k, math.log(10.0 / 7.0) / 5.0, 1e-5)

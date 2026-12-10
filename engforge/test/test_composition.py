@@ -119,7 +119,7 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, sysend)  # output should change
 
     def test_input_and_run(self):
-        self.system.solve(**{"comp.aux": 5, "comp.comp.aux": 6}, revert=True)
+        self.system.solve(**{"comp.aux": 5, "comp.comp.aux": 6}, revert=True)()
         self.assertEqual(len(self.system.dataframe), 1, f"wrong run config")
         self.assertEqual(set(self.system.dataframe["comp.aux"]), set([5]))
         self.assertEqual(set(self.system.dataframe["comp.comp.aux"]), set([6]))

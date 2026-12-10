@@ -10,7 +10,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "spool"
 PROBLEM = "class 2: one set of balances, two unknown partitions (combos)"
-NEEDS = "S3 (a signal with several targets is one value); C2 (root solver)"
+NEEDS = "C2 (a root solver: off-design stops 1.2e-6 from the root)"
 
 M = 2.0 / 7.0
 P1, P2, ETA, K_WIND = 4.5, 0.5, 0.85, 0.05  # the example's compressor
@@ -47,9 +47,6 @@ def tearDownModule():
 
 
 class TestSpool(unittest.TestCase):
-    # needs S3: a signal with two targets. Written with one target per signal, design reaches
-    # 6.9e-10 today: it passes after S3, by a small margin (a root solver, C2, would widen it)
-    @unittest.expectedFailure
     def test_design_sizes_the_turbine(self):
         ex = load(EXAMPLE)
         A_t, S_t = ex.design(ex.spool())
@@ -57,7 +54,6 @@ class TestSpool(unittest.TestCase):
         self.assertLess(abs(A_t - want_A), 1e-9)
         self.assertLess(abs(S_t - want_S), 1e-9)
 
-    @unittest.expectedFailure  # needs S3, then C2: SLSQP on the squared residuals stops near 1e-6
     def test_offdesign_follows_the_turbine_inlet_temperature(self):
         ex = load(EXAMPLE)
         sp = ex.spool()

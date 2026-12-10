@@ -1,0 +1,63 @@
+"""C2-lift: a child verb's `lift=` names unknowns the ENCLOSING solve drives, one per child, applied
+just before that child runs. A single solve over the outer unknown plus the per-child lifted ones
+replaces a solve nested inside every outer candidate.
+
+The minimal model is analytic: q = (a - c)**2 + (g - 2c)**2 at each condition c. Lifting g per
+condition, for a fixed a the best g at condition c is 2c (the g-term vanishes), and the objective
+SUM_c (a - c)**2 is least at a = mean(c). Over c in (1, 3): a = 2, g = 2 and 6, objective = 2.
+"""
+
+import unittest
+
+from engforge import System, Component, forge, field, Slot, Solver
+from engforge.properties import system_property
+from engforge.problem_context import ProblemExec
+
+
+@forge
+class Mini(System):
+    a: float = field(default=0.0)  # the global unknown (named by the outer solve)
+    g: float = field(default=0.0)  # the per-condition unknown (lifted, one value per child)
+    c: float = field(default=1.0)  # the condition, set as the child's input
+
+    tune_a = Solver.declare_var("a", combos="opt")
+    tune_a.add_var_constraint(-10.0, "min", combos="opt")
+    tune_a.add_var_constraint(10.0, "max", combos="opt")
+    tune_g = Solver.declare_var("g", combos="opt")
+    tune_g.add_var_constraint(-20.0, "min", combos="opt")
+    tune_g.add_var_constraint(20.0, "max", combos="opt")
+
+    @system_property
+    def q(self) -> float:
+        return (self.a - self.c) ** 2 + (self.g - 2.0 * self.c) ** 2
+
+
+class TestLift(unittest.TestCase):
+    def test_a_lifted_unknown_is_solved_per_child_in_one_outer_solve(self):
+        m = Mini()
+        with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+            kids = [pb.eval(c=cval, name="runs", lift="g") for cval in (1.0, 3.0)]
+        # one solve found the global a and a g per child
+        self.assertAlmostEqual(m.a, 2.0, places=5)
+        gs = sorted(k.result.dataframe["g"].iloc[-1] for k in kids)
+        self.assertAlmostEqual(gs[0], 2.0, places=4)
+        self.assertAlmostEqual(gs[1], 6.0, places=4)
+        self.assertFalse(ProblemExec.cls_is_active())
+
+    def test_the_lift_matches_a_nested_solve_per_child(self):
+        # by hand: for each condition solve g, then pick a; the lifted answer must agree
+        lifted = Mini()
+        with lifted.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+            [pb.eval(c=cval, name="runs", lift="g") for cval in (1.0, 3.0)]
+        nested = Mini()
+        for step in nested.solve(vars="a", combos="opt"):
+            worst = 0.0
+            for cval in (1.0, 3.0):
+                r = nested.solve(vars="g", obj="q", c=cval, combos="opt")()
+                worst += r.dataframe["q"].iloc[-1]
+            step.tell(worst)
+        self.assertAlmostEqual(lifted.a, nested.a, places=4)
+
+
+if __name__ == "__main__":
+    unittest.main()

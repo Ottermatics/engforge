@@ -41,6 +41,7 @@ import numpy as np
 from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
+from engforge.binding import bind_records
 
 
 # --------------------------------------------------------------------------
@@ -57,13 +58,11 @@ class Branch(Component):
     broadcasts it in. A branch cannot know the header pressure by itself; that
     is exactly why the unknown lives upstairs.
 
-    Note what is *absent* here: no ``Solver.declare_var``, no ``Solver.con_eq``.
-    Collection members' solver declarations are silently ignored — verified with
-    ``sandbox/cycles/probe_c_collection.py``, where three members of a
-    ``ComponentDict`` each declared the same var and constraint and the solver
-    saw only the plain-slot sibling (``Xans`` keys ``['plain.x']``, the plain
-    child solved to ``x = 1.0``, the three members stayed frozen at ``3.0``).
-    A collection supplies physics. It never supplies declarations.
+    Note what is *absent* here: no ``Solver.declare_var``, no ``Solver.con_eq``. The
+    leg's flow follows from the header pressure in closed form, so the one unknown is
+    the pressure, upstairs. (A member of a wide collection may declare its own
+    unknowns and equations, and they join the problem under its path: since S3, see
+    ``examples/ready/pipe_network.py``, where each leg's flow is its own unknown.)
     """
 
     K: float = field(default=1.0)  # loss coefficient, dP = K*w^2
@@ -200,7 +199,7 @@ def residual_norm(man):
     the children still hold whatever they were last handed, and you would be
     measuring a residual of a state the system is not actually in.
     """
-    row = man.eval().dataframe.iloc[0]
+    row = man.eval()().dataframe.iloc[0]
     return float(np.hypot(row["flow_resid"], row["head_resid"]))
 
 
@@ -217,7 +216,7 @@ def solve_balance(man):
     """
     # engforge writes one progress "." to stdout per run; give it a label
     print("  solving            ", end="", flush=True)
-    res = man.solve(combos="balance", slv_vars="*")
+    res = man.solve(combos="balance", slv_vars="*")()
     print()
     return res["output"][0]
 
@@ -268,7 +267,7 @@ if __name__ == "__main__":
     r1 = residual_norm(man)
     print(f"  residual norm      {r1:.6e}   <- balanced")
     print(f"  Xans               {out['Xans']}")
-    print(f"  SLSQP              nfev={ans.nfev} nit={ans.nit} success={ans.success}")
+    print(f"  solver             nfev={ans.nfev} nit={getattr(ans, 'nit', '-')} success={ans.success}")
     print(f"  flow_resid         {man.flow_resid:+.6e}")
     print(f"  head_resid         {man.head_resid:+.6e}")
     print()
@@ -294,7 +293,7 @@ if __name__ == "__main__":
     print(f"  w_total in row     {float(row['w_total']):.9f}")
     print(f"  closure error      {abs(frame_sum - float(row['w_total'])):.3e}")
     print(f"  pump head in row   {float(row['pump.head']):.9f}")
-    print(f"  header dp in row   {float(row['dp']):.9f}")
+    print(f"  header dp in row   {float(row['dP']):.9f}")
 
     # ----------------------------------------------------------------------
     # ACT 3 - someone taps the header for an instrument line. The network grows
@@ -305,9 +304,9 @@ if __name__ == "__main__":
     print("\n=== ACT 3 - append a branch; the problem grows, the code does not ===")
 
     n_before = len(bl.data)
-    before_props = len(man.system_references(recache=True)["properties"])
+    before_props = len(bind_records(man)["properties"])
     bl["tap"] = Branch(K=36.0)  # a small, very restrictive instrument tap
-    after_props = len(man.system_references(recache=True)["properties"])
+    after_props = len(bind_records(man)["properties"])
 
     print(f"  branches           {n_before} -> {len(bl.data)}")
     print(f"  tabulated props    {before_props} -> {after_props}")
@@ -325,7 +324,7 @@ if __name__ == "__main__":
     xans4 = out["Xans"]
     r2 = residual_norm(man)
     print(f"  Xans               {xans4}   <- still 2 unknowns")
-    print(f"  SLSQP              nfev={ans.nfev} nit={ans.nit} success={ans.success}")
+    print(f"  solver             nfev={ans.nfev} nit={getattr(ans, 'nit', '-')} success={ans.success}")
     print(f"  residual norm      {r2:.6e}")
     print()
     balance_table(man, truth4[0])
@@ -355,7 +354,7 @@ if __name__ == "__main__":
     ans = out["ans"]
     r3 = residual_norm(man)
     print(f"  Xans               {out['Xans']}")
-    print(f"  SLSQP              nfev={ans.nfev} nit={ans.nit} success={ans.success}")
+    print(f"  solver             nfev={ans.nfev} nit={getattr(ans, 'nit', '-')} success={ans.success}")
     print(f"  residual norm      {r3:.6e}")
     print(
         f"  landed on the same root: ddP = {abs(man.dP - truth4[0]):.3e},"
@@ -378,7 +377,7 @@ if __name__ == "__main__":
 
     # ACT 2: continuity holds in the recorded row.  observed 2.631e-10 closure
     closure = abs(frame_sum - float(row["w_total"]))
-    head_gap = abs(float(row["pump.head"]) - float(row["dp"]))
+    head_gap = abs(float(row["pump.head"]) - float(row["dP"]))
     assert closure < 1e-6, f"dataframe does not close: {closure}"
     assert head_gap < 1e-5, f"head mismatch in row: {head_gap}"
     print(f"  act 2  frame closure {closure:.3e}  (< 1e-6)")

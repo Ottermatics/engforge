@@ -45,7 +45,7 @@ class SimpleField(System):
 
 if __name__ == "__main__":
     sf = SimpleField()
-    res = sf.solve(slv_vars="*", revert=True)
+    res = sf.solve(slv_vars="*", revert=True)()
     assert sf.x == 1  # keep original
     assert sf.y == 1  # keep original
 

@@ -31,7 +31,7 @@ def mk():
 class TestResultCases(unittest.TestCase):
     def test_run_returns_cases_with_disjoint_rows(self):
         s = mk()
-        s.eval(a=[1, 2, 3], revert=False)
+        s.eval(a=[1, 2, 3], revert=False)()
         res = s.last_context.result
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 3)
@@ -41,10 +41,32 @@ class TestResultCases(unittest.TestCase):
 
     def test_mapping_compat(self):
         s = mk()
-        out = s.eval(a=[1, 2], revert=False)
+        out = s.eval(a=[1, 2], revert=False)()
         self.assertIn(0, out["output"])
         self.assertEqual(out["input_sets"][0]["a"], 1)
         self.assertEqual(len(out["input_sets"]), 2)
+
+    def test_a_column_has_the_name_its_value_was_recorded_under(self):
+        # the run's frame lower-cased its columns while a case's frame did not: `dP` was `dp` in one
+        # and `dP` in the other
+        @forge
+        class Leg(Component):
+            dP: float = field(default=3.0)
+
+        @forge
+        class Net(System):
+            T: float = field(default=300.0)
+            leg: Leg = Slot.define(Leg)
+
+            @system_property
+            def Q(self) -> float:
+                return 2.0 * self.T
+
+        n = Net(leg=Leg())
+        res = n.eval(T=[300.0, 310.0])()
+        for frame in (res.dataframe, res.cases[0].dataframe, n.dataframe):
+            self.assertTrue({"T", "Q", "leg.dP"} <= set(frame.columns), list(frame.columns))
+        self.assertEqual(res.dataframe["Q"].tolist(), [600.0, 620.0])
 
     def test_case_record_dedup(self):
         c = Case({"a": 1})
@@ -94,11 +116,11 @@ class TestSparseRecording(unittest.TestCase):
         import pandas
 
         s1 = mk()
-        s1.eval(a=[1.0, 2.0], revert=False)
+        s1.eval(a=[1.0, 2.0], revert=False)()
         df_all = s1.last_context.result.dataframe
 
         s2 = mk()
-        s2.eval(a=[1.0, 2.0], save_mode="sparse", revert=False)
+        s2.eval(a=[1.0, 2.0], save_mode="sparse", revert=False)()
         res = s2.last_context.result
         cases = [c for c in res.cases if c.rows]
         dense = pandas.concat(
@@ -139,7 +161,7 @@ class TestSimulateResult(unittest.TestCase):
         from engforge._testing_components import SpringMass
 
         s = SpringMass()
-        res = s.simulate(dt=0.01, endtime=0.2)
+        res = s.simulate(dt=0.01, endtime=0.2)()
         self.assertIs(s.last_result, res)
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 1)  # one episode, one case
@@ -152,7 +174,7 @@ class TestSimulateResult(unittest.TestCase):
         shapes = {}
         for mode in ("all", "sparse"):
             s = SpringMass()
-            df = s.simulate(dt=0.01, endtime=0.5, save_mode=mode).dataframe
+            df = s.simulate(dt=0.01, endtime=0.5, save_mode=mode)().dataframe
             case = [c for c in s.last_result.cases if c.rows][0]
             counts[mode] = sum(len(r) for r in case.rows.values())
             shapes[mode] = df.shape
@@ -192,7 +214,7 @@ class TestSaveModes(unittest.TestCase):
     def run_mode(self, mode, solve=True):
         s = SolvedSys(comp=Inner())
         kw = dict(combos="w", slv_vars="*") if solve else {}
-        s.solve(a=[1.0, 2.0], save_mode=mode, **kw)
+        s.solve(a=[1.0, 2.0], save_mode=mode, **kw)()
         return s.last_result.dataframe
 
     def test_every_mode_runs(self):

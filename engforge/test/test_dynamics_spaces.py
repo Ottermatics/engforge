@@ -10,7 +10,7 @@ class TestDynamics(unittest.TestCase):
         ds = DynamicSystem(comp=dc)
 
         min_kw = {"normalize": np.array([1 / 1000])}
-        df = ds.simulate(dt, endtime, run_solver=False).dataframe
+        df = ds.simulate(dt, endtime, run_solver=False)().dataframe
 
         # ax = df.plot("time", ["x", "comp_x", "trns_x", "comp_x0"])
         # # ax.set_ylim(-1,5)
@@ -29,7 +29,7 @@ class TestDynamics(unittest.TestCase):
         dc = DynamicComponent()
         ds = DynamicSystem(comp=dc)
 
-        ans = ds.solve(dxdt=0, combos="time", slv_vars="x,v,comp.x,comp.v")
+        ans = ds.solve(dxdt=0, combos="time", slv_vars="x,v,comp.x,comp.v")()
         output = ans["output"][0]
         self.assertTrue(output["success"])
 
@@ -46,5 +46,5 @@ class TestDynamics(unittest.TestCase):
         singular. The solve reports non-success instead of a masked
         least-squares pass."""
         ds = DynamicSystem(comp=DynamicComponent())
-        ans = ds.solve(dxdt=0, combos="time")
+        ans = ds.solve(dxdt=0, combos="time")()
         self.assertFalse(ans["output"][0]["success"])

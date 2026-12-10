@@ -11,7 +11,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "pipe_network"
 PROBLEM = "class 2: a network whose legs declare their own unknowns and equations"
-NEEDS = "S3/C4 (a collection's members' declarations join the problem)"
+NEEDS = ""
 
 LEGS = {"coarse": (1.0, 0.5), "medium": (4.0, 1.0), "fine": (9.0, 2.0)}
 DP0, KF = 84.4, 0.4
@@ -44,12 +44,10 @@ class TestPipeNetwork(unittest.TestCase):
         for name, wi in want_split.items():
             self.assertLess(abs(split[name] - wi), 1e-9 * wi, name)
 
-    @unittest.expectedFailure  # needs C4: today the legs' unknowns and equations are ignored
     def test_the_header_and_the_split(self):
         ex = load(EXAMPLE)
         self.check(ex.balance(ex.network(LEGS)), balanced(LEGS))
 
-    @unittest.expectedFailure  # needs C4
     def test_a_leg_added_later_brings_its_unknown_and_its_equation(self):
         ex = load(EXAMPLE)
         man = ex.network(LEGS)

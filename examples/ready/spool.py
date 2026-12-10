@@ -12,15 +12,14 @@ What changed from today's interface:
 - The turbine declares its own sizing unknowns (A_t, S_t); nothing is duplicated on the spool.
 - The two balances are equations between the machines' values (`Solver.con_eq("W",
   "turb.flow_capacity")`), not hand-written net-residual properties on the spool.
-- The answers hold to 1e-9 of the closed form (design) and of a bracketed root (off-design).
+- Its test checks the design against the closed form to 1e-9, and the off-design against a
+  bracketed root: N and W to 1e-9, the pressure ratio to 1e-8.
 
+Partly ready since S3 (2026-12-04): a signal's target may name several fields
+("comp.W,turb.W": one value, every target), and the design holds to 1e-9.
 Not ready yet:
-- Building the spool raises today: "SchemaError: 1 declaration(s) cannot work: Spool.pass_flow:
-  signal target 'comp.W,turb.W': the Compressor there has no slot 'W,turb'" (a signal has one
-  target); needs S3.
-- Written with one target per signal, design reaches 7e-10 but the off-design sweep stops 1.2e-6
-  from the root: equations are solved by SLSQP on the sum of squared residuals; needs C2 (a root
-  solver for a square set of equations).
+- The off-design sweep stops 1.2e-6 from the root: equations are solved by SLSQP on the sum of
+  squared residuals; needs C2 (a root solver for a square set of equations).
 """
 
 import math
@@ -100,15 +99,15 @@ def spool(**kw) -> Spool:
 
 def design(sp: Spool) -> tuple:
     """size the turbine for the duty the spool holds now: (A_t, S_t), kept on the turbine"""
-    sp.solve(combos="design")
+    sp.solve(combos="design")()
     return sp.turb.A_t, sp.turb.S_t
 
 
 def offdesign(sp: Spool, thetas: list) -> list:
     """the spool at each turbine inlet temperature, warm-started point to point:
     [(theta, N, W, PR)]"""
-    df = sp.solve(combos="offdesign", **{"turb.theta": thetas}).dataframe
-    return list(zip(df["turb.theta"], df["n"], df["w"], df["comp.pr"]))
+    df = sp.solve(combos="offdesign", **{"turb.theta": thetas})().dataframe
+    return list(zip(df["turb.theta"], df["N"], df["W"], df["comp.PR"]))
 
 
 if __name__ == "__main__":

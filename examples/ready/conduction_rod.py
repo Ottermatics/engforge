@@ -14,9 +14,8 @@ What changed from today's interface:
   sideways path.
 - Nothing is declared on the rod: the size of the mesh is data.
 
-Not ready yet:
-- `rod.solve()` sees no unknown today: no cell moves, and every cell stays at its start of 50 C;
-  a collection's members' declarations are ignored (C4); needs S3.
+Ready since S3 (C4, 2026-12-04): a wide collection's members bring their own declarations, under
+their path (`cells.cell.0.T`). Before, `rod.solve()()` saw no unknown and every cell stayed at 50 C.
 """
 
 from engforge import System, Component, forge, field, Slot, Solver
@@ -83,7 +82,7 @@ def rod(n: int = 8, T_hot: float = 100.0, T_cold: float = 0.0) -> Rod:
 
 def profile(r: Rod) -> list:
     """solve the cells together: the temperature of each, hot end first"""
-    r.solve()
+    r.solve()()
     return [cell.T for cell in r.cells]
 
 

@@ -10,10 +10,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "system_id"
 PROBLEM = "class 7: fit model parameters to a recorded trace, an optimization over a whole march"
-NEEDS = (
-    "XI.9 (nested problems: a simulate laid out in a solve block, vars=/obj= at the call). Once "
-    "ready it is slow: about 120 simulates of 1.2 s each today"
-)
+NEEDS = ""
 
 K_TRUE, C_TRUE = 10.0, 0.6  # the bench's rig: only the test knows them
 M, F0, W_F = 1.0, 1.0, 2.0  # the example's mass and force
@@ -54,7 +51,6 @@ def tearDownModule():
 
 
 class TestSystemId(unittest.TestCase):
-    @unittest.expectedFailure  # needs XI.9: a simulate laid out in a solve block, vars=/obj= at the call
     def test_fit_recovers_the_rig(self):
         ex = load(EXAMPLE)
         r = ex.rig(*recorded_trace())

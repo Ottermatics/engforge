@@ -42,7 +42,7 @@ solver glue or MDAO boilerplate.
 3. **Composition** — components mount into systems through **slots**; **signals** push values between
    them; a system is just a component that owns others.
 4. **The solve** — you declare solver **variables**, **constraints** (residuals driven to zero), and
-   **objectives**. `solve()` assembles the active set and solves it.
+   **objectives**. `solve()` assembles the active set into a problem; calling the problem solves it.
 5. **Results** — a run returns a `Result` that owns its rows; render it as a pandas `DataFrame`. The
    model objects stay clean — results live with the run, not smeared across the components.
 
@@ -61,7 +61,7 @@ solver glue or MDAO boilerplate.
 | `Time.integrate(var, rate)` | make a variable a dynamic state for transient runs |
 | `@Solver.procedure` | a method the problem runs on every evaluation (a fan-out, a black-box call, a nested solve) |
 | **combos** | the selection lever — tag declarations and pick them at `solve(combos=...)` to **re-scope** one model (design vs. off-design, …) without rewriting it |
-| `eval` / `solve` / `search` / `simulate` → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. Each takes `revert=` (what stays on the system afterwards) and `carry=` (where each point of a sweep starts), and each is its own problem, so they nest |
+| `eval` / `solve` / `search` / `simulate` → problem → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. A verb builds a problem and runs nothing; calling the problem runs it and returns a `Result` (`tank.solve()()`), `for step in tank.solve():` runs a loop body at each of its steps, and `with tank.solve() as p:` opens it around a block. Each takes `revert=` (what stays on the system afterwards) and `carry=` (where each point of a sweep starts), and each is its own problem, so they nest |
 | `Analysis` | wrap a system with derived results, plots, and reporters |
 
 **Problem types this expresses:** feed-forward design studies · balanced networks (jet engines, pipe
@@ -93,7 +93,7 @@ class Tank(System):
     fill = Solver.constraint_equality("volume", "target_volume")  # drive volume - target -> 0
 
 tank = Tank()
-result = tank.solve()             # solve, and keep the answer on the object
+result = tank.solve()()           # build the problem and run it: the answer stays on the object
 print(tank.height, tank.volume)   # 5.0  10.0
 result.dataframe                  # the solve, tabulated
 ```

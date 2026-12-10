@@ -117,7 +117,7 @@ class TestProcedureCombos(unittest.TestCase):
 class TestProcedureInASolve(unittest.TestCase):
     def test_procedure_runs_inside_the_solve(self):
         s = Broadcast(leaf=Leaf())
-        s.solve()
+        s.solve()()
         self.assertAlmostEqual(s.x, 2.0, places=4)
         self.assertAlmostEqual(s.leaf.y, 2.0, places=4)
 
@@ -305,24 +305,24 @@ class TestProceduresFollowTheTree(unittest.TestCase):
         with ProblemExec(s, {}, revert=False):
             pass  # one pass
         self.assertEqual(s.part.gain, 6.0)
-        self.assertEqual(s.eval(g=[2.0, 5.0]).dataframe["part.gain"].tolist(), [6.0, 15.0])
+        self.assertEqual(s.eval(g=[2.0, 5.0])().dataframe["part.gain"].tolist(), [6.0, 15.0])
 
     def test_a_solve_through_a_rebuilt_component_settles(self):
         s = Rebuilder(part=Derived())
-        self.assertTrue(s.solve()["output"][0]["success"])
+        self.assertTrue(s.solve()()["output"][0]["success"])
         self.assertAlmostEqual(s.y, 1.0, places=6)
 
     def test_two_procedures_whose_functions_share_a_name_both_run(self):
         # found in the P4 review (round 2): the once-per-pass key took the function's name, so
         # the second of two `proc`s was taken for the first and never ran
-        df = Made().eval(x=[2.0, 3.0]).dataframe
+        df = Made().eval(x=[2.0, 3.0])().dataframe
         self.assertEqual((df["a"].tolist(), df["b"].tolist()), ([4.0, 6.0], [6.0, 9.0]))
 
     def test_a_component_that_keeps_replacing_itself_is_refused(self):
         # found in the P4 review (round 2): each new pipe ran its procedure, which put in the next
         # one: the pass never ended
         with self.assertRaises(IllegalArgument) as caught:
-            line().eval()
+            line().eval()()
         self.assertIn("pipe.resize", str(caught.exception))
         self.assertFalse(ProblemExec.cls_is_active())
 
@@ -332,32 +332,32 @@ class TestProcedureModes(unittest.TestCase):
         # found in the P4 review: only the pre phase ran after a revert, so the summary stayed at
         # the last point (50 while x = 1)
         s = Summary()
-        s.eval(revert=False)
-        self.assertEqual(s.eval(x=[5.0]).dataframe["summary"].tolist(), [50.0])
+        s.eval(revert=False)()
+        self.assertEqual(s.eval(x=[5.0])().dataframe["summary"].tolist(), [50.0])
         self.assertEqual((s.x, s.summary), (1.0, 10.0))
 
     def test_a_post_signal_is_applied_once_per_post_phase(self):
         # found in the P4 review (round 2): the post signals were applied again after the post
         # procedures, so a booking signal booked twice whenever a post procedure existed
-        row = Ledger().eval(x=[2.0], revert=False).dataframe.iloc[-1]
+        row = Ledger().eval(x=[2.0], revert=False)().dataframe.iloc[-1]
         self.assertEqual((row["acc"], row["stamp"]), (2.0, 20.0))
         # and when a post procedure puts a component in a slot (the rebuild applied them again)
-        row = LedgerNote(note=Note()).eval(x=[2.0], revert=False).dataframe.iloc[-1]
+        row = LedgerNote(note=Note()).eval(x=[2.0], revert=False)().dataframe.iloc[-1]
         self.assertEqual((row["acc"], row["note.v"]), (2.0, 2.0))
 
     def test_a_reverting_verb_does_not_book_its_start_again(self):
         # found in the P4 review (round 2): putting the system back ran the post phase at the
         # start state again, so a count grew by one with every reverting verb
         s = Staged()
-        s.eval(revert=False)  # brought up to date at x = 1: the post phase ran once
+        s.eval(revert=False)()  # brought up to date at x = 1: the post phase ran once
         self.assertEqual(s.post_runs, 1)
-        s.eval(x=[2.0])
-        s.solve(revert=True)
+        s.eval(x=[2.0])()
+        s.solve(revert=True)()
         self.assertEqual((s.x, s.post_runs, s.report), (1.0, 1, 10.0))
 
     def test_a_post_procedure_runs_once_at_each_answer(self):
         s = Staged()
-        res = s.solve(revert=False)
+        res = s.solve(revert=False)()
         self.assertAlmostEqual(s.x, 2.0, places=5)
         self.assertEqual(s.post_runs, 1)  # once, at the answer
         self.assertAlmostEqual(s.report, 20.0, places=4)  # and it saw the answer
@@ -365,19 +365,19 @@ class TestProcedureModes(unittest.TestCase):
 
     def test_a_post_procedure_in_a_sweep(self):
         s = Staged()
-        s.eval(x=[1.0, 2.0, 3.0], revert=False)
+        s.eval(x=[1.0, 2.0, 3.0], revert=False)()
         self.assertEqual(s.post_runs, 3)
 
     def test_both_runs_in_both_phases(self):
         CALLS.clear()
-        Both().eval(x=[3.0], revert=False)
+        Both().eval(x=[3.0], revert=False)()
         # the verb's entry (pre, at x = 1), the point's entry (pre, then the check that one pass
         # settles it: pre again), the point's row (post)
         self.assertEqual(CALLS, [1.0, 3.0, 3.0, 3.0])
 
     def test_a_post_procedure_ends_every_rate_evaluation_of_a_transient(self):
         s = Leaky()
-        res = s.simulate(dt=0.1, endtime=0.5, revert=False)
+        res = s.simulate(dt=0.1, endtime=0.5, revert=False)()
         df = res.dataframe
         # a row is the state at the end of its rate evaluation: the post procedure saw it
         self.assertEqual(df["mark"].tolist(), df["h"].tolist())
@@ -402,7 +402,7 @@ class TestUpdateIsAnOrdinaryMethod(unittest.TestCase):
             part = Slot.define(Legacy)
 
         h = Holder(part=Legacy())
-        h.eval(revert=False)
+        h.eval(revert=False)()
         self.assertEqual(h.part.a, 1.0)  # only procedures run
 
     def test_a_procedure_may_be_named_update(self):

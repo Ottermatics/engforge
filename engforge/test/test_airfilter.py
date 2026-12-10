@@ -36,7 +36,7 @@ class TestFilterSystem(unittest.TestCase):
 
     def test_plot(self):
         N = 10
-        self.af.solve(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*", revert=True)
+        self.af.solve(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*", revert=True)()
         if HAS_VIZ:
             fig = self.af.flow_curve()
             self.assertIsNotNone(fig)

@@ -7,17 +7,13 @@ sees the same draws: the sample average is one smooth function of d, and a gradi
 converges on it. Two runs give the same answer.
 
 What changed from today's interface:
-- The design is one problem with its unknown (`vars="d"`) and objective (`obj="y"`) named at the
-  call. Opened as a block, the solve lays out one `eval` per seed; each evaluation of the design
-  runs them all and sums y read at the end of each (XI.9). Today that loop is written by hand in a
-  property or procedure, or the solve sits inside scipy outside the model.
+- The design is one problem with its unknown (`vars="d"`) and objective (`obj="SUM(draws.y)"`)
+  named at the call. Opened as a block, the solve lays out one `eval` per seed, named `draws`; each
+  evaluation of the design runs them all and sums the y each one recorded. Today that loop is
+  written by hand in a property or procedure, or the solve sits inside scipy outside the model.
 - The randomness is an input: `seed` is a field like any other, so a draw is part of the state an
   evaluation reads, never a side effect of evaluating.
 
-Not ready yet:
-- Today `s.solve(vars="d", obj="y")` runs before the block is entered (Python evaluates the call
-  first) and raises "AssertionError: bad input vars" (solveable.py:275): a verb takes no
-  vars=/obj=, and the Result it returns is no context manager; needs XI.9 (nested problems).
 """
 
 import numpy
@@ -51,9 +47,9 @@ def noisy(**kw) -> Noisy:
 
 def best_design(s: Noisy, seeds) -> float:
     """the d that minimizes the cost summed over the draws `seeds`; kept on the system"""
-    with s.solve(vars="d", obj="y") as pb:
+    with s.solve(vars="d", obj="SUM(draws.y)") as pb:
         for seed in seeds:
-            pb.eval(seed=seed)
+            pb.eval(seed=seed, name="draws")
     return s.d
 
 

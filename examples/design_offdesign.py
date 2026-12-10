@@ -25,8 +25,8 @@ unknowns with `combos=` and pick the tag at `solve()` time:
     run_N   = Solver.declare_var("N",   combos="offdesign")   # operating point
     r_flow  = Solver.con_eq("flow_net", 0.0, combos="design,offdesign")
 
-    spool.solve(combos="design")    -> unknowns are (A_t, S_t), duty is held
-    spool.solve(combos="offdesign") -> unknowns are (N, W),  hardware is held
+    spool.solve(combos="design")()    -> unknowns are (A_t, S_t), duty is held
+    spool.solve(combos="offdesign")() -> unknowns are (N, W),  hardware is held
 
 The spool owns all four and broadcasts them to the compressor and turbine
 with signals, so whichever partition is unknown, the children see it:
@@ -197,7 +197,7 @@ def solve(system, mode, **matrix):
 
     solve keeps the answer ON the object and warm-starts each sweep point
     from the last (revert=False, carry=True are its defaults)."""
-    res = system.solve(combos=mode, slv_vars="*", **matrix)
+    res = system.solve(combos=mode, slv_vars="*", **matrix)()
     return res, res["output"][0]["ans"]
 
 
@@ -291,7 +291,7 @@ if __name__ == "__main__":
     print(f"  S_t  = {S_t:.12f}   (closed form {hS:.12f})")
     print(f"  duty untouched: N = {sized.N}, W = {sized.W}, PR = {sized.comp.PR}")
     print(f"  residuals: flow = {sized.flow_net:+.3e}, shaft = {sized.shaft_net:+.3e}")
-    print(f"  SLSQP: nfev = {ans_d.nfev}, nit = {ans_d.nit}, success = {ans_d.success}")
+    print(f"  solver: nfev = {ans_d.nfev}, nit = {getattr(ans_d, 'nit', '-')}, success = {ans_d.success}")
 
     # ======================================================================
     # 2. The consistency check every cycle deck has to pass.
@@ -310,7 +310,7 @@ if __name__ == "__main__":
     print(f"  PR   = {sized.comp.PR:.12f}   (design point {PR_DESIGN})")
     print(f"  hardware untouched: A_t = {sized.A_t:.12f}, S_t = {sized.S_t:.12f}")
     print(f"  residuals: flow = {sized.flow_net:+.3e}, shaft = {sized.shaft_net:+.3e}")
-    print(f"  SLSQP: nfev = {ans_c.nfev}, nit = {ans_c.nit}, success = {ans_c.success}")
+    print(f"  solver: nfev = {ans_c.nfev}, nit = {getattr(ans_c, 'nit', '-')}, success = {ans_c.success}")
     consistency_err = max(abs(sized.N - 1.0), abs(sized.W - 1.0))
     print(f"  worst deviation from the design point: {consistency_err:.3e}")
 

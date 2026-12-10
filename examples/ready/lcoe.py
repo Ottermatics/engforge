@@ -73,7 +73,7 @@ class WindTurbine(System):
 
 def operate(winds: list) -> list:
     """the operating point and its cost at each wind speed: [(v, omega, p_gen, lcoe)]"""
-    df = WindTurbine().solve(v=winds).dataframe
+    df = WindTurbine().solve(v=winds)().dataframe
     return list(zip(df["v"], df["omega"], df["p_gen"], df["lcoe"]))
 
 

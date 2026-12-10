@@ -12,19 +12,17 @@ The physics sits where it lives:
 
 What changed from today's interface (examples/balanced_network.py):
 - The legs are members of a collection and declare their own unknowns and equations: today's
-  example says "A collection supplies physics. It never supplies declarations." and keeps every
-  unknown on the parent.
+  example keeps every unknown on the parent (until S3 its Branch said "A collection supplies
+  physics. It never supplies declarations.").
 - The pump's flow is the pump's own unknown, not a duplicate `w_total` on the manifold pushed down
   by a signal.
 - The balances are equations between values (`Solver.con_eq("pump.head", "dP")`), not
   hand-written residual properties.
 - Adding a leg adds its unknown and its equation; the problem stays square.
 
-Not ready yet:
-- Today the legs' declarations are ignored, so the problem is the manifold's two equations with
-  two unknowns and every leg stuck at its starting flow of 1.0: the solve settles the header at
-  dP = 80.8 with a pump flow of 3.0, where the network balances at dP = 39.49 and 10.60; needs
-  S3 (C4).
+Ready since S3 (C4, 2026-12-04): a wide collection's members bring their own declarations, under
+their path (`legs.coarse.w`). Before, the legs' declarations were ignored and the solve settled the
+header at dP = 80.8 with every leg at its starting flow, where the network balances at 39.49.
 """
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal
@@ -102,7 +100,7 @@ def network(legs: dict) -> Manifold:
 
 def balance(man: Manifold) -> tuple:
     """solve the network: (header pressure, pump flow, {leg: flow})"""
-    man.solve()
+    man.solve()()
     return man.dP, man.pump.w, {name: leg.w for name, leg in man.legs.items()}
 
 

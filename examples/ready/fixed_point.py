@@ -12,15 +12,11 @@ What changed from today's interface:
 - The aerodynamic model owns its design input d and declares it as the unknown; the system holds
   only the target and the equation `Solver.con_eq("A.a", "a_target")`.
 
-Not ready yet:
-- Both functions raise today as the verb's point opens, before any row: "IllegalArgument: signals
-  and procedures do not settle: ['structure-....a_in', 'aero-....b_in'] still change after 10
-  passes. A procedure must give the same result when it runs again from the same inputs." The
-  loop closes by 0.9025 a round trip, so plain passes need ~230 to reach 1e-9; the engine allows
-  10 and does not accelerate them; needs C1 (signal loops iterated to tolerance).
-- Torn by hand today (an unknown on A.b_in and an equation A.b_in = B.b), the loop alone stops
-  7e-7 from a = b = 20 (SLSQP on the squared residual); needs C2. The design solve torn that way
-  (by hand, outside this file) reaches 1.4e-13.
+Ready (C1): the engine iterates the signal loop to a fixed point at every evaluation. The loop
+closes by 0.9025 a round trip, so it is iterated (the change shrinking each pass) until it comes to
+rest bit-exact, not capped at a handful of passes. `consistent()` reaches the fixed point to ~1e-13;
+`design_for` is a single linear design equation on top, so the one-unknown solve is exact once the
+loop is (d to ~1e-14, a and b to ~1e-13) — no root solver is needed for this problem.
 """
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal
@@ -73,14 +69,14 @@ def coupled(**kw) -> Coupled:
 
 def consistent() -> tuple:
     """the two disciplines in agreement at the design as built, no solver: (a, b)"""
-    row = coupled().eval().dataframe.iloc[-1]
-    return row["a.a"], row["b.b"]
+    row = coupled().eval()().dataframe.iloc[-1]
+    return row["A.a"], row["B.b"]
 
 
 def design_for(a_target: float) -> tuple:
     """the design input that puts the aerodynamic answer on the target: (d, a, b)"""
-    row = coupled().solve(combos="size", a_target=a_target).dataframe.iloc[-1]
-    return row["a.d"], row["a.a"], row["b.b"]
+    row = coupled().solve(combos="size", a_target=a_target)().dataframe.iloc[-1]
+    return row["A.d"], row["A.a"], row["B.b"]
 
 
 if __name__ == "__main__":

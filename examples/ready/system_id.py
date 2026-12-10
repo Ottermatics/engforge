@@ -7,17 +7,14 @@ model's x and the recorded x, carried as a state (err) so the march itself compu
 an optimization over a whole march: every evaluation of (k, c) is one simulate.
 
 What changed from today's interface:
-- The fit is one problem with its unknowns (`vars="k,c"`) and objective (`obj="err"`) named at the
-  call. Opened as a block, the solve lays out one `simulate`; each evaluation of (k, c) runs the
-  march from the block's recorded state and reads err at its end (XI.9). Today the march sits in a
-  procedure or a scipy loop outside the model, and the misfit is summed by hand from the rows.
+- The fit is one problem with its unknowns (`vars="k,c"`) and objective (`obj="march.err"`) named
+  at the call. Opened as a block, the solve lays out one `simulate`, named `march`; each evaluation
+  of (k, c) runs the march from the block's state, and the objective is the err it ended with.
+  Today the march sits in a procedure or a scipy loop outside the model, and the misfit is summed
+  by hand from the rows.
 - The recording is a component the rig holds; it answers the measured x at the rig's clock
   (`self.time`), so the misfit is an ordinary property integrated like any rate.
 
-Not ready yet:
-- Today `rig.solve(vars="k,c", obj="err")` runs before the block is entered (Python evaluates the
-  call first) and raises "AssertionError: bad input vars" (solveable.py:275): a verb takes no
-  vars=/obj=, and the Result it returns is no context manager; needs XI.9 (nested problems).
 """
 
 import numpy
@@ -87,8 +84,8 @@ def rig(t_rec, x_rec, **kw) -> Rig:
 
 def identify(r: Rig) -> tuple:
     """the (k, c) whose march over the recording's 10 s misses it least; kept on the rig"""
-    with r.solve(vars="k,c", obj="err") as fit:
-        fit.simulate(endtime=10.0, dt=0.05)
+    with r.solve(vars="k,c", obj="march.err") as fit:
+        fit.simulate(endtime=10.0, dt=0.05, name="march")
     return r.k, r.c
 
 

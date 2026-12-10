@@ -60,13 +60,13 @@ class HingePin(System):
 def study(loads: list, diameters: list) -> list:
     """the pin at every (load, diameter) of the input matrix, no solver; the pin is put back:
     [(F, d, shear, margin, mass)]"""
-    df = HingePin().eval(F=loads, d=diameters).dataframe
-    return list(zip(df["f"], df["d"], df["shear"], df["margin"], df["mass"]))
+    df = HingePin().eval(F=loads, d=diameters)().dataframe
+    return list(zip(df["F"], df["d"], df["shear"], df["margin"], df["mass"]))
 
 
 def size_for(loads: list) -> list:
     """the lightest pin that holds, per load: [d]"""
-    df = HingePin().solve(combos="size", F=loads).dataframe
+    df = HingePin().solve(combos="size", F=loads)().dataframe
     return list(df["d"])
 
 

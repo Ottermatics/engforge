@@ -85,8 +85,8 @@ if __name__ == "__main__":
     import numpy as np
 
     fb = FourBar()
-    fb.solve(combos="*")
+    fb.solve(combos="*")()
 
     df = fb.last_context.dataframe
 
-    fb.solve(combos="goal,gamma,theta,lim", theta=np.linspace(0, 3.14159))
+    fb.solve(combos="goal,gamma,theta,lim", theta=np.linspace(0, 3.14159))()

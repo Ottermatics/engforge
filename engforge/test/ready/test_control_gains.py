@@ -8,13 +8,14 @@ import unittest
 import numpy as np
 from scipy import optimize
 
-from engforge.test.ready._ready import load, forget_examples
+from engforge.test.ready._ready import SLOW, load, forget_examples
 
 EXAMPLE = "control_gains"
 PROBLEM = "nested problems: one search around several simulates; a solve around each"
 NEEDS = (
-    "XI.9 (a verb opened as a block, vars=/obj= at the call). Once ready it is slow: the global "
-    "search runs about 84 candidates x 3 simulates of 1.2 s each today, about 5 minutes"
+    "lift (C2) for speed: since I3 the global gains (2.5 minutes) and the schedule (1 minute) are "
+    "ready; the kp-global / ki-scheduled search runs three nested solves at every candidate "
+    "(about 40 minutes), so it runs only with ENGFORGE_SLOW=1"
 )
 
 CONDITIONS = {"cold": (0.6, 2.0, 1.0), "nominal": (1.0, 1.0, 2.0), "hot": (1.8, 0.5, 1.0)}
@@ -71,7 +72,6 @@ def tearDownModule():
 
 
 class TestControlGains(unittest.TestCase):
-    @unittest.expectedFailure  # needs XI.9: a verb opened as a block, vars= and obj= at the call
     def test_global_gains_are_one_pair_for_every_condition(self):
         ex = load(EXAMPLE)
         kp, ki = ex.global_gains(ex.plant(), config={"options": {"seed": 0, "maxiter": 5, "popsize": 5}})
@@ -82,7 +82,6 @@ class TestControlGains(unittest.TestCase):
         self.assertLess(abs(kp - ref.x[0]), 0.01)
         self.assertLess(abs(ki - ref.x[1]), 0.01)
 
-    @unittest.expectedFailure  # needs XI.9
     def test_a_solve_around_each_condition_gives_a_schedule(self):
         ex = load(EXAMPLE)
         sched = ex.schedule(ex.plant())
@@ -95,7 +94,8 @@ class TestControlGains(unittest.TestCase):
             # scheduled gains beat the one global pair at their own condition
             self.assertLess(quality(kp, ki, *cond), quality(*glob, *cond), name)
 
-    @unittest.expectedFailure  # needs XI.9
+    @unittest.skipUnless(SLOW, "about 40 minutes (a search around three nested solves): ENGFORGE_SLOW=1 runs it")
+    @unittest.expectedFailure  # see NEEDS
     def test_kp_named_by_the_search_and_ki_by_a_solve_per_condition(self):
         ex = load(EXAMPLE)
         kp, kis = ex.kp_global_ki_scheduled(

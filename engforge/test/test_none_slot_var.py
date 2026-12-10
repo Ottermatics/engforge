@@ -41,7 +41,7 @@ class TestNoneSlotVar(unittest.TestCase):
     def test_skip_is_silent_and_runs(self):
         Host = make("skip")
         h = Host(leg=None)  # empty slot
-        h.solve(combos="s")  # must not raise
+        h.solve(combos="s")()  # must not raise
         # var dropped: not in the problem
         with ProblemExec(h, {"combos": "s"}) as px:
             self.assertNotIn("leg.x", px.sesh.all_problem_vars)
@@ -50,7 +50,7 @@ class TestNoneSlotVar(unittest.TestCase):
         Host = make("error")
         h = Host(leg=None)
         with self.assertRaises(IllegalArgument):
-            h.solve(combos="s")
+            h.solve(combos="s")()
 
     def test_filled_slot_solves_normally(self):
         Host = make("warn")

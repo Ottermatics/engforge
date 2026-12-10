@@ -49,17 +49,32 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 
 #### Solver Framework (`engforge/solver.py`, `engforge/attr_solver.py`)
 - Verbs on `System`: `eval()` (inputs, signals, procedures, a row; no solver), `solve()`,
-  `search()` (global optimization), `simulate()` (transients, `dynamics.py`). Each takes `revert=`
-  (what stays afterwards; eval and simulate put the system back, solve and search keep the answer)
-  and `carry=` (where each point starts; steady verbs carry, simulate does not). Each opens its own
-  problem (`ProblemExec(..., root=True)`) and one context per input point, so a verb called from a
-  procedure nests. `run` is gone; the table is in `docs/GUIDE.md`.
+  `search()` (global optimization), `simulate()` (transients, `dynamics.py`). A verb BUILDS a
+  problem and runs nothing: `s.solve(...)()` runs it and returns the Result; `with s.solve(...) as
+  pb:` opens it (the points run when the block is left); `for step in s.solve(...):` steps it (the
+  loop body runs at each step; `step.final`; `step.tell(value)` gives a solve its objective
+  there). Each takes `revert=` (what stays
+  afterwards; eval and simulate put the system back, solve and search keep the answer) and
+  `carry=` (where each point starts; steady verbs carry, simulate does not). Each run opens its own
+  problem (`ProblemExec(..., root=True)`) and one context per input point, so a verb run from a
+  procedure nests; a verb called on an open problem (`pb.simulate(...)`) attaches a child the
+  problem runs at each of its steps. `run` is gone; the table is in `docs/GUIDE.md`.
 - Declarations: `Solver.declare_var`, `Solver.constraint_equality` / `con_eq`,
   `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`, selected by `combos=`.
-- `@Solver.procedure(combos=None, mode="pre"|"post"|"both")`: a method the problem runs with the
-  pre signals on every evaluation, or with the post signals at the answer / end of each rate
-  evaluation. Procedures must settle: a second pass of signals and procedures must change nothing.
-  `update()` is an ordinary method the engine never calls.
+- Expressions (`engforge/expressions.py`): an objective, an equation's side or `obj=` / `zeros=`
+  may be an expression (`"RSS(p1, p2, cfg.y)"`): paths of the system (of the declaring object, in
+  a declaration). At the call, `obj=` / `zeros=` may also read child problems' values by name
+  (`"SUM(runs.quality)"` for `pb.simulate(..., name="runs")` or the step code `runs`; a
+  component's step code by its path, `inner.runs`): the end value of each case, or its rows inside
+  INT / AVG / RMS / PEAK / FIRST / LAST (over runs of adjacent rows), masks in brackets. Parsed
+  with `ast` against a fixed grammar, never run; arithmetic is numpy's. Functions and the
+  strategies that combine declarations (WSUM, SS) are registered (`function`, `strategy`).
+- `@Solver.procedure(combos=None, mode="pre"|"post"|"both"|"each")`: a method the problem runs
+  with the pre signals on every evaluation, or with the post signals at the answer and before every
+  row (a transient's at its output times), or (`each`: step code) once per step of the problem
+  (each eval point, each x a solve evaluates and its answer, each output time). Procedures must
+  settle: a second pass of signals and procedures must change nothing. `update()` is an ordinary
+  method the engine never calls.
 - One engine: `ProblemExec` (`problem_context.py`) owns what it changed (a change log, undone
   exactly on revert); `solver_utils.run_minimizer` / `global_search` call scipy.
 
@@ -230,7 +245,8 @@ The project uses a comprehensive CI/CD pipeline that can be validated locally:
 
 #### Optional Dependencies
 Core deps are deliberately minimal (attrs, numpy, scipy, pandas,
-deepdiff, randomname, termcolor, pyee). There is **no auto-installation** and no
+deepdiff, networkx, greenlet, randomname, termcolor, pyee). greenlet runs a problem
+being iterated (`for step in pb:`) so it can pause at each step. There is **no auto-installation** and no
 `engforge.datastores` — storage sinks moved to `engforge-data`.
 
 **Extras in this repo:**
@@ -282,7 +298,7 @@ class MySystem(System):
     def broadcast(self):
         ...
 
-MySystem(comp=MyComponent()).solve()   # solve and keep the answer
+MySystem(comp=MyComponent()).solve()()   # build the problem, run it, keep the answer
 ```
 
 The framework emphasizes declarative configuration over imperative programming, extensive use of caching for performance, and clear separation between data flow definition and execution.

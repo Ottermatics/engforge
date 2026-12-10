@@ -2,6 +2,7 @@
 class; what the classes alone cannot decide is settled when a problem runs; and the graph maps the
 names a root reaches"""
 
+from engforge.binding import bind_records
 import gc
 import sys
 import textwrap
@@ -162,7 +163,7 @@ class TestVerification(unittest.TestCase):
             class Fine(System):
                 x: float = field(default=1.0)
 
-            Fine().eval()  # an invalid class elsewhere does not stop this problem
+            Fine().eval()()  # an invalid class elsewhere does not stop this problem
             forget(Fine)
         finally:
             forget(Bad, Bad2)
@@ -197,7 +198,7 @@ class TestOrderAndRedefinition(unittest.TestCase):
             x: float = field(default=1.0)
 
         try:
-            Elsewhere().eval()  # verifies Side while no registered class has a glow
+            Elsewhere().eval()()  # verifies Side while no registered class has a glow
             self.assertIn(Side, graph.findings)
 
             @forge
@@ -205,7 +206,7 @@ class TestOrderAndRedefinition(unittest.TestCase):
                 glow: float = field(default=300.0)
 
             # Side was locked as invalid: registering Warm verifies it again
-            self.assertEqual(Side(side=Warm()).eval().dataframe["side.glow"].tolist(), [350.0])
+            self.assertEqual(Side(side=Warm()).eval()().dataframe["side.glow"].tolist(), [350.0])
             forget(Warm)
         finally:
             forget(Side, Elsewhere)
@@ -259,7 +260,7 @@ class TestOrderAndRedefinition(unittest.TestCase):
         try:
             h = Hold(bank=hot())
             h.bank["a"] = Hot()
-            self.assertEqual(h.eval().dataframe["bank.a.t"].tolist(), [9.0])
+            self.assertEqual(h.eval()().dataframe["bank.a.T"].tolist(), [9.0])
         finally:
             forget(cold, Hold)
 
@@ -283,7 +284,7 @@ class TestObjectChecks(unittest.TestCase):
 
         try:
             with self.assertRaises(SchemaError) as ctx:  # was: could not convert string to float
-                Plant(part=Worded()).solve()
+                Plant(part=Worded()).solve()()
             self.assertIn("Plant.v: unknown 'part.T': is a str field", str(ctx.exception))
         finally:
             forget(Base, Worded, Plant)
@@ -298,7 +299,7 @@ class TestObjectChecks(unittest.TestCase):
             r = Rig(legs=Legs(component_type=Leg))
             r.legs["a"] = Leg()
             with self.assertRaises(SchemaError) as ctx:  # was: key dP not found
-                r.eval()
+                r.eval()()
             self.assertIn("only a signal target fans out", str(ctx.exception))
         finally:
             forget(Rig)
@@ -310,7 +311,7 @@ class TestObjectChecks(unittest.TestCase):
         w.side = Cold()
         before = len(ProblemExec.problems_dict)
         with self.assertRaises(SchemaError):
-            w.eval()
+            w.eval()()
         self.assertEqual(len(ProblemExec.problems_dict), before)
 
 
@@ -322,11 +323,11 @@ class TestUnknowns(unittest.TestCase):
         self.assertIn("Hot", reason)  # a registered subclass has it
 
         w = Wall(side=Hot())  # constructs: per-instance validation used to refuse this
-        self.assertEqual(w.eval().dataframe["side.t"].tolist(), [350.0])
+        self.assertEqual(w.eval()().dataframe["side.T"].tolist(), [350.0])
 
         w.side = Cold()
         with self.assertRaises(SchemaError) as ctx:
-            w.eval()
+            w.eval()()
         self.assertIn("Wall.s: signal target 'side.T': the Cold there has no field", str(ctx.exception))
 
     def test_a_collection_with_members_given_per_instance(self):
@@ -334,7 +335,7 @@ class TestUnknowns(unittest.TestCase):
         self.assertIsInstance(graph.resolve(Header, "legs.dP"), Unknown)
         h = Header(legs=Legs(component_type=Leg))
         h.legs["a"] = Leg()
-        self.assertEqual(h.eval().dataframe["legs.a.dp"].tolist(), [2.0])
+        self.assertEqual(h.eval()().dataframe["legs.a.dP"].tolist(), [2.0])
 
 
 @forge
@@ -397,10 +398,10 @@ class TestStructure(unittest.TestCase):
         a, b = Cell(T=1.0), Cell(T=3.0)
         a.nbr, b.nbr = b, a
         r = Row(a=a, b=b)
-        refs = r.system_references(recache=True)["attributes"]  # RecursionError before
+        refs = bind_records(r)["attributes"]  # RecursionError before
         self.assertEqual(sorted(k for k in refs if k.endswith(".T")), ["a.T", "b.T"])
-        res = r.eval(**{"a.T": 5.0})
-        self.assertEqual(res.dataframe["a.t"].tolist(), [5.0])
+        res = r.eval(**{"a.T": 5.0})()
+        self.assertEqual(res.dataframe["a.T"].tolist(), [5.0])
         self.assertEqual((a.T, b.T), (1.0, 3.0))  # put back
 
 
@@ -469,8 +470,8 @@ class TestCopiesAndCollections(unittest.TestCase):
         try:
             leaf = Cell(T=1.0)
             t = Top(m1=Mid(leaf=leaf), m2=Mid(leaf=leaf))
-            res = t.eval(**{"m2.leaf.T": 5.0})  # recorded as m1.leaf: this input was dropped
-            self.assertEqual(res.dataframe["m1.leaf.t"].tolist(), [5.0])
+            res = t.eval(**{"m2.leaf.T": 5.0})()  # recorded as m1.leaf: this input was dropped
+            self.assertEqual(res.dataframe["m1.leaf.T"].tolist(), [5.0])
             self.assertEqual(leaf.T, 1.0)
         finally:
             forget(Mid, Top)
@@ -514,7 +515,7 @@ class TestCopiesAndCollections(unittest.TestCase):
 
         try:
             lo = Loose()
-            lo.solve()  # refused as "a Any field"
+            lo.solve()()  # refused as "a Any field"
             self.assertAlmostEqual(lo.x, 3.0, places=4)
         finally:
             forget(Loose)
@@ -547,7 +548,7 @@ class TestLifecycle(unittest.TestCase):
         try:
             old.side = Cold()  # no T: an old instance is checked against what it holds
             with self.assertRaises(SchemaError):
-                old.eval()
+                old.eval()()
         finally:
             forget(new)
 
@@ -563,7 +564,7 @@ class TestLifecycle(unittest.TestCase):
         old = old_cls()
         new_cls = cell("cell_old_instance", src)["Model"]
         try:
-            old.eval()  # checks an instance of the forgotten class
+            old.eval()()  # checks an instance of the forgotten class
             old_cls()  # and the construction check of another one
             self.assertTrue(graph.G.nodes[old_cls].get("superseded"))  # in the map with its instance
             self.assertNotIn(old_cls, graph.registry)
@@ -597,7 +598,7 @@ class TestLifecycle(unittest.TestCase):
         try:
             for _ in range(20):
                 first()  # was: a ClassSchema per declaration of every object
-            first().eval()
+            first().eval()()
             self.assertLessEqual(made.count(first), 1)
         finally:
             problem_graph.ClassSchema.__init__ = real
@@ -847,13 +848,13 @@ class TestClassLayer(unittest.TestCase):
 
         try:
             sp = Spaced()
-            self.assertEqual(sp.eval(combos="design").dataframe["y"].tolist(), [5.0])  # was: [0.0]
-            self.assertEqual(sp.eval(combos=" flow ,  design ").dataframe["y"].tolist(), [5.0])
+            self.assertEqual(sp.eval(combos="design")().dataframe["y"].tolist(), [5.0])  # was: [0.0]
+            self.assertEqual(sp.eval(combos=" flow ,  design ")().dataframe["y"].tolist(), [5.0])
             graph.verify(sp)
             index = sorted(v[1] for v in self.out(("decl", Spaced, "s"), "tagged"))
             self.assertEqual(index, ["default", "design", "flow", "signals"])  # as a selection matches
             # slv_vars names the unknowns and the equations to keep (was: " y", " ex" matched none)
-            df = Two().solve(slv_vars="x, y, ex, ey").dataframe
+            df = Two().solve(slv_vars="x, y, ex, ey")().dataframe
             self.assertAlmostEqual(df["x"].iloc[-1], 1.0, places=6)
             self.assertAlmostEqual(df["y"].iloc[-1], 2.0, places=6)
         finally:
@@ -939,7 +940,7 @@ class TestSubclasses(unittest.TestCase):
 
         try:
             a = Adds()  # was: 'Adds' object has no attribute 'comp' (built before its slot)
-            self.assertEqual(a.eval().dataframe["comp.dp"].tolist(), [3.0])
+            self.assertEqual(a.eval()().dataframe["comp.dP"].tolist(), [3.0])
         finally:
             forget(Adds)
 
@@ -965,7 +966,7 @@ class TestSubclasses(unittest.TestCase):
             self.assertEqual(names(Tank1, "s", "signal target"), ["y"])
             self.assertEqual(names(Tank1, "v", "unknown"), ["y"])
             self.assertEqual(names(Tank1, "hi", "rate"), ["y"])
-            self.assertEqual(t.eval().dataframe["y"].tolist(), [1.0])  # y <- x
+            self.assertEqual(t.eval()().dataframe["y"].tolist(), [1.0])  # y <- x
         finally:
             forget(Tank0, Tank1)
 
@@ -994,7 +995,7 @@ class TestSubclasses(unittest.TestCase):
             graph.verify(r)
             self.assertEqual(graph.G.nodes[("decl", Replaced, "step")]["kind"], "signal")
             self.assertNotIn(("decl", Replaced, "size"), graph.G)
-            self.assertEqual(r.eval().dataframe["y"].tolist(), [1.0])  # was: 'float' has no __self__
+            self.assertEqual(r.eval()().dataframe["y"].tolist(), [1.0])  # was: 'float' has no __self__
         finally:
             forget(Steps, Replaced)
 
@@ -1012,7 +1013,7 @@ class TestSubclasses(unittest.TestCase):
 
         try:
             with self.assertRaises(SchemaError) as ctx:  # was: dropped without a word
-                Resized().eval()
+                Resized().eval()()
             self.assertIn("Resized.size: procedure: the field 'size'", str(ctx.exception))
         finally:
             forget(Sized, Resized)
@@ -1049,7 +1050,7 @@ class TestConstructionChecks(unittest.TestCase):
                 glow: float = field(default=1.0)
 
             e.side = Glowing()
-            self.assertEqual(e.eval().dataframe["side.glow"].tolist(), [2.0])
+            self.assertEqual(e.eval()().dataframe["side.glow"].tolist(), [2.0])
             forget(Glowing)
         finally:
             forget(Early)
@@ -1115,8 +1116,8 @@ class TestConstructionChecks(unittest.TestCase):
 
         try:
             top = Top1(side=Mid1(inner=Leaf1()))  # was refused at the first problem by the classes
-            self.assertEqual(top.eval().dataframe["side.inner.t"].tolist(), [5.0])
-            self.assertEqual(Lamp(part=Shiny()).eval().dataframe["y"].tolist(), [5.0])
+            self.assertEqual(top.eval()().dataframe["side.inner.T"].tolist(), [5.0])
+            self.assertEqual(Lamp(part=Shiny()).eval()().dataframe["y"].tolist(), [5.0])
         finally:
             forget(Leaf1, Mid1, Top1, Lamp)
 
@@ -1181,7 +1182,7 @@ class TestProblemStartChecks(unittest.TestCase):
         try:
             o = Optional9()  # builds: the slot is empty, a later class may complete the path
             with self.assertRaises(SchemaError) as ctx:  # was: run without the signal, no word
-                o.eval()
+                o.eval()()
             msg = str(ctx.exception)
             self.assertIn("Optional9.s: signal target 'side.T': the slot 'side' is empty", msg)
             self.assertIn("Part9 has no field, property or slot 'T'", msg)
@@ -1196,7 +1197,7 @@ class TestProblemStartChecks(unittest.TestCase):
 
         try:
             with self.assertRaises(SchemaError) as ctx:  # was: solved without it, no word
-                Rack9(tray=Tray()).solve()
+                Rack9(tray=Tray()).solve()()
             self.assertIn("only a signal target fans out", str(ctx.exception))
         finally:
             forget(Rack9)
@@ -1209,7 +1210,7 @@ class TestProblemStartChecks(unittest.TestCase):
             s = Signal.define("g", "tray.total")  # the collection's own field
 
         try:  # was: g stayed 0.0 until the collection had a member
-            self.assertEqual(Rack8(tray=Tray()).eval().dataframe["g"].tolist(), [7.0])
+            self.assertEqual(Rack8(tray=Tray()).eval()().dataframe["g"].tolist(), [7.0])
         finally:
             forget(Rack8)
 
@@ -1306,7 +1307,7 @@ class TestReverification(unittest.TestCase):
             h = Holder6(bag=AnyBag(), loose=Legs(component_type=Lamp6))
             h.bag["a"], h.loose["b"] = Lamp6(), Lamp6()
             for _ in range(3):  # was: RecursionError at the first problem after every new class
-                self.assertEqual(h.eval().dataframe[["bag.a.glow", "loose.b.glow"]].values.tolist(), [[3.0, 3.0]])
+                self.assertEqual(h.eval()().dataframe[["bag.a.glow", "loose.b.glow"]].values.tolist(), [[3.0, 3.0]])
 
                 @forge
                 class Another6(Component):

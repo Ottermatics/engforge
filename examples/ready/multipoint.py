@@ -6,19 +6,18 @@ energy a rotor sells grows as d^2 v^3, its cost as d^3: each site alone would wa
 diameter, and the design that serves them all maximizes the weighted sum of what each site earns.
 
 What changed from today's interface:
-- The design is one problem with one unknown (`vars="d"`) and one objective (`obj="score"`,
-  `kind="max"`), named at the call. Opened as a block, the solve lays out one `eval` per site; each
-  evaluation of the design runs them all and sums the score read at the end of each (XI.9). Today
-  that sum is a hand-written loop inside a property or a procedure, or scipy outside the model.
+- The design is one problem with one unknown (`vars="d"`) and one objective
+  (`obj="SUM(sites.score)"`, `kind="max"`), named at the call. Opened as a block, the solve lays out
+  one `eval` per site, named `sites`; each evaluation of the design runs them all and sums the
+  score each one recorded. Today that sum is a hand-written loop inside a property or a procedure,
+  or scipy outside the model.
 - A site is a component the rotor holds in a slot; an `eval` puts each site in the slot
   (`pb.eval(site=site)`), so the per-site score is written once, on the rotor, for one site.
 - One site is the same program with a list of one (`best_diameter(rotor, [site])`).
 
 Not ready yet:
-- Today `rotor.solve(vars="d", obj="score", kind="max")` runs before the block is entered (Python
-  evaluates the call first) and raises "AssertionError: bad input vars" (solveable.py:275): a verb
-  takes no vars=/obj=/kind=, and the Result it returns is no context manager; needs XI.9 (nested
-  problems).
+- The test holds d to 1e-8, and the optimizer stops 8e-8 from it for three sites, up to 7e-7 for
+  one (step C2, or a tolerance).
 """
 
 from engforge import System, Component, forge, field, Slot, Solver
@@ -75,9 +74,9 @@ def sites() -> list:
 
 def best_diameter(rot: Rotor, where: list) -> float:
     """the one diameter that earns the most over every site in `where`; kept on the rotor"""
-    with rot.solve(vars="d", obj="score", kind="max") as pb:
+    with rot.solve(vars="d", obj="SUM(sites.score)", kind="max") as pb:
         for site in where:
-            pb.eval(site=site)
+            pb.eval(site=site, name="sites")
     return rot.d
 
 

@@ -1,8 +1,9 @@
 # engforge 1.0 — Design Document
 
-> **Status (2026-12-03).** Landed: immediate mode (the objects hold the state; a problem owns what
+> **Status (2026-12-04).** Landed: immediate mode (the objects hold the state; a problem owns what
 > it changed and undoes it exactly on revert) and the verbs `eval` / `solve` / `search` / `simulate`,
-> each with `revert=` and `carry=` (see [GUIDE.md](GUIDE.md)). Not adopted: the static function
+> each with `revert=` and `carry=` (see [GUIDE.md](GUIDE.md)). A verb builds a problem and runs
+> nothing; the problem is called, stepped or opened (XI.10). Not adopted: the static function
 > scanner, state snapshots, the event bus. Open, and the current work: the problem classes of Part I
 > and the changes of Part IV (signals that broadcast declared unknowns, collection members in a
 > problem, nested solves in compositional order, several holders of one component) and the
@@ -210,7 +211,8 @@ Topology facts (each verified by execution or probe):
   `parent.turb.torque` → `AssertionError: invalid parent`): couplings must be declared at a
   common ancestor.
 - Collection members are tabulation-only: their `declare_var`/`con_eq`/updates are silently
-  ignored (P-C: solver saw `['plain.x']` only; member fields untouched at 3.0).
+  ignored (P-C: solver saw `['plain.x']` only; member fields untouched at 3.0). *(Until S3,
+  2026-12-04: a wide collection's members' declarations join the problem since C4.)*
 - `con_eq` has no Newton: residuals become a `1+r²` objective under flat SLSQP. On a small clean
   2×2 balance that works well (P-A: converged in 4 iterations / 13 evals, residual 1.2e-9,
   matching hand-Newton's answer) — the weakness is robustness/scaling and the missing
@@ -546,8 +548,9 @@ priority order, each gated on the full suite. **Green throughout: 183 core, 17 e
   (`'warn'`/`'error'` on request). The BlockPlan structural planner, graph-layer update ordering and
   the 2026-11 `engforge.problems` kernel were removed 2026-11-30 (archived in `sandbox/attempt1/`).
 - **Stage 5 (partial) — `values()` + `format_columns` untangle landed.** `ProblemExec.values(keys=...)`
-  is the 1.0 live-state inspector (replaces the `data_dict` object surface); `format_columns` is now a
-  pure helper (no system callback). The hard-DROP of `data_dict` + system-object `dataframe` is
+  is the 1.0 live-state inspector (replaces the `data_dict` object surface); `format_columns` became a
+  pure helper (no system callback) and was removed on 2026-12-04: it only lower-cased column names,
+  so a run's frame and a case's frame disagreed on them (a column now has its recorded name). The hard-DROP of `data_dict` + system-object `dataframe` is
   **deferred** — pure API churn, wide blast radius (plotting, CSV, econ's 22 keyed asserts +
   `internal_references`, structures `beam_dataframe`), no capability gain. Best done as a focused
   follow-up at commit time.
@@ -1001,24 +1004,30 @@ form, a bracketed root of a reduced equation, or numpy RK4. The test is an expec
 the engine can do it. An expected failure that starts passing turns the run red until its marker is
 removed. `python -m engforge.test.ready.board` prints the board.
 
-| example | problem | needs (2026-12-03) |
+| example | problem | needs (2026-12-05, after I3) |
 |---|---|---|
 | `hinge_pin` | 1: a feed-forward study (eval over a matrix) and a driver (solve per load) | ready |
-| `spool` | 2: one set of balances, two unknown partitions; the shaft's flow broadcast by one signal to both machines | S3 (several targets, one value), C2 |
-| `pipe_network` | 2: a network whose legs declare their own unknowns and equations | S3 (members' declarations, C4) |
+| `spool` | 2: one set of balances, two unknown partitions; the shaft's flow broadcast by one signal to both machines | **partly**: the design since S3 (several targets, one value); off-design C2 |
+| `pipe_network` | 2: a network whose legs declare their own unknowns and equations | **ready** (S3, C4: members' declarations) |
 | `fixed_point` | 3: two disciplines coupled by two signals, converged inside an outer solve | C1 (signal loops to tolerance), C2 |
-| `conduction_rod` | 4: cells holding their neighbours, each declaring its own unknown and balance | S3 (members' declarations, C4); its several holders came with S2 |
-| `multipoint` | 5: one design over several sites, an eval per site, summed | XI.9 |
-| `stochastic` | 6: common random numbers, the draws as inputs of nested evals | XI.9 |
-| `system_id` | 7: fit (k, c) to a recorded trace, a simulate inside a solve | XI.9 |
-| `control_gains` | Kevin's example: global gains (a search around the simulates) or a schedule (a solve around each) | XI.9 |
-| `kitchen` | a solve around a solve around a simulate (verbs.py's Kitchen, without the closed form) | XI.9, C2 |
+| `conduction_rod` | 4: cells holding their neighbours, each declaring its own unknown and balance | **ready** (S3, C4: members' declarations; its several holders came with S2) |
+| `multipoint` | 5: one design over several sites, an eval per site, summed | an optimizer that holds d to 1e-8 (C2, or a tolerance): since I3 it stops 8.1e-8 from it for three sites, up to 7.4e-7 for one |
+| `stochastic` | 6: common random numbers, the draws as inputs of nested evals | **ready** (I1, I3: `SUM(draws.y)`) |
+| `system_id` | 7: fit (k, c) to a recorded trace, a simulate inside a solve | **ready** (I1, I3: `march.err`) |
+| `control_gains` | Kevin's example: global gains (a search around the simulates) or a schedule (a solve around each) | **partly** (I1, I3: the global gains and the schedule are ready; the kp-global / ki-scheduled search runs three nested solves at every candidate, about 40 minutes, so its test runs with ENGFORGE_SLOW=1, and it does not meet that test yet; lift, C2) |
+| `kitchen` | a solve around a solve around a simulate (verbs.py's Kitchen, without the closed form) | **ready** (I1, I3: the equations go to the nested solves as constraints, held to 4e-9; C2 was expected for 1e-8) |
 | `lcoe` | an after-solve calculation in a post procedure | ready |
 
-The board's needs map onto the plan: S3 is its step (S2 landed without turning an example ready:
-what each one hits first is in S3, C1/C2 or XI.9). C1/C2 (dependency-ordered signal
-passes iterated to tolerance, a root solver for square equation sets) and XI.9 (nested problems)
-are not in S2–S5 yet.
+The board's needs map onto the plan: S3 is its step (S2 landed without turning an example ready;
+S3's binding with C4 turned pipe_network and conduction_rod ready, 4 of 11, and spool's design,
+2026-12-04; the board says "partly" for a module with some tests passing). The nested problems are
+steps I1 (a verb on an open problem lays out a nested problem) and I3 (the outer objective and
+equations read them by name) of the 12-04 plan (XI.10). Since I1 the five lay out their nested
+problems, and since I3 their objectives and equations name them (`SUM(runs.control_quality)`,
+`ten.late_miss`, `SUM(sites.score)`, `march.err`, `SUM(draws.y)`): system_id, stochastic and
+kitchen are ready, multipoint waits on its optimizer's accuracy (see the table). C1/C2
+(dependency-ordered signal passes iterated to tolerance, a root solver for square equation sets,
+lift) follow.
 
 **The reference problems behind the classes** (answers now in the tests): 2×2 spool balance with
 design/off-design partitions (2); two-discipline fixed point at ρ = 0.9025, fixed point (20, 20)
@@ -1785,8 +1794,10 @@ Events are direct calls into the one graph: there is no listener registry.
 ## XI.4 References per problem
 
 There may be very many instances, so references are only made for what a problem uses. They live
-on the instance while a problem uses it (`_problem_refs`); the problems an instance is part of share
-them, and they go when the last of those problems closes. A key such as `"sub.part.x"` is resolved by
+on the instance while a problem uses it (`_problem_refs`); the problems opened inside the outermost
+one that holds an instance share them, as do that problem's own rebuilds, and they go when the last
+of those problems closes. (A problem builds its references before it opens: the outermost one's
+first build has references of its own.) A key such as `"sub.part.x"` is resolved by
 the graph along the `holds` / `member` edge keys to (instance, name), so any path to an object finds
 the same reference, and a row uses the shortest one.
 
@@ -1801,10 +1812,14 @@ array, so the solver moves one value and every target follows. Targets may be co
 
 ## XI.6 Time
 
-Time exists only in a problem opened by `simulate`: it starts at the transient's t0, the integrator
-advances it, rows record it. `eval`, `solve` and `search` have none, and nothing is left on an object
-when a simulation closes. Open question: how a system reads the time during a simulation (a lookup
-through the graph, a delegated virtual reference declared by the class, or an argument).
+*(Superseded by S4, 2026-12-04, option B of the 12-04 plan: a transient that keeps what it marched
+leaves its end time on the graph for those objects, kept or put back with their fields; an object
+reads the time through the graph, `graph.clock`. See "S4, 2026-12-04: time" in XI.10. What this
+section said before:)* Time exists only in a problem opened by `simulate`: it starts at the
+transient's t0, the integrator advances it, rows record it. `eval`, `solve` and `search` have none,
+and nothing is left on an object when a simulation closes. Open question: how a system reads the
+time during a simulation (a lookup through the graph, a delegated virtual reference declared by the
+class, or an argument).
 
 ## XI.7 Lifecycle, and nested problems whose slots change
 
@@ -2009,6 +2024,10 @@ Limits, measured and left:
 
 ## XI.9 Nested problems: problems, systems and verbs (Kevin, 2026-12-03)
 
+*2026-12-04: the spelling question at the end of this section is settled by XI.10 (a verb builds a
+problem and runs nothing, so the block opens as written). "The interface" and the semantics below
+are the 12-03 proposal; steps I1 and I3 restate them (child problems, their values read by name).*
+
 Kevin's example:
 
 ```python
@@ -2087,3 +2106,594 @@ Builds on S2 (the problem's change log records the block's state for each nested
 bound per problem, and the enclosing problems' vars left out of a nested selection). The ready
 examples `control_gains`, `kitchen`, `multipoint`, `stochastic` and `system_id` are written this
 way (Part VIII).
+
+## XI.10 The problem is the solving space: verbs build problems (Kevin, 2026-12-04)
+
+Kevin: "Each verb should return a problem, then you open, iterate, or execute it." "This might put
+our 'optimization logic' on the problem vs the system which is good. The system should still have a
+callable interface, but perhaps the problem is the central 'solving' space."
+
+A verb builds a problem and runs nothing. That settles XI.9's spelling question:
+`with SYS.search(...) as pb1:` is valid Python as written, with no reading of the caller's bytecode
+and no second entry point.
+
+| operation | written | what happens |
+|---|---|---|
+| execute | `pb()` | opens, runs every point, closes; returns the `Result` (also `pb.result`). `pb(theta=2.0)` runs again with that input changed |
+| open | `with pb as p:` | opens; the block runs once inside the open problem; leaving it runs the points, unless a call in the block ran them |
+| iterate | `for step in pb:` | opens; the loop body runs at each step with the problem open at the step's state; `step.tell` gives a solve its objective there; leaving early puts back and closes (I2) |
+
+**P1, landed 2026-12-04.**
+- `Problem` (`engforge/problem_context.py`) holds what the verb was given and runs it. The loop
+  over the input matrix and the point of each verb moved onto it (`_points`, `_eval_point`,
+  `_solve_point`, `_march`) from `SolverMixin._verb`, `SolveableMixin._iterate_input_matrix` and
+  `GlobalDynamics._march`. `eval`, `solve`, `search` and `simulate` on the system build one.
+- Each run opens a root context on the system as it is then and has its own `Result`. A solve
+  takes the nested tolerance when it runs inside another problem, wherever it was built.
+- A call takes inputs only; the options belong to the problem as it was built.
+- While problems are open inside one another, only the innermost runs its points (it raises
+  otherwise: the points of an outer problem would open inside the inner one).
+- A problem that is built and dropped without running warns (`RuntimeWarning`) when its last
+  reference goes, the way Python warns of a coroutine never awaited: for a bare `SYS.solve()`
+  (which solves nothing) that is the statement itself. Like the coroutine's, the warning cannot
+  stop a script, even under `-W error` (it is raised from `__del__`).
+- The 304 verb calls that ran at the call gained `()` (302 in the tests and examples, by a
+  script over their syntax trees; `Analysis.run` and one test that takes the verbs as bound
+  methods by hand). No assertion of an existing test changed; besides the `()`, the ready
+  examples' "Not ready yet" notes, their tests' `NEEDS` strings and marker comments, and four
+  docstring lines say what is observed now.
+- `class Problem(ProblemExec, DataframeMixin)`, an unused stub with its level fixed to "top", was
+  replaced by this class.
+- Differences from before P1, on purpose: with `exit_on_failure=False` a point that raises as it
+  starts (its inputs, its first pass) is skipped and the run goes on, as it already did past a
+  point that raises once started, and the call returns the `Result` (before, the run stopped there
+  and the verb returned None); so a keeping run keeps its last good point and a reverting one
+  closes like any run (brought up to date where it was put back) instead of by the exact revert of
+  an error. A failed point keeps its own case (before, the next point took it over). `simulate`,
+  like `eval` and `solve`, takes its inputs as a dict (before, anything `dict()` takes). A block
+  abandoned by a generator's close puts the system back without logging an error (at interpreter
+  exit that logging printed a traceback). A misspelt input fails when the problem is built, so it
+  opens nothing and the system's `last_result` stays the previous run's; a misspelt path through a
+  slot (`part.lod`) fails too (before, it ran and the input was dropped). A problem abandoned
+  inside another (left open when the problem around it closes) has what it changed put back
+  (before, its changes stayed, owned by no problem; `test_change_hook` pinned that and was changed).
+- Review, round 1 (two critics on the frozen copy, then fixes, each with a test): a call refused
+  in a block made leaving the block run nothing; a problem closed under it by an outer one stayed
+  "open"; an input a `sequence=` row sets was silently overridden at a call; later changes to the
+  caller's lists leaked into a built problem; options at a call gave "bad input"; a misspelt input
+  failed only at the run; a run that failed as it opened kept the previous run's `Result`; `repr`
+  said "ran" for a failed run. Round 2 (one critic on the fixed copy, then fixes, each with a test):
+  an inner problem abandoned when an outer one closed first kept its block's writes (since S2); a
+  `repr` of such a problem silenced its exit's error; a group key passed a sequence clash; a
+  `RunConfig`, `min_kw` and mapping rows were kept by reference; a misspelt path through a slot ran
+  and was dropped (before P1 too); a field named like a verb keyword was silently the option at the
+  verb; a call that failed in a block said "ran"; a failed point's case was taken over by the next;
+  hints named options the verb does not take; a call key overlapping a built group gave an
+  assertion about duplicates.
+
+Not in P1:
+- verbs on a problem (`pb1.simulate(...)`: a child problem, step I1) and iteration (I2);
+- `System.execute` (the per-point hook) and `System.solver` stay on the system until `each`
+  methods replace the hook (I1).
+
+**S3a, 2026-12-04: a problem inside another.** Kevin's rule of XI.9 ("a nested problem never moves
+the vars of the problems around it ... unless they are named there") in the engine:
+- The problems around a problem are the open problems that answer for its system and opened before
+  it, outermost first (graph membership: `ProblemExec._problems_around`). The innermost is its
+  parent, whatever was opened in between on another system.
+- Its selection leaves out the unknowns that those of them which solve (a solve, a search, a
+  system's `solver`, a transient with `run_solver=True`) are solving, by address and through
+  signal classes, unless it names them with `vars=` (`_leave_unknowns_around`; `_left_out` says
+  which, and to whom). Measured: a nested default solve inside a solve whose unknown is also
+  default-tagged moved that unknown; through a procedure the outer solve then took 226 evaluations
+  instead of 4 (s3/nested_selection_today.py), and run from a loop body it ended at 0.659910
+  reported as success (exact 1.581977).
+- A kept transient hands its end time to its parent (before: to the problem opened just before it,
+  and only if that one answered for the system; a block on another system in between lost it).
+- Its `Result` goes under the parent's active case: `case.children` holds the results of the
+  case's latest pass of signals and procedures, which at a solve's answer is the answer's.
+- A problem named at the call (`vars=`, `obj=`, `zeros=`) with no `combos=` has none of the signals
+  and procedures tagged with combos, only the untagged ones (N0's rule, extended: "a problem named
+  at the call has only what is named, plus what a combos= given with it selects"). Before, such a
+  problem turned on every tagged signal through the default combo, so `control_gains`' search,
+  whose model has two tagged setpoints writing one field, raised as it opened.
+
+**S3 binding, 2026-12-04: a problem's references from the graph** (`engforge/binding.py`).
+- `graph.resolve_key(obj, path)` follows the slots an object holds and the members of its
+  collections (a member's key may hold dots: `cells.cell.0.T`) to `(object, name)`;
+  `graph.locate(obj, path, members=)` is what a declaration's path names, as a reference (a
+  `RefFan` into a collection's members for a signal target, a callable's `Ref`, None through an
+  empty slot). Every declaration compiles through it; `locate_ref` is deleted (it agreed with
+  `graph.locate` on every declaration path of the buildable test systems before it went: 365 paths
+  of 135 systems on the tree of that day).
+- `graph.ref(obj, name)`: one reference per attribute while an open problem holds the object, kept
+  on it (`_problem_refs`) until the last of them closes (`graph.close` drops it); outside every
+  problem a new one each time, kept nowhere. A problem builds its references before it opens, so
+  its first build has its own; its rebuilds, and every problem opened inside it, share. Copies
+  carry none (`__getstate__`).
+- `bind(system, selection)`: ONE walk of the problem's parts (`binding.parts`, since the review;
+  before it, three) gives the records (what a row reads and inputs are written through), the numbers,
+  the declarations the selection takes and the dynamics: it replaces `system_references` (called
+  twice per build), `collect_solver_refs`, `collect_dynamic_refs` and `solver_vars`, all deleted,
+  with the per-object caches `_prv_internal_references` and `_prv_system_references` (a deep copy's
+  cached references wrote the ORIGINAL object, measured by the design review).
+  `internal_references` stays as the per-class hook a component overrides to report more (econ's
+  costs, `volatile_references`); it is asked twice per object (the records and the numbers).
+  `bind(..., records=False)` takes the declarations only (a drawing asks no component for its
+  references): the XDSM uses it; plotting and `data_dict` take the records alone (`bind_records`).
+- Equivalence: the tables of 670 problems (every buildable system of the test suite on the tree of
+  that day, five selections) dumped before and after are the same except bookkeeping (a skipped rate
+  recorded by name: a property's reference is no longer marked settable, so `filter_vars` now tells
+  a function by `key_override`) and two cases the old code crashed on (an empty one-at-a-time
+  collection). Time: the three timing problems take the same time within the noise (best of three
+  alternating rounds, before S3 / S3 / with the review's fixes: design 7.9 / 7.5 / 7.6 ms, network
+  10.3 / 10.0 / 10.1 ms, nested 52.2 / 50.7 / 50.3 ms; the same nfev and answers). The rounds
+  differed by up to 9% (design 7.6 / 7.6 / 8.3 ms on one tree), and the second review re-measured
+  spreads of 4-35% between rounds. The 3-5% gain claimed before the review did not hold above that
+  noise.
+- C4: a wide collection's members are parts of the problem like components a slot holds
+  (`binding.parts`: `graph.walk(..., members=WIDE)`): their declarations (unknowns, equations,
+  limits, objectives, signals, integrated states), what they hold, their state-space dynamics and
+  their procedures, under their path, recompiled with the rest; each object once, under its
+  shortest path (breadth first, a holder's slots before its members). A one-at-a-time collection's
+  members bring none (until I4's `iter=`). pipe_network and conduction_rod are ready (the rod to
+  1e-9 against the straight line).
+- Several targets (XI.5): a signal's target may name several fields, comma separated, one value
+  written to each (`Signal.define("comp.W,turb.W", "W")`). Each target is checked when an instance
+  is built and is its own row of the class schema (`problem_graph.split_targets`); `graph.locate`
+  gives one `RefFan` over them, so an unknown on the source moves every target. Before, such a
+  signal was refused when built. spool's design holds to 1e-9; its off-design sweep stops 1.2e-6
+  from the root (C2).
+- The combo index (S3f): which declarations a problem takes is read off the graph. Each
+  declaration node is tagged with its combos (`tagged` edges, "*" for an untagged signal or
+  procedure); `graph.takes(selection, cls, name)` reads them, and `graph.combo_taken(selection,
+  combo)` matches each combo once per selection (`combos=` names or `*` patterns, `only_combos=`,
+  `ign_combos=`). The binding and the procedure selection ask the graph; an unknown's bounds keep
+  their own combos (not graph nodes) and are matched by the same `combo_taken`. Activity
+  (`activate=`, `deactivate=`) and `slv_vars=` stay per object and per name. Equivalence: the
+  tables, procedures and bounds of 1370 problems (137 systems, ten selections including `ign_` and
+  `only_combos`, `combos=None` and a pattern) are the same before and after; the graph answered all
+  4778 of their queries. Not done as a separate change: "ProblemExec slimmed" (no content was ever
+  given to it); the solving logic moves onto the problem in I1/I2, where ProblemExec shrinks.
+- Decided by me, for Kevin to confirm: a narrow collection's current member brings no
+  declarations. (Members' procedures stayed the owner's until the review showed a component that
+  solves in a slot failing as a member: they run now.)
+
+**The S3 review, 2026-12-04** (two critics on a frozen copy; 15 findings, all answered):
+- A nested solve on a system the outer problem does not hold, sharing a component with it, still
+  moved the outer's unknown (0.6599 where the answer is 1.582: the defect S3a set out to remove).
+  An unknown is now left to the outermost open problem around that holds the unknown's own object
+  and solves it (`_leave_unknowns_around`), whatever system the nested problem is on; a nested solve
+  left with no unknown says so (a warning naming each unknown and who solves it).
+- A wide member's held components, its state-space dynamics and its procedures were not part of the
+  problem (a declared equation dropped with success reported; a member's states frozen through a
+  simulate; a component that solves in a slot failing as a member). Fixed by one walk of the
+  problem's parts (above). test_comp_iter's wide system records 3 rows where it recorded 1: its
+  members' stochastic properties now make every save record a row, as a component's in a slot did.
+- A collection's slot and a member with one name: refused now by name (it named object addresses).
+- An input by a member's path (`legs.q.K`, a row column and a `vars=` path) was refused; one through
+  a wide collection to every member (`legs.K`) was accepted and not written. The first is written to
+  the member (`graph.resolve_key` first), the second refused.
+- One signal target with spaces or a trailing comma raised a bare KeyError at build (the schema
+  stripped it, `graph.locate` did not); it is read as several are.
+- Claims corrected: "one walk" (it was three: now one), the timing claim (re-measured, above), the
+  counts of the equivalence runs (the tree of that day), XI.4 and `graph.ref` (the outermost
+  problem's first build has its own references), `graph.locate` (an empty collection gives an empty
+  fan), the GUIDE's "Problems nest" and members paragraphs, two example headers.
+- Pre-existing, found on the way: a problem left open on a part of the system (abandoned) kept
+  being routed to after the outer problem dropped its change logs, so the outer's own exact
+  revert and refresh wrote that part unlogged (a procedure's output stayed at the refreshed
+  value). `scope_drop_later` now closes the abandoned problems in the graph too
+  (test_change_hook, `test_a_problem_left_open_on_a_part_lets_the_outer_put_back_its_refresh`).
+
+**S4, 2026-12-04: time** (option B of the 12-04 plan, its default: time is kept with the state).
+- The graph keeps the time a transient that kept what it marched left each object at
+  (`graph.times`, by uid; `graph.keep_time`, `graph.clock`, `graph.time`). An object reads the
+  clock of the transient marching it (a problem with `_clocked`: `set_time` moved its clock), else
+  that kept time, else 0. `DynamicsMixin.time` and the dynamic components' step read it there;
+  `_last_context` is no longer read for time.
+- The kept time is written like a field: its old value goes into the innermost open change log of
+  the transient's problem, so the point, the block or the solver's trial evaluation around it puts
+  it back with the fields, or hands it on. `_hand_clock_up`, `_clock_start` and `_march`'s clock
+  juggling are gone. The plan's measured defect (two kept legs inside a candidate: the clock was not
+  put back, so the second candidate's first leg was refused, or with durations started late) is a
+  test now (`test_time.TestKeptLegsInACandidate`, at the level of the candidate's change log; a
+  solve's start read, outside the candidates, goes through the evaluation in I1).
+- A held system reads the time its holder's kept transient left it at (it read 0).
+- `simulate(dt, time=...)`: a duration beside the absolute `endtime=` (one of the two). A carrying
+  sweep carries the time with the state: each transient starts where and when the previous one
+  ended (it started at the run's start time with the previous end state). test_verbs'
+  test_simulate_with_carry now gives `time=1.0`.
+- The march is the engine's loop: scipy's `RK45` stepped directly, one row at each output time
+  (every `dt` from the start, and the end), the states read off each step's interpolant as
+  `solve_ivp(t_eval=...)` reads them (bit for bit, `test_time`). A rate evaluation records nothing
+  and runs no post phase; the post phase runs with each row. `dt` is the output spacing and is no
+  longer clamped to `max_step_dt` (the step bound). Measured: a 10 s march at dt 0.01 records 1001
+  rows (5012 before) in 423 ms (544); at dt 0.1, 101 rows (5012) in 323 ms (541); the spring 2 s,
+  201 rows (1012) in 118 ms (176); same end states. Tests whose numbers changed with the rows:
+  test_pins (501 rows, now 21 at dt 0.05), test_evaluate's two failed-step tests (rows at the three
+  output times; the post phase once per row plus the revert's refresh, never at a rejected answer).
+- This loop over output times is the seam for I2 (iterating a simulate's output times; a body that
+  writes restarts the stepper there).
+
+**The S4 review, 2026-12-05** (two critics on the frozen tree with the S3 review's fixes, the combo
+index and S4; 26 findings):
+- The kept time's change-log entry crashed the settle check (it read every entry as a field): a pre
+  procedure that keeps a transient raised TypeError. The entry is now `(KeptTime(uid), "time",
+  old)`, read and put back like a field's, and the settle check compares fields only (a procedure
+  that keeps a transient moves the time at every pass; its fields say whether it settles). The
+  plan's case (two kept legs in a procedure, h(1) = 1) now reaches the solver: h0 = e
+  (`test_time.TestTimeInTheSettleCheck`); a procedure that marches further at each pass is
+  refused with the "do not settle" diagnostic, as before S4.
+- `set_time` made its problem the clock of what it held for its whole life: kept legs inside it did
+  not move the time (leg 2 marched from 5.0 again), and a sub-block that put back switched it off.
+  Now a problem has a running clock only while a transient marches (`_clocked`); `set_time` outside
+  a march sets the time of what the problem holds (`graph.keep_time`), put back or kept with its
+  fields (`test_time.TestSetTime`; test_problem_roots' clock test unchanged).
+- A failed march that keeps its state keeps the time of that state (the clock where it failed; a
+  rate that gives nan puts the state and the time back to the start). Before, the time stayed at
+  the start with the failure's state.
+- The refusals name a carried sweep given an end time (give a duration, `time=`) and a duration
+  that is not positive.
+- Stated now: a post signal or procedure runs at the output times, so a rate that reads what it
+  writes sees a value held for `dt` (the result depends on `dt`: h(1) = 0.652 at dt 0.1, 0.635 at
+  0.01, 0.633 before S4, 0.632 exact, measured on a feedback model; no test or example model does
+  this); with `run_solver`, an output time solves the unknowns of its state, so an output spacing
+  below the step adds solves (dt 0.001 over 1 s: 1.56 s, 0.60 s before S4; dt 0.01: 0.62 s, 0.59 s); a problem that holds
+  only part of what a kept transient marched puts back only that part's time (two systems sharing
+  a component: the other system keeps the time its transient left it at, as before S4);
+  `integrate`'s stepper options are not given by `simulate` (its step bound is 0.01).
+- The nested/members/inputs findings of this review (implemented by an agent from my specification,
+  each test failing first; reviewed line by line):
+  - a nested solve did not leave an outer unknown that reaches it through a signal (the outer
+    solves x, a signal makes pump.q one quantity with it): the outer raised "do not settle". The
+    addresses an outer problem solves now include those its signals make one with its unknowns;
+  - the nested warning was said at each of the outer solve's evaluations (28 times): once per outer
+    problem now;
+  - the refusal of two components under one name mislabeled a member's slot against a member whose
+    key holds a dot; it says how each is held now, and refuses an empty slot and a member of its
+    name too;
+  - a member's slot takes a component as an input (`segs.e.valve`), and a refused input names what
+    is missing on the object ("the member 'zz' of 'segs' is not there", "the slot 'valve' of
+    'segs.e' is empty") where it named the member's class;
+  - an input through a one-at-a-time collection into a wide one (`cells.segs.x`) was accepted and
+    written nowhere: refused now, as one through the wide collection is;
+  - a signal target of separators only (',') raised a bare KeyError at the first problem: refused
+    when built (SchemaError naming the declaration);
+  - combos given as a set raised TypeError: read as a list.
+- Pre-existing, found by the first review's diagnosis: a root that a procedure opened in its
+  problem's opening pass and left open was stacked under that problem, and became the active
+  session again when the problem closed (`ProblemExec.cls_is_active()` stayed True after the
+  run). A root that is no longer open is not made active again (`_deactivate_root`;
+  test_change_hook).
+- Documents corrected: the GUIDE's verb table (simulate's default does not carry), the post phase
+  (with each row), members' procedures (they run), the transient costs in control_gains and the
+  ready tests (a 10 s transient: 0.62 s and 51 rows, 1.27 s and 5012 before S4; system_id's 0.73 s
+  and 201 rows, 1.30 s), spool's tolerances (N and W to 1e-9, PR to 1e-8), the timing noise, the
+  graph's docstring (it keeps one value per object: the time it was left at), XI.6.
+
+**The verification round, 2026-12-05** (two critics on the fixed tree: every fix of the S4 review
+checked, and around each; 18 findings, all low but one):
+- The time a log puts back while a later log is open (`revert_to_start` by hand inside a block) was
+  not logged as a field's is, so the later block put back its state and not its time: the time's
+  put-back is a logged write now (`graph.log_time`).
+- `set_time` on a problem not yet entered raised a bare TypeError: refused by name.
+- A row outside a march (a `dxdt` block) recorded the problem's clock after a block inside it put
+  that time back: rows outside a march record the time the system reads (`_now`).
+- `dt` of 0, below 0 or not finite, and a duration or an end time that is not finite, are refused by
+  name (a division by zero, one silent row, an overflow before).
+- A problem a procedure left open in a point made the next point fail with "somethings wrong! change
+  of comp!": the refusal says a problem opened inside the run was left open.
+- `exit_on_failure=False` went on past a KeyboardInterrupt: an interrupt is sent on.
+- The nested warning was said once per middle problem with three levels (11 times in one solve): once
+  per outermost open problem now.
+- Selection names given as dict keys or an array raised TypeError, and a generator selected nothing:
+  read as a list when the problem is built.
+- A procedure that keeps a transient in the pre phase: the diagnostics now say a kept transient moved
+  the time between passes. (Its passes are I1's: the passes before the candidates move the time on,
+  so the candidates start at one time, not the solve's; a time-forced model does not settle.)
+- The ledger's run_solver cost was measured under tracemalloc: corrected above.
+- Input paths (implemented by an agent from my specification, each test failing first; reviewed):
+  an input key is now read by one walk along the instance, as the input is written
+  (`SolveableMixin._input_path`): a collection's own slots before its members, members by key, a
+  one-at-a-time collection along the member it shows. So an input through a one-at-a-time
+  collection's own slot into a wide one, through two one-at-a-time collections, or through one with
+  no members, was accepted and written nowhere: refused now, each naming the spelling that is
+  written (`'bays.b.segs.q.x'`); the refusals through collections name the reason, and a component
+  of the wrong class for a slot names the class the slot takes. A slot of the member a
+  one-at-a-time collection shows (`segs.valve`) is refused, naming the member-key spelling:
+  nothing writes it (rows report that member's fields, not its slots). An input through an empty
+  slot reached along slots stays accepted (another input of the same point may fill it).
+
+
+**I1, 2026-12-05: the step point** (the 12-04 plan's I1; tests first: `test_steps.py`).
+- `ProblemExec._step`: where a step's state is settled and before anything is read, it runs the
+  selected step code (`@Solver.procedure(mode="each")`, parents first) and then the problem's
+  children. A step is an eval point (`_eval_point`), each distinct x a solve evaluates
+  (`_evaluator`) and its answer (`apply_answer`), each output time of a transient (`_record_at`).
+  Never a settle pass, a rate evaluation, the refresh after a revert, or the solve of a
+  transient's rate evaluation (`solve_min(steps=False)`). Measured: in a solve, step code runs
+  (distinct candidates) + 1 times; in an eval, once per point; in a transient, once per output time.
+  What the step writes reaches the pre signals (they are applied again when it wrote).
+- Children: `Problem.eval/solve/search/simulate` build a child on the same system and attach it;
+  the problem's root runs each at every step, from the step's state (`Problem._children`, one list
+  with the root's). A child is named (`name=`, else `simulate0` ...); its Result carries the name
+  (`Result.name`) and goes under the case by membership (S3a's `Case.children`, the latest pass's).
+  A child's own `with` block runs nothing: it declares the child's children (control_gains'
+  `with pb1.solve(...) as fit: fit.simulate(...)`). Children never warn as never run.
+- Step code may return a problem or a list, or yield problems (each yielded one's Result is sent
+  back); they run at that step, named by the procedure. Step code that starts a problem running it
+  again is refused, as a procedure is.
+- The start read goes through the evaluation: `Ystart` is the evaluation at x0 (remembered, so the
+  optimizer's own x0 is not run again), so what the start's step code, children or a callable
+  objective change is put back (a callable objective that keeps a transient saw the times {0, 0.5}
+  before; {0} now). The evaluation's memory keys whole numbers as floats and keeps a complex x
+  (a step solve's complex-step derivative) apart.
+- A problem built while another was open and never run says, in its warning, that a verb called
+  on the open problem attaches a child.
+- `System.execute` / `System.solver` stay: the system keeps its callable interface (Kevin 12-04).
+  "ProblemExec slimmed" (S3's item, never specified) is not done here.
+- Board: stochastic is partly ready (two of its three tests: the same draws give the identical
+  answer; with no load the answer is the deterministic design). control_gains, kitchen,
+  multipoint and system_id now lay out and run their children; each still reads its objective or
+  equation off the system, not over the children (I3), so their numbers are wrong: kitchen's room
+  3.3 C off and system_id's k 4.0 N/m off (absolute), multipoint's rotor 11% off for three sites
+  and up to 137% for one (v = 6 m/s), and control_gains' search
+  runs every candidate's simulates on a flat objective (about 2.5 minutes, in the suite too).
+
+
+**I2, 2026-12-05: stepping a problem** (the 12-04 plan's I2; tests first: `test_iterate.py`).
+- `for step in pb:` (`Problem.__iter__` gives a `Steps`): the problem runs on a greenlet of its own
+  (same thread) and pauses at each of its steps, after the step code and the children and before
+  the objective and the equations are read; the loop body runs there, with the problem open at the
+  step's state. The solver is not rewritten: scipy's loop pauses inside its own objective call.
+  `step.final` is true where the problem records the state (an eval point, an output time, the kept
+  answer); `step.tell(value)` replaces a solve's or a search's objective at that step, and the output
+  names it `told` (`Ystart`; `Yobj` when the answer's step tells). `tell` in an eval or a simulate
+  raises.
+- A problem named at the call with nothing to solve for (`solve(vars="q")`) is accepted when a loop
+  steps it, and every candidate must be told (a step that is not raises); not stepped, it raises as
+  before, and the message now names stepping. The root learns it is stepped when it is built
+  (`ProblemExec(stepping=...)`), before `_named_at_call` runs.
+- Measured (`test_iterate`, `scratchpad/s8/attack_i2.py`): the loop and the step-code form give
+  the same answer bit for bit, for SLSQP (q = 0.7909883480454131 both) and for differential
+  evolution (q = 0.7909883481868318 both, out of budget: 24 candidates and the answer); an eval
+  steps through its points and a transient through its output times; nested loops give their pairs
+  in order; `list(pb)` works; a loop inside step code works. The review re-measured the loop
+  against step code for L-BFGS-B, TNC, Nelder-Mead, Powell, COBYLA and trust-constr too, on
+  Python 3.9 to 3.12, and under `sys.settrace` and cProfile: bit for bit.
+- `step` is a token of the step (`final`, `tell`), not the open problem the plan's section 3.3
+  names: the open problem is the loop's own `pb`.
+- Leaving early: `break`, an error or an interrupt in the body, `close()`, or the iterator dropped
+  throws GreenletExit at the paused step. The problem unwinds as for an error (quietly: no error
+  logged), puts back what it changed and closes with no answer; at a prompt it says `left`, and it
+  can be run again. Loops paused inside its step are left first, innermost first (found through
+  `graph.open_problems` and each stepped root's weak reference to its loop). The paused step keeps
+  no reference to its loop: it did in the first version, so a `break` could not drop the loop and
+  the problem stayed open (`_step` takes a flag now). 50 abandoned loops leave nothing open and say
+  nothing.
+- Only the innermost open problem is stepped: `next()` on a loop while a problem opened in its
+  step is still open raises `IllegalArgument`, and the loop stays usable (closed, or stepped once
+  the inner one closes). `zip()` over two loops raises for that reason.
+- A problem stepped in the block of its own `with` steps its points there, as a call there runs
+  them.
+- The answer's step runs once, at the answer that is kept. Before, a solve made again from its
+  answer (unsettled, or a read-ahead found after a failure) ran its step code and children at the
+  discarded answer too, and the second solve started from what they kept. `apply_answer` is folded
+  into `solve_min` for that.
+- An output time whose step changes a field (step code, a child that keeps, the loop body) restarts
+  the transient's stepper from the state the step leaves; the stepper's later output times are
+  dropped. The change is read off the step's change log by value: a child that puts back what it
+  changed does not restart the march. A switch of q from 1 to 0 at t = 0.5: h(1) =
+  (1 - e^-0.5) e^-0.5 to 1.3e-15; with the stepper left running (the tree before I2, the switch by
+  step code) 1.2e-3 off.
+- greenlet is a core dependency (`pyproject.toml`, `requirements.txt`, CLAUDE.md); 3.2.4 is in the
+  four test environments (venv39 has no SSL: its wheel was fetched with the eng env's pip and
+  installed offline).
+
+
+**The I1 + I2 review, 2026-12-05** (two critics on `frozen/i2`, workflow wf_75dfb9e1-c9e:
+`critics/i2-a` behavior, 12 scripts; `critics/i2-b` claims and code, 10 scripts; 36 findings, 20
+after merging the two; each fixed with a test first, `test_steps.TestStepReview` and
+`test_iterate.TestReview`, or documented as below).
+- Leaving a loop. A loop is left when nothing holds it any more, as a generator is closed. Kept by a
+  variable, or by the frame of a kept error (a comprehension's or a generator expression's, a
+  function's that was given the loop; IPython keeps the last error), it stays at its step, and a
+  problem run meanwhile runs inside that step, on its state: wrong numbers that look right. Python
+  says nothing when such a loop is abandoned, and closing it on a guess would break stepping by
+  hand (a notebook that steps a loop cell by cell is the same shape). So the engine says it: a
+  problem that opens inside a paused loop's step from code that is not that loop's warns once per
+  pause, naming the problem and `loop.close()` (the loop records the frame that asked for the step,
+  by id and code object). The refusal raised by `next()` no longer keeps the loop it refuses (its
+  frame dropped the loop before raising).
+- A loop dropped while a problem opened in its step is running (a garbage collection inside that
+  problem), or dropped in another thread, was left there and then: the first closed the running
+  problem under it (one row of three, fields not put back, a solve reporting failure), the second
+  raised greenlet's ValueError and left the problem open until greenlet killed the runner at a
+  random later switch. Now such a loop is kept on its problem's root and left once that problem is
+  the innermost open one again, in its thread: when the problems inside it close, when a context
+  opens, or when a loop asks for a step.
+- A loop whose problem a problem around it closed (a block left while the loop was paused) wrote to
+  the system when it was dropped later (its refresh ran with nothing open to log it, booking a post
+  procedure again): a context whose problem is no longer open puts nothing back, and a loop left
+  says nothing about logs a problem around it closed. Asking it for a step says its problem was
+  closed by a problem around it.
+- Refused now, each by `IllegalArgument`: a second loop over a problem a loop steps (it took the
+  first loop's place, and the first skipped its remaining steps); calling a problem at its own step
+  (the paused point lost its row); a verb on a problem whose points run (from a loop body it
+  attached a child at every step: 0, 1, 2, 3 copies); `next()` while a block opened at the step is
+  still open (only problems were checked: the step closed under the block and undid its write);
+  `next()` from the problem's own step code or from another thread (greenlet's ValueError before).
+  A problem built at a step and never run says to call it (it said to attach it). A `StopIteration`
+  raised inside the problem ends the loop with a `RuntimeError` (the loop ended quietly, as if
+  done, with everything put back). A loop left early in its problem's own `with` says `left`.
+- Found in I1's step point, fixed: a solve with no unknown of its own (all left to a problem around
+  it) ran no step, so its step code, children and a loop body never ran (an outer solve reading
+  what they compute reported success at its start): it evaluates now, with one final step. The
+  start read ran the step at a start outside the unknowns' bounds (step code computing a square
+  root raised; scipy clips the start): the start is within the bounds, as the optimizer takes it.
+  A step's writes reached the signals they feed but not the pre procedures (a row held y = 2q of
+  the old q): one pass of signals and procedures runs after a step that wrote (not counted as a
+  pass, so the step's children stay the case's latest). A component put in a slot at an output
+  time was never marched (the restart read the old layout): the march recompiles and marches what
+  is held.
+- `Yobj` of a problem named with nothing to solve for, when the loop did not tell at the answer:
+  what the solver minimized there (`{"told": ans.fun}`), not the feasibility placeholder.
+- Documented, not changed: a field written at an output time restarts the stepper whether or not
+  the rates read it (measured below); a value only recorded belongs to the post phase.
+- Corrected in the documents: the SLSQP and differential-evolution answers (the ledger quoted the
+  second as the first), 24 candidates and the answer, the error with the stepper left running
+  (1.2e-3, not 1e-2), the board numbers' units, the GUIDE's loop example (dt), the names that the
+  stepped form excuses, the block form of a vars-only problem, a call in a stepped block's body
+  (refused now), and `step` is a token, not the open problem the plan names.
+- Measured after the fixes (`critics/i2-a/a06_march_cost.py` on the fixed tree, 10 s march of
+  h' = q - h): plain 1.05 s at dt 0.001 (0.42 s at dt 0.01); step code that only reads 1.08 s
+  (0.42 s); step code or a loop body that writes a field at every output time 5.8 s (0.65 s): each
+  such step restarts the stepper. The critics' scripts, rerun on the fixed tree: every finding
+  above passes; what still fails is by design: loops kept by a kept error (A), "A was collected
+  during B" (the dropped loop now waits until B closes), a problem left in its own thread (not the
+  dropping one), the restart cost, a vars-only problem stepped in its own `with`, and checks that
+  call what is refused now.
+
+
+**I3, 2026-12-05: expressions** (the 12-04 plan's I3, Kevin's item 1 of 12-04: "a pluggable
+strategy ... in our problem definition strings, ie RSS(p1,p2,p3+p4,config.y)"; tests first:
+`test_expressions.py`).
+- `engforge/expressions.py`: an expression is parsed with Python's `ast` against a fixed grammar
+  (numbers; paths; `+ - * / **`, unary `-`; comparisons, `& | ~`; a mask in brackets; calls of
+  registered functions with keyword options given as numbers) and never run by Python. A string
+  that is one path (`cells.0.T` too) is a path, as before.
+- The functions are registered by what they reduce (`function(name, over=)`): over the values
+  given, SUM MEAN RSS SS MAX MIN; over a child's rows, INT (trapezoids over time) LAST FIRST PEAK
+  RMS AVG; value by value, ABS SQRT EXP LOG. Today's two ways of combining a problem's declarations
+  are registered strategies, looked up by name in the evaluator: WSUM (several objectives: their
+  weighted sum, a maximized one counted negative) and SS (equations with no objective: 1 + r² each).
+  Their arithmetic is the one they replace: the timing problems give the same answers and
+  evaluation counts.
+- A path names a field or property of the problem's system (in a declaration, of the object that
+  declares it). A child's value, `runs.quality`, is what the problems named `runs` recorded (laid
+  out with `pb.<verb>(..., name="runs")`, several sharing the name, or given by the step code
+  `runs`): read from their rows at each step (the case's latest pass), the end value of each case,
+  or each case's rows inside a row function. A mask selects rows inside a row function and cases
+  outside one. An objective or an equation is one number: a child's values not reduced are one
+  only for one case; otherwise the error names the functions that reduce them.
+- Where: `obj=` and `zeros=` at the call (several in one string split at the commas outside
+  brackets: `parse_default` uses `split_top`), and the strings of `Solver.objective`, `con_eq`,
+  `con_ineq` (paths of the declaring object; the class schema lists each path of an expression, so
+  the build-time validation sees them; the XDSM draws an expression's edges from the components it
+  reads since the verification round below: before, from the declaring object).
+- Checked: the grammar and the functions when a problem is built (a declaration's where it is
+  declared); the system's paths when the problem is built (a declaration's when its object is
+  built); the children named when the points start, before any step (a block attaches them after
+  the build), and the value read of a child laid out is a field or property of its system or a
+  transient's time. A child named like a value of its system is refused when attached. (The plan's
+  section 4b said "a recorded value of the child's system": what is checked before a step is that
+  its system has the field or property; whether the child records it is found when it is read.)
+- Measured (`test_expressions`, 24 tests, 36 after the verification round;
+  `scratchpad/s9/probe_values.py`): `SUM(runs.quality)`
+  over two laid-out simulates gives the same kp bit for bit as a loop that tells the hand-written
+  sum (kp = 3.2912037098086855); the step code `runs` giving the same simulates gives it too: the
+  loop, the `with` and the embedded form of one problem give the same answer bit for bit (the I2
+  row's measure, whose `with` form needed I3). The plan's measure on control_gains' model
+  (kp 1.918366 against the reference 1.918364) is replaced by this test on the Lag model and by
+  control_gains' own global-gains test (ready below);
+  `INT(runs.dJ[runs.time >= 0.45])` equals `numpy.trapz` over the masked rows (0.04620327256252268
+  both); RSS of four paths and a slot's field is least at x = 15/8.5 (1.764707 for 1.7647059).
+- Board, with the ready examples spelled with expressions (`SUM(runs.control_quality)`,
+  `ten.late_miss` / `five.early_miss`, `SUM(sites.score)`, `march.err`, `SUM(draws.y)`):
+  system_id ready (k 4.0e-4 relative, c 9.2e-4 absolute, 1.5e-3 relative; 33 s), stochastic
+  ready, kitchen ready at 1e-8
+  (room 3.4e-9 relative, k 1.4e-9: the equations go to the solver as constraints, so the nested
+  solves hold them to a root; the plan expected C2 for this), control_gains' global gains and
+  schedule ready (148 s and 67 s). Not ready: multipoint, the optimizer stops 8.1e-8 from d for
+  three sites and up to 7.4e-7 for one (the test holds 1e-8); control_gains' kp-global /
+  ki-scheduled search, which runs three nested solves at every candidate: it failed its test after
+  42 minutes (measured before the review's fixes), so it keeps its expected-failure marker and runs
+  only with ENGFORGE_SLOW=1 (`_ready.SLOW`); the board says a test it did not run is not run, and
+  counts the module partly ready. Why it fails (`scratchpad/s11/kpki_diag.out`, 2217 s): kp
+  6.056568 against the reference's 6.069690, the total 1.04e-6 above the optimum where the test
+  holds 1e-6, and every ki optimal at that kp to 1e-15 .. 1.4e-10: the outer search's accuracy
+  through the nested solves, which lifting the inner solves into the outer one (C2) addresses.
+- Not built, in the idea ledger: a path that fans out through a collection (`SUM(legs.w)`), a bare
+  child name as its objective, the sample functions (E STD VAR CVAR QUANTILE WMEAN), NORM, LSE, the
+  vector strategies (PARETO LEX EPS CHEB) and a strategy chosen on the verb, expressions in signal
+  sources, children's values in declarations, a member's number inside an expression.
+
+
+**I4 redirect, 2026-12-09 (Kevin):** define a *points iteration language*, do not develop it; make
+sure the interface and problem assembly can support it. Answering the two I4 interface questions he
+chose `points=` as the primary spelling (merge the legacy input syntax best-effort, warn when
+legacy keys are present) and `choose=` for a discrete choice. He asked for the lay of the land, not
+a build: *verbs control, iterators provide "next"*; the language lives at problem assembly, before
+the verb runs; placement decides schedule (outer) vs group (child); the one assembly decision is
+**yielded point (iterator) vs optimized choice (verb)**. The language — `outer` / `inner` /
+`filter` / `map`, grouped iteration (the N² lever), `sub_search`, `points=`, `choose=` — is defined
+in `docs/IDEAS.md` §10, with `#TODO` in the code where the later integration plugs in
+(`inputs.expand_point_factors`, `Problem._points` / `_run_points` / `__init__`) and `#FIXME` where
+the migration changes code (the collection's stored `wide=False` mode → the problem input `iter=` /
+`iterfilter=`, in `solveable` and `component_collections`). Nothing here is developed.
+
+
+**The I3 verification round, 2026-12-05** (two critics on `frozen/i3`, workflow wf_f15907db-459:
+`critics/i3-a` behavior, 12 scripts; `critics/i3-b` claims and code, 10 scripts; 27 findings, 21
+after merging the two; each fixed with a test first, `test_expressions.TestReviewOfI3`,
+`test_steps.TestStepReviewOfI3` and `test_iterate.TestReviewOfI3`, or documented as below).
+- Row functions under a mask with a gap (INT, AVG, RMS) integrated across the gap: they integrate
+  and average over runs of adjacent kept rows (`Trace.kept`, `Trace.runs`). Children sharing a name
+  with one untimed case made every case untimed (a simulate's AVG became a mean of its rows): each
+  case keeps its own times. Two children's rows were combined by position, only their counts
+  compared: they combine only when they are the same rows (as many, at the same times, the same
+  ones kept).
+- Arithmetic: `**` of a negative system value gave a complex number (Python's float power) that a
+  solve was handed: every value is numpy's (NaN; a division by zero is inf). Reductions of nothing:
+  MEAN gave NaN while MAX and MIN raised, and SUM over a case with no row gave NaN: MEAN, MAX and
+  MIN of no value raise, SUM, SS and RSS give 0, and a case with no row has no end value.
+- Options were refused when negative and accepted when strings, and an each-function's TypeError
+  escaped: options are numbers, negative ones too; a string is refused when read; every function's
+  error is an ExpressionError, as is `parse` of what is not a string; a member's number inside an
+  expression says how to name the member. A function removed from `FUNCTIONS` stayed usable through
+  parse's cache: the registry clears the cache on any change (an `Expression` already read keeps the
+  functions it was read with).
+- The loop body saw what step code wrote without what it feeds (the pass after a step ran after
+  the body): the step settles before the body and again after it. That pass ran whenever anything
+  was written, a child's put-back writes too (2.50 runs of the pre procedure per evaluation for
+  1.44 without): it runs when a field is left changed, by value (1.44 now), and a problem a pre
+  procedure runs in it is no longer booked a second time among the case's children.
+- A pre procedure that put a component in a slot during a march (high): the old component kept
+  being integrated and the new one never was. Refused now (`IllegalArgument`, naming step code):
+  procedures and signals run at every rate evaluation, between output times; what is held changes
+  at an output time, from step code, where the march goes on with what is held.
+- Problems that step code gives on a system the problem does not hold were not the case's
+  children, so no name read them: they are. A component's step code gave children named
+  `inner.runs` that no expression could name: `inner.runs.y` reads them. The check made when the
+  points start refused a value the child reads through the component it puts in its slot
+  (`ev.spot.extra`): such a value is checked when it is read.
+- Loops: a `close()` refused in another thread marked the loop ended, and its remaining steps were
+  lost: the refusal changes nothing. `close()`, or a drop, inside a raw block opened at the loop's
+  step closed the problem under the block, whose later writes stayed: `close()` is refused there,
+  and a drop waits until the block closes (`_leave_dropped` runs at every context's exit). A loop
+  wrapped by a generator or an iterator class (a progress bar) warned at every step: the code that
+  steps it is found past such frames. A dropped loop left later puts back what was written on its
+  objects meanwhile (its problem was open): it says so when it is left.
+- `Xstart` reported the start before it was moved into the bounds: it reports the start read. The
+  XDSM drew an expression objective's edge from the declaring object: it draws one from each
+  component the expression reads, for both sides of an equation too.
+- Documents: system_id's c error (9.2e-4 absolute, 1.5e-3 relative), the deviations from the
+  plan's section 4b check and its kp measure, CLAUDE.md (a declaration reads its object's paths,
+  children are named at the call), the GUIDE's mask example (the rows at t >= 2: from exactly
+  t = 2 only when a row is there), the test count.
+- Documented, not changed: a loop kept by the error of a comprehension in the function that opens
+  the problem (Python 3.12 runs comprehensions in their function's frame), or of a generator
+  expression that stepped the loop, is not warned of (the wrapper fix takes a generator's consumer
+  as the loop's code); children that put a component in their system's slot and back at every
+  step make the parent rebuild its references at every evaluation (13 rebuilds in 11 evaluations,
+  against 1 without: the structure counter moves with the put-back); masks compare the recorded
+  float times (0.7000000000000001 > 0.7).
+- The critics' scripts, rerun on the fixed tree (copies in `scratchpad/s13/critics_r3`, adjusted
+  where they called what is gone, `parse.cache_clear`, or what is refused now): every finding
+  above passes, on Python 3.9 and 3.12 too for the two the claims critic reran there. What still
+  fails is by design: the gap rule (the hand references bridge the gap), the march swap refused, a
+  NaN objective for `p1 ** 1.5` at a negative p1 (numpy's), the dropped loop putting back a later
+  write (said now), the generator expression's kept error, the rebuild count; and two checks whose
+  references are off: an AVG over a kept span taken as 0.4 where the time 0.7000000000000001 makes
+  it 0.5, and an `Expression` held across a new registration expected to call the new function.

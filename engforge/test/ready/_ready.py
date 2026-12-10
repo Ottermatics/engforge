@@ -3,8 +3,12 @@ registered out of the problem graph when a test module is done (its goal-interfa
 must not stay in the registry for the tests that run after it)"""
 
 import importlib.util
+import os
 import pathlib
 import sys
+
+#: a ready test that takes minutes runs only when ENGFORGE_SLOW=1 (the board says it did not run)
+SLOW = os.environ.get("ENGFORGE_SLOW") == "1"
 
 READY = pathlib.Path(__file__).resolve().parents[3] / "examples" / "ready"
 PREFIX = "ready_examples."

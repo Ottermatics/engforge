@@ -26,17 +26,17 @@ class TestSession(unittest.TestCase):
 
     def test_system_last_context(self):
         sm = SpringMass(Fa=0, u=5)
-        sm.solve(dxdt=0, combos="time", revert=True)
+        sm.solve(dxdt=0, combos="time", revert=True)()
         ssid = sm.last_context.session_id
-        sm.solve(dxdt=0, combos="time", revert=True)
+        sm.solve(dxdt=0, combos="time", revert=True)()
         trid = sm.last_context.session_id
         self.assertNotEqual(ssid, trid, "Session ID should change after a run")
 
     def test_system_change_context(self):
         sm = SpringMass(Fa=0, u=5)
-        sm.solve(dxdt=0, combos="time", revert=True)
+        sm.solve(dxdt=0, combos="time", revert=True)()
         ssid = sm.last_context.session_id
-        sm.simulate(dt=0.01, endtime=0.1)
+        sm.simulate(dt=0.01, endtime=0.1)()
         trid = sm.last_context.session_id
         self.assertNotEqual(ssid, trid, "Session ID should change after a run")
 
@@ -241,7 +241,7 @@ class TestSession(unittest.TestCase):
             slv_vars="*",
             add_vars="*gear*",
             both_match=False,
-        )
+        )()
         # self.assertEqual(len(out['gear_speed_slv']),0)
         print(out)
 

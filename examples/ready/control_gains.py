@@ -19,19 +19,14 @@ What changed from today's interface:
   controller's declarations.
 - The block's own problem owns only its vars and objective. Each nested verb selects its own
   signals (`combos="sine_input"` picks the sine setpoint for the simulates).
-- The objective of a block is read at the end of each nested simulate and summed.
+- The objective names the nested simulates by name: `SUM(runs.control_quality)` sums the
+  control quality each simulate named `runs` ended with.
 - No procedure runs a nested verb, and nothing outside the engine solves.
 
-Not ready yet:
-- `SYS.search(vars=..., obj=...)` runs at once, as a problem with no selection, so both setpoint
-  signals are on and it raises "IllegalArgument: signals sine and step both write ... loop.r in
-  this problem: one quantity has one source". Past that, verbs take no vars= or obj= ("bad input
-  vars"), and a verb cannot be opened as a block (Python calls it before entering the block, and a
-  Result is not a context manager); needs XI.9.
-- A condition is held by the collection and by the site slot at once: several holders, which S2
-  gives (not exercised yet: the call fails before it gets there).
-- Once ready, the global search runs 3 simulates per candidate; a 10 s transient takes about 1.2 s
-  today (rows are recorded at every rate evaluation), so it is a slow test (about 5 minutes).
+The global search runs 3 simulates per candidate; a 10 s transient takes about 0.6 s (51 rows at
+dt 0.2), so its test takes 2.5 minutes. The kp-global / ki-scheduled search runs three nested
+solves at every candidate (about 40 minutes): its test runs with ENGFORGE_SLOW=1, until lift
+(C2) makes it one solve.
 """
 
 import math
@@ -142,9 +137,11 @@ def plant(**kw) -> Loop:
 
 def global_gains(SYS: Loop, config=None) -> tuple:
     """one pair of gains for every condition: the search names them, around the simulates"""
-    with SYS.search(vars="control.kp,control.ki", obj="control_quality", config=config) as pb1:
+    with SYS.search(
+        vars="control.kp,control.ki", obj="SUM(runs.control_quality)", config=config
+    ) as pb1:
         for condition in SYS.env.conditions:
-            pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input")
+            pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="runs")
     return SYS.control.kp, SYS.control.ki
 
 
@@ -152,8 +149,8 @@ def schedule(SYS: Loop) -> dict:
     """a pair of gains per condition: a solve names them around each condition's simulate"""
     out = {}
     for condition in SYS.env.conditions:
-        with SYS.solve(vars="control.kp,control.ki", obj="control_quality") as pb:
-            pb.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input")
+        with SYS.solve(vars="control.kp,control.ki", obj="run.control_quality") as pb:
+            pb.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="run")
         out[condition.name] = (SYS.control.kp, SYS.control.ki)
     return out
 
@@ -163,11 +160,11 @@ def kp_global_ki_scheduled(SYS: Loop, config=None) -> tuple:
     condition's simulate names ki. The search reads its objective at its own simulate of each
     condition, after that condition's ki was solved."""
     fits = {}
-    with SYS.search(vars="control.kp", obj="control_quality", config=config) as pb1:
+    with SYS.search(vars="control.kp", obj="SUM(runs.control_quality)", config=config) as pb1:
         for condition in SYS.env.conditions:
-            with pb1.solve(vars="control.ki", obj="control_quality") as fit:
-                fit.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input")
-            pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input")
+            with pb1.solve(vars="control.ki", obj="run.control_quality") as fit:
+                fit.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="run")
+            pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="runs")
             fits[condition.name] = fit
     # each nested solve ran once more at the search's answer: its Result holds that run
     return SYS.control.kp, {n: fit.result.dataframe["control.ki"].iloc[-1] for n, fit in fits.items()}

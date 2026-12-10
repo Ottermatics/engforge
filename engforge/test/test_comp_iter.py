@@ -110,10 +110,13 @@ class TestWide(unittest.TestCase):
         self.assertTrue(mtch, msg=f"missing keys: {should_keys - sys_key}")
 
         # save the data to table
-        self.system.eval(revert=False, save_on_exit=True)
+        self.system.eval(revert=False, save_on_exit=True)()
 
         df = self.system.last_context.dataframe
-        self.assertTrue(len(df) == 1, msg=f"len: {len(df)}|\n{str(df)}")
+        # the members' stochastic properties make every save record a row, as a component's in a
+        # slot do: the point, its exit and the run's exit (save_on_exit). Until the S3 review a
+        # wide collection's members were not parts of the problem, and one row was recorded.
+        self.assertTrue(len(df) == 3, msg=f"len: {len(df)}|\n{str(df)}")
         self.assertTrue(dataframe_keys.issubset(set(df.iloc[0].keys())))
         self.assertTrue(dataframe_keys.issubset(set(df.keys())))
 
@@ -169,7 +172,7 @@ class TestNarrow(unittest.TestCase):
         self.assertTrue(mtch, msg=f"missing keys: {should_keys - sys_key}")
 
         # save the data to table
-        self.system.eval()
+        self.system.eval()()
 
         df = self.system.last_context.dataframe
         self.assertTrue(len(df) == 5 ** len(comps))

@@ -339,7 +339,95 @@ A domain, fields on it, and operators.
   `check_out_of_domain`, `train_compare`, `observe_and_predict`).
 - **Trigger:** a procedure costing 100 ms or more inside a solve. A toolbox, not core.
 
-## 10. The ledger
+## 10. Points iteration language (defined, not built)
+
+Kevin's I4 direction (2026-12-09): define this; do not develop it. Make sure the interface and the
+problem assembly can support it. The seam is marked in the code (`#TODO` where the later
+integration goes, `#FIXME` where the migration changes code).
+
+### The lay of the land (how points are assembled today)
+
+A verb builds a `Problem` (`problem_context.py`); the problem's points are built **eagerly**:
+`Problem._points` runs `points = list(expand_point_factors(singles, groups, sequence))`
+(`inputs.py`). `expand_point_factors` is the whole algebra today: plain keys **cross** (the outer
+product, `itertools.product`), a comma-group `"a,b": [(1,2),(3,4)]` **zips** (an inner, joint
+factor), and `sequence=[{...}]` overrides innermost. A collection that is not `wide` adds one more
+cross: `Problem._run_points` wraps the point loop in `for itercomp in system._iterate_components()`
+(`solveable.py`), which sets each such collection's stored `current_item` one member at a time.
+
+Two things are worth separating, because they are what the language rests on:
+
+- **Verbs control; iterators provide "next" (Kevin's framing).** The verb (`eval` / `solve` /
+  `search` / `simulate`) is the control: it drives the solving and the step protocol at each point.
+  An iterator only yields the next point. They are orthogonal, and they meet at one place: a problem
+  is assembled as **verb + selection + a stream of points**, and the stream is fixed *before* the
+  verb runs. So the iteration language lives at problem assembly, not inside the verbs.
+- **Placement decides meaning (unchanged from the plan).** Points on the **outer** problem are a
+  schedule — one problem per point. Points on a **child** are a group the parent reduces
+  (`SUM(runs.quality)`). The iteration language refines *which* points, at either level.
+
+### The language (defined)
+
+- **`points=`** — the primary spelling: any iterable of point-dicts, consumed **lazily**. The legacy
+  input syntax (plain keys, comma-groups, `sequence=`) still works; `points=` and the legacy keys
+  found are **merged best-effort, with a warning** when legacy keys are present (a migration aid,
+  deliberately chatty).
+- **Operators over the point stream**, each a lazy transform that returns another stream, so they
+  compose and nothing is materialized until the run consumes it:
+  - `outer(a, b, …)` — the cartesian product (today's cross).
+  - `inner(a, b, …)` — zip (today's comma-group).
+  - `filter(pred)` — drop points a predicate rejects **before they run** (the main win for
+    expensive problems: prune the case list, do not run and discard).
+  - `map(fn)` — derive, rename or augment a point.
+  - **grouped iteration** — iterate the inner options *within* a group instead of crossing whole
+    groups. The N² point Kevin raised: three components each with their own option set — iterating
+    *inner* (N = the options within a group) is far smaller than *groups × inner* crossed. This is
+    the lever for large, expensive problems.
+  - `sub_search(…)` — optimize a subgroup of the choices (a nested `search` over a slice of the
+    choice space) to refine which cases are worth running. It is itself a problem a verb builds, so
+    the language reuses the verb/problem machinery recursively (the tie-in with the verb/solver
+    language).
+- **`choose={slot: [...]}`** — a discrete choice (which member, which part) exposed as a `search`
+  unknown that writes the chosen member into the slot. The low-level seam is an integer field
+  searched over integers (scipy `differential_evolution`'s `integrality`, present 1.13–1.17);
+  `choose=` is the friendly surface that maps the integer to the member. Kevin: "choose is a good
+  solution to our problem language."
+
+### Where the boundary sits (nesting, verbs, choices — "where it matters")
+
+The one assembly decision the language forces is **yielded point vs optimized choice**:
+
+- A **yielded point** is the iterator's job: the stream produces it, the verb runs it, the next
+  point is independent. Exhaustive selection (`eval` over `outer`/`filter`/a generator) is this.
+- An **optimized choice** is the verb's job: `choose=` / a discrete unknown is driven *by the
+  solver*, inside one problem, not yielded as separate points. Heuristic selection (`search` over a
+  choice) is this.
+
+So the same selection space can be assembled two ways, and placement + this boundary decide the
+cost: iterate-and-prune (cheap per case, exponential in the worst case, tamed by `filter` and
+grouped iteration) versus search-the-choice (one problem, scipy drives the integer). `sub_search`
+is the bridge — an iterator step that *runs a search* to decide the next points. Lifting a child's
+choice into the outer solve (plan §7) is the same boundary seen from the verb side.
+
+### The seam (confirmed, marked in code — not built)
+
+The assembly already separates *building the points* from *running them*, so an iterator plan slots
+in at `Problem._points` without touching the verbs. The markers:
+
+- `inputs.expand_point_factors` — `#TODO`: the operators (`outer`/`inner`/`filter`/`map`,
+  grouped iteration, `sub_search`) compose here; the result is a lazy stream, not a list.
+- `Problem._points` — `#FIXME`: `list(expand_point_factors(...))` becomes a lazy iterator;
+  `#TODO`: take `points=` / `choose=` / `iter=` / `iterfilter=` and build the iteration plan.
+- `Problem._run_points` — `#TODO`: grouped iteration and `iter=` / `iterfilter=` replace the
+  collection cross.
+- `Problem.__init__` — `#TODO`: the assembly point where the iteration plan is taken and checked.
+- `solveable.iterable_components` / `_iterate_components`, `component_collections.wide` — `#FIXME`:
+  the collection's **stored** `wide=False` one-at-a-time mode migrates to the problem input
+  `iter=` / `iterfilter=` (the mode becomes a property of the problem, not of the collection).
+
+Not built: everything in this section. What is done is the definition and the seam markers.
+
+## 11. The ledger
 
 **A. Landed and staying**
 
@@ -386,11 +474,12 @@ callbacks (P4); the XDSM file export (P6).
 | Continuum toolbox; array-backed collections | field problems solved with the system | section 7 | A2 and the sparse path |
 | Parallel points (processes, Ray), actors for heavy components, a content-addressed result cache | wall time on sweeps and on FEA / CFD | about 3 ms per task, 1.8–4.4 s warm-up per process, pays above about 300 ms per point; a pool on light points ran at 0.12–0.17× | a point costing ≥ 300 ms. `carry=False` gives the independent points it needs. |
 | Thread-local sessions | simultaneous problems | prototype: 25 of 25 correct with copied systems | when threads are wanted; a second thread is refused loudly today |
-| Stochastic design: common random numbers, engine-owned draws, statistics as the objective | unseeded finite differences are noise (spread 109 against a true −2.0; seeded −2.0256 five times) | hand seeding works today | a stochastic design problem; arrives as batch evaluation over draws |
-| Multipoint design (one design, many sites) | multi-site problems | expressible today with a procedure and a collection | set refs, batch evaluation |
+| Stochastic design: common random numbers, engine-owned draws, statistics as the objective | unseeded finite differences are noise (spread 109 against a true −2.0; seeded −2.0256 five times) | since I3 the draws are children summed by an expression (`SUM(draws.y)`, examples/ready/stochastic.py, ready); hand seeding | engine-owned draws and the sample functions below; batch evaluation over draws |
+| Multipoint design (one design, many sites) | multi-site problems | since I3 the sites are children summed by an expression (`SUM(sites.score)`, examples/ready/multipoint.py: 8e-8 from the optimum) | set refs, batch evaluation |
 | Trajectory unknowns, MPC, time-expanded problems | optimize a control sequence | the MPC example was cut: it hand-stitched episodes | A2 |
 | Dynamics rework: outputs as properties, a linearize service, implicit integrators, sample-time actions, measured inputs | stiff systems, sampled control, system identification | five engine bugs noted while building the spike; the stale-matrix one is fixed in P1 | the first stiff or sampled model |
-| Selector grammar (`@group`, `-item`), `groups=`, `Solver.group`, objective functions (sum, minimax, target, lexicographic, Pareto) | readable selection; the combos traps | built only inside the dropped kernel | after the verbs have been used; the XDSM export shows what a selection kept |
+| Selector grammar (`@group`, `-item`), `groups=`, `Solver.group` | readable selection; the combos traps | built only inside the dropped kernel | after the verbs have been used; the XDSM export shows what a selection kept |
+| Expressions beyond I3 (Kevin's item 1, 12-04: "a pluggable strategy ... RSS(p1,p2,p3+p4,config.y)") | one language for every value the API names | I3 built the grammar, the registry (`function`, `strategy`), paths of the system, children's values by name (end value per case, rows inside INT LAST FIRST PEAK RMS AVG, masks), the functions SUM MEAN RSS SS MAX MIN ABS SQRT EXP LOG, and today's two strategies registered (WSUM, SS). Not built: a path through a collection that fans out (`SUM(legs.w)`); a bare child name as its objective (`RSS(p1, p2)` over child problems); the sample functions E STD VAR CVAR QUANTILE WMEAN, NORM, LSE; the vector strategies PARETO LEX EPS CHEB and a residual strategy chosen on the verb (RSS MAX L1); expressions in signal sources; children's values in declarations; a member's number inside an expression (`cells.0.T` works only as a whole path) | each with its first model; a strategy chosen on the verb when a second one is registered |
 | Selecting an unknown brings its equation | `slv_vars` filters every declaration kind by name | not built | the XDSM export's unknown and equation counts make the trap visible first |
 | Signals ordered by dependency | chains mis-order silently | graph-ordered updates raised on false cycles | P3's settle check firing in a real model |
 | Declarations that reach a sibling or a parent | declare a coupling where it lives | raises today; declare at the common parent | a model that cannot |

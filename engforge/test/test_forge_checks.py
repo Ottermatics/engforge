@@ -72,7 +72,7 @@ class TestProcedureSignature(unittest.TestCase):
                 self.y = gain * self.x
 
         o = Optional()
-        o.eval()
+        o.eval()()
         self.assertEqual(o.y, 2.0)
 
 

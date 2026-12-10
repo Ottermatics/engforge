@@ -408,7 +408,7 @@ class TestOneEvaluationPerX(unittest.TestCase):
     def test_no_x_is_evaluated_twice(self):
         s = Pushed(leaf=Leaf())
         with Recorder() as rec:
-            res = s.solve()
+            res = s.solve()()
         evaluated = rec.xs[:-1]  # the last write is the answer being applied
         self.assertGreater(len(evaluated), 3)
         self.assertEqual(len(evaluated), len(set(evaluated)))
@@ -418,13 +418,13 @@ class TestOneEvaluationPerX(unittest.TestCase):
     def test_every_evaluation_starts_from_the_same_state(self):
         s = Pushed(leaf=Leaf())
         with Recorder(probe=lambda: (s.x, s.leaf.y)) as rec:
-            s.solve()
+            s.solve()()
         # the procedure ran at the start, so y = x = 1 there; that is what every x is written onto
         self.assertEqual(set(rec.states), {(1.0, 1.0)})
 
     def test_the_row_is_the_answer(self):
         s = Pushed(leaf=Leaf())
-        res = s.solve()
+        res = s.solve()()
         out = res["output"][0]
         row = res.dataframe.iloc[-1]
         self.assertEqual(row["x"], out["Xans"]["x"])
@@ -438,7 +438,7 @@ class TestOneEvaluationPerX(unittest.TestCase):
 
     def test_a_reverting_solve_records_the_answer_and_puts_the_system_back(self):
         s = Pushed(leaf=Leaf())
-        res = s.solve(revert=True)
+        res = s.solve(revert=True)()
         row = res.dataframe.iloc[-1]
         self.assertAlmostEqual(row["x"], 2.0, places=5)
         self.assertEqual(row["leaf.y"], row["x"])
@@ -448,7 +448,7 @@ class TestOneEvaluationPerX(unittest.TestCase):
         # until P3 every trial x of a keeping solve stayed on the system, post signals included:
         # the feedback below compounded at each one and the row read part.inp = 225
         s = Echo(part=EchoPart())
-        res = s.solve()
+        res = s.solve()()
         row = res.dataframe.iloc[-1]
         self.assertAlmostEqual(row["part.x"], 3.0, places=5)
         self.assertEqual((row["part.inp"], row["part.out"]), (5.0, 25.0))
@@ -456,7 +456,7 @@ class TestOneEvaluationPerX(unittest.TestCase):
 
     def test_a_solve_inside_a_procedure(self):
         p = Plant(sizer=Sizer())
-        res = p.solve(combos="outer")
+        res = p.solve(combos="outer")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(p.d, 9.0, places=6)
         self.assertAlmostEqual(p.sizer.x, 3.0, places=6)
@@ -466,13 +466,13 @@ class TestSettling(unittest.TestCase):
     def test_one_pass_is_enough_when_nothing_reads_ahead(self):
         s = Pushed(leaf=Leaf())
         with Said() as said:
-            s.solve()
+            s.solve()()
         self.assertEqual(said.text, "")
 
     def test_reading_ahead_is_reported_and_still_solved(self):
         s = Chain(stage=Stage())
         with Said() as said:
-            res = s.solve()
+            res = s.solve()()
         self.assertIn("unsettled", said.text)
         self.assertIn("total", said.text)
         self.assertEqual(said.text.count("unsettled"), 1)  # said once
@@ -482,7 +482,7 @@ class TestSettling(unittest.TestCase):
     def test_three_levels_reading_ahead(self):
         s = Deep(mid=Mid(low=Low()))
         with Said() as said:
-            s.solve()
+            s.solve()()
         self.assertIn("unsettled", said.text)
         self.assertAlmostEqual(s.x, 3.0, places=5)
         self.assertAlmostEqual(s.total, 21.0, places=5)
@@ -490,7 +490,7 @@ class TestSettling(unittest.TestCase):
     def test_a_component_built_again_from_the_same_inputs_is_settled(self):
         s = Rebuilds(part=Built())
         with Said() as said:
-            res = s.solve(g=[2.0, 3.0])
+            res = s.solve(g=[2.0, 3.0])()
         self.assertEqual(said.text, "")
         self.assertEqual([round(v, 6) for v in res.dataframe["y"]], [3.0, 2.0])
 
@@ -498,7 +498,7 @@ class TestSettling(unittest.TestCase):
         s = Restless()
         with Said():
             with self.assertRaises(IllegalArgument) as caught:
-                s.solve()
+                s.solve()()
         self.assertIn("ticks", str(caught.exception))
         self.assertFalse(ProblemExec.cls_is_active())
 
@@ -507,8 +507,8 @@ class TestSettling(unittest.TestCase):
         # that writes one was refused as unsettled
         s = Lookup()
         with Said() as said:
-            s.eval(x=[2.0])
-            s.solve()
+            s.eval(x=[2.0])()
+            s.solve()()
         self.assertEqual(said.text, "")
         self.assertAlmostEqual(s.x, 2.0, places=6)
         self.assertAlmostEqual(s.arr[0], 0.2)
@@ -519,7 +519,7 @@ class TestSettling(unittest.TestCase):
         # was refused, a Series repeated ten passes)
         s = Tabled()
         with Said() as said:
-            s.eval(x=[2.0])
+            s.eval(x=[2.0])()
         self.assertEqual(said.text, "")
 
     def test_a_read_ahead_that_shows_only_at_some_x_is_found(self):
@@ -528,7 +528,7 @@ class TestSettling(unittest.TestCase):
         # made with single passes is made again checking every evaluation
         s = Branchy(stage=Stage())
         with Said() as said:
-            res = s.solve()
+            res = s.solve()()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(s.x, 3.0, places=5)
         self.assertIn("unsettled", said.text)
@@ -538,7 +538,7 @@ class TestSettling(unittest.TestCase):
         # the ledger read 17 + 7 = 24
         s = Booked(stage=Stage())
         with Said():
-            res = s.solve()
+            res = s.solve()()
         self.assertAlmostEqual(s.x, 8.0 / 3.0, places=5)
         row = res.dataframe.iloc[-1]
         self.assertEqual(row["post_runs"], 1)
@@ -548,7 +548,7 @@ class TestSettling(unittest.TestCase):
 class TestTransientSolves(unittest.TestCase):
     def test_every_step_is_solved_for_its_own_state(self):
         f = Follower()
-        df = f.simulate(dt=0.05, endtime=1.0, run_solver=True).dataframe
+        df = f.simulate(dt=0.05, endtime=1.0, run_solver=True)().dataframe
         # q is solved from q = 2 + h at every rate evaluation, before its rate is read and its
         # row recorded: every row holds its own answer, and h' = h / 2 gives h(t) = e^(t/2)
         q, h, t = (df[c].to_numpy() for c in ("q", "h", "time"))
@@ -557,8 +557,9 @@ class TestTransientSolves(unittest.TestCase):
 
     def test_a_failed_step_does_not_stop_the_transient_when_asked_to_go_on(self):
         s = Stuck()
-        res = s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=False)
-        self.assertGreater(len(res.dataframe), 5)
+        res = s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=False)()
+        # every output time has its row (since S4 the rows are at the output times only)
+        self.assertEqual(res.dataframe["time"].tolist(), [0.0, 0.01, 0.02])
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], np.exp(-0.02), places=6)
         self.assertEqual((s.h, s.q), (1.0, 0.5))  # put back
 
@@ -566,39 +567,30 @@ class TestTransientSolves(unittest.TestCase):
         # round 2 of the P4 review (older than 1.0): the transient's state named an integrated
         # field by its name alone, so the second tank's h took the first's place: t1 stayed at 0
         s = TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0))
-        df = s.simulate(dt=0.01, endtime=1.0).dataframe
+        df = s.simulate(dt=0.01, endtime=1.0)().dataframe
         self.assertAlmostEqual(df["t1.h"].iloc[-1], 1 - math.exp(-1.0), places=4)
         self.assertAlmostEqual(df["t2.h"].iloc[-1], 2 * (1 - math.exp(-1.0)), places=4)
 
     def test_a_failed_step_goes_on_by_default_like_every_verb(self):
         # until the P4 review simulate raised here: it did not default opt_fail=False
         s = Stuck()
-        res = s.simulate(dt=0.01, endtime=0.02, run_solver=True)
+        res = s.simulate(dt=0.01, endtime=0.02, run_solver=True)()
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], np.exp(-0.02), places=6)
         with self.assertRaises(Exception):
-            s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=True)
+            s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=True)()
         self.assertEqual((s.h, s.q), (1.0, 0.5))
         self.assertFalse(ProblemExec.cls_is_active())
 
     def test_a_failed_step_runs_its_post_phase_once_and_records_a_settled_row(self):
         # found in the P4 review: the post phase ran at the rejected answer too, and the step went
         # on from one pass at the restored unknowns (rows read total = 1 at q = 0.5)
+        # Since S4 the post phase runs with each row (at the output times), not at every rate
+        # evaluation, and once more where the problem puts the system back.
         POSTED.clear()
-        seen = []
-        original = ProblemExec.integral_rate
-
-        def counted(self, t, *args, **kw):
-            seen.append(len(POSTED))
-            return original(self, t, *args, **kw)
-
-        ProblemExec.integral_rate = counted
-        try:
-            with Said():
-                s = StuckChain(stage=Stage())
-                df = s.simulate(dt=0.01, endtime=0.02, run_solver=True).dataframe
-        finally:
-            ProblemExec.integral_rate = original
-        self.assertEqual({b - a for a, b in zip(seen, seen[1:])}, {1})  # one per rate evaluation
+        with Said():
+            s = StuckChain(stage=Stage())
+            df = s.simulate(dt=0.01, endtime=0.02, run_solver=True)().dataframe
+        self.assertEqual(len(POSTED), len(df) + 1)
         self.assertEqual(set(POSTED), {0.5})  # never at a rejected answer
         np.testing.assert_allclose(df["total"], 2.0 * df["q"] + 1.0)
 

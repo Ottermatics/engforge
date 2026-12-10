@@ -73,7 +73,7 @@ if __name__ == "__main__":
     DT, END = 0.01, 10.0
 
     sm = SpringMass(x=0.5, v=0.0, Fa=0)  # free vibration about x_eq
-    res = sm.simulate(dt=DT, endtime=END, u=[0.0, 0.1])
+    res = sm.simulate(dt=DT, endtime=END, u=[0.0, 0.1])()
 
     pts, outs = res["input_sets"], res["output"]
     print(f"\nran {len(pts)} transients (one per damping value):\n")

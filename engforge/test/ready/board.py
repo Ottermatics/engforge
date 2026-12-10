@@ -1,8 +1,9 @@
 """The 1.0 Ready board: ``python -m engforge.test.ready.board``
 
 Runs the tests of every example in examples/ready and prints one line each: READY, partly ready
-(some of its tests pass), not ready (with the reason its test gave today), or BROKEN (a test
-without the expected-failure marker failed, or the test module did not import)."""
+(some of its tests pass, or one was not run: a slow test runs with ENGFORGE_SLOW=1), not ready
+(with the reason its test gave today), or BROKEN (a test without the expected-failure marker
+failed, or the test module did not import)."""
 
 import logging
 
@@ -36,6 +37,7 @@ def run_module(name):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         unittest.defaultTestLoader.loadTestsFromModule(module).run(result)
     seconds = time.perf_counter() - start
+    not_run = "; ".join(f"{t._testMethodName} not run ({why})" for t, why in result.skipped)
     if result.errors or result.failures:
         status, reason = "BROKEN", _last_line((result.errors + result.failures)[0][1])
     elif result.unexpectedSuccesses:
@@ -45,9 +47,16 @@ def run_module(name):
         if result.expectedFailures:
             reason += f"; still not: {_last_line(result.expectedFailures[0][1])}"
     elif result.expectedFailures:
-        status, reason = "not ready", _last_line(result.expectedFailures[0][1])
+        # some of its tests pass (their markers removed) and some do not yet
+        passed = result.testsRun - len(result.expectedFailures) - len(result.skipped)
+        status = "partly" if passed > 0 else "not ready"
+        reason = _last_line(result.expectedFailures[0][1])
     else:
         status, reason = "READY", ""
+    if not_run:  # a test that did not run does not count as passing
+        if status == "READY":
+            status = "partly"
+        reason = f"{reason}; {not_run}" if reason else not_run
     return module, status, reason, seconds
 
 

@@ -138,6 +138,52 @@ class CounterHost(System):
 
 
 @forge
+class CounterRig(System):
+    host = Slot.define(CounterHost)
+
+
+@forge
+class LeakyRig(System):
+    """its procedure opens a problem on a part of it, in the opening pass, and never closes it"""
+
+    host = Slot.define(CounterHost)
+    LEFT = []
+
+    @Solver.procedure(combos="leak")
+    def open_one(self):
+        if not LeakyRig.LEFT:
+            inner = self.host.eval()
+            inner.__enter__()
+            LeakyRig.LEFT.append(inner)
+
+
+@forge
+class LeakyPoint(System):
+    """its procedure opens a problem on a part of it at the point go = 1 and never closes it"""
+
+    host = Slot.define(CounterHost)
+    go: float = field(default=0.0)
+    LEFT = []
+
+    @Solver.procedure
+    def open_one(self):
+        if self.go == 1.0 and not LeakyPoint.LEFT:
+            inner = self.host.eval()
+            inner.__enter__()
+            LeakyPoint.LEFT.append(inner)
+
+
+@forge
+class Interrupted(System):
+    go: float = field(default=0.0)
+
+    @Solver.procedure
+    def stop(self):
+        if self.go == 1.0:
+            raise KeyboardInterrupt
+
+
+@forge
 class Tank(Component):
     h: float = field(default=0.0)
     rate: float = field(default=1.0)
@@ -172,7 +218,7 @@ class TestChangeLog(unittest.TestCase):
     def test_a_component_put_back_by_a_revert_runs_its_procedures(self):
         first = Counter(k=2.0)
         h = CounterHost(part=first)
-        h.eval(part=[Counter(k=5.0), None])  # the sweep ends on the empty slot, then reverts
+        h.eval(part=[Counter(k=5.0), None])()  # the sweep ends on the empty slot, then reverts
         self.assertIs(h.part, first)
         self.assertEqual(first.out, 20.0)
 
@@ -261,10 +307,58 @@ class TestChangeLog(unittest.TestCase):
             leaked = ProblemExec(other, {}, root=True)
             leaked.__enter__()  # never exited
             other.a = 5.0
-        self.assertEqual(other.a, 5.0)  # it never exited, so nothing of its own was put back
+        # a problem abandoned inside another (P1 review round 2): it never finished, so what it
+        # changed is put back, as for a problem that raised (before: kept, owned by no problem)
+        self.assertEqual(other.a, 1.0)
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
         self.assertFalse(ProblemExec.cls_is_active())
         leaked.__exit__(None, None, None)  # exiting it late does no harm
+        self.assertFalse(ProblemExec.cls_is_active())
+
+    def test_a_problem_left_open_in_a_point_is_named_by_the_next_point(self):
+        # the verification round: the next point failed with "somethings wrong! change of comp!"
+        LeakyPoint.LEFT.clear()
+        rig = LeakyPoint(host=CounterHost(part=Counter()))
+        with self.assertRaises(IllegalArgument) as ctx:
+            rig.eval(go=[0.0, 1.0, 2.0])()
+        self.assertIn("left open", str(ctx.exception))
+        self.assertNotIn("somethings wrong", str(ctx.exception))
+        self.assertFalse(ProblemExec.cls_is_active())
+        LeakyPoint.LEFT.clear()
+
+    def test_an_interrupt_is_not_a_failure_to_go_on_past(self):
+        # the verification round: exit_on_failure=False went on past a KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            Interrupted().eval(go=[0.0, 1.0], exit_on_failure=False)()
+        self.assertFalse(ProblemExec.cls_is_active())
+
+    def test_a_problem_left_open_in_the_opening_pass_is_not_the_session_after(self):
+        # found by the review's diagnosis: a root opened by a procedure before the problem around
+        # it became the active root was stacked under it, and made active again when it closed
+        LeakyRig.LEFT.clear()
+        rig = LeakyRig(host=CounterHost(part=Counter()))
+        rig.eval(combos="leak")()
+        self.assertEqual(len(LeakyRig.LEFT), 1)
+        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertEqual(ProblemExec.class_cache._root_stack, [])
+        self.assertEqual((graph.open_problems, graph.membership), ([], {}))
+        LeakyRig.LEFT.clear()
+
+    def test_a_problem_left_open_on_a_part_lets_the_outer_put_back_its_refresh(self):
+        rig = CounterRig(host=CounterHost(part=Counter(k=2.0)))
+        part = rig.host.part
+        with self.assertRaises(IllegalArgument):
+            with rig.eval():
+                self.assertEqual(part.out, 20.0)  # the pre phase ran the part's procedure
+                inner = rig.host.eval()
+                inner.__enter__()  # a problem on a part of the system, never closed
+                part.k = 5.0
+        # leaving the block refused to run the points (the inner is still open): an error, so every
+        # field is back, and what the exact revert's refresh wrote again too (before: `out` stayed
+        # 20.0, the refresh's write logged by none: the inner, whose logs were closed, was still
+        # the innermost problem of the part)
+        self.assertEqual((part.k, part.out), (2.0, 0.0))
+        self.assertEqual((graph.open_problems, graph.membership), ([], {}))
         self.assertFalse(ProblemExec.cls_is_active())
 
 
@@ -332,19 +426,19 @@ class TestTransientBookkeeping(unittest.TestCase):
 
         DynamicComponent.create_dynamic_matricies = counting
         try:
-            SpinRig(comp=DynamicComponent()).simulate(dt=0.01, endtime=0.5)
+            SpinRig(comp=DynamicComponent()).simulate(dt=0.01, endtime=0.5)()
         finally:
             DynamicComponent.create_dynamic_matricies = original
         self.assertLess(len(builds), 10)  # not once per rate evaluation
 
     def test_a_transient_at_rest_records_every_step(self):
-        res = Still().simulate(dt=0.01, endtime=0.1)
+        res = Still().simulate(dt=0.01, endtime=0.1)()
         self.assertGreater(len(res.dataframe), 10)
 
     def test_a_nan_rate_puts_the_state_back(self):
         b = Blows()
         with self.assertRaises(ValueError):
-            b.simulate(dt=0.01, endtime=1.0, fail_revert=False)
+            b.simulate(dt=0.01, endtime=1.0, fail_revert=False)()
         self.assertEqual((b.x, b.time), (0.0, 0))
         self.assertEqual(graph.open_problems, [])
 
@@ -506,7 +600,7 @@ class TestStructure(unittest.TestCase):
 
     def test_a_transient_integrates_the_component_a_sweep_put_in(self):
         f = Fill(tank=Tank())
-        res = f.simulate(dt=0.01, endtime=1.0, tank=[Tank(rate=1.0), Tank(rate=3.0)])
+        res = f.simulate(dt=0.01, endtime=1.0, tank=[Tank(rate=1.0), Tank(rate=3.0)])()
         ends = [float(case.dataframe["tank.h"].iloc[-1]) for case in res.cases]
         self.assertAlmostEqual(ends[0], 1.0, places=6)
         self.assertAlmostEqual(ends[1], 3.0, places=6)

@@ -85,7 +85,7 @@ class TestMultiRoot(unittest.TestCase):
 
         def other_thread():
             try:
-                b.solve()
+                b.solve()()
             except IllegalArgument as e:
                 errors.append(str(e))
 

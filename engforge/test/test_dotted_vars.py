@@ -54,7 +54,7 @@ class _DottedQuadratic(System):
 class TestDottedSolverVar(unittest.TestCase):
     def test_linear_dotted_var_solves(self):
         s = _DottedLinear(filt=_Filt())
-        out = s.solve(combos="flow")
+        out = s.solve(combos="flow")()
         self.assertAlmostEqual(s.filt.w, 8.0, places=4)  # 50*w == 400
         self.assertAlmostEqual(s.resid, 0.0, places=5)
         o = out["output"][0]
@@ -64,7 +64,7 @@ class TestDottedSolverVar(unittest.TestCase):
 
     def test_quadratic_dotted_var_solves(self):
         s = _DottedQuadratic(filt=_Filt())
-        s.solve(combos="flow")
+        s.solve(combos="flow")()
         root = [r for r in np.roots([0.1, 50, -400]) if r > 0][0]
         self.assertAlmostEqual(s.filt.w, root, places=3)
         self.assertAlmostEqual(s.sum_dP, 0.0, places=4)
@@ -89,7 +89,7 @@ class TestDottedSolverVar(unittest.TestCase):
                 return self.base - self.filt.dP_filter
 
         s = _Sys(filt=_LeafFilt())
-        out = s.solve(combos="flow")
+        out = s.solve(combos="flow")()
         self.assertAlmostEqual(s.filt.w, 8.0, places=4)
         self.assertIn("filt.w", out["output"][0]["Xans"])  # composed from prefix
 

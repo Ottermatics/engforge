@@ -251,11 +251,11 @@ class TestProblems(unittest.TestCase):
 
     def test_after_any_verb_no_problem_is_open(self):
         s = Solved()
-        s.eval()
-        s.solve()
-        s.simulate(dt=0.1, endtime=0.3)
+        s.eval()()
+        s.solve()()
+        s.simulate(dt=0.1, endtime=0.3)()
         with self.assertRaises(Exception):
-            s.eval(nonsense=1.0)
+            s.eval(nonsense=1.0)()
         self.assertEqual(graph.open_problems, [])
         self.assertEqual(graph.membership, {})
 
@@ -289,10 +289,10 @@ class TestProblems(unittest.TestCase):
     def test_writes_behind_the_hook_are_seen_by_the_next_problem(self):
         s = Shelf(bag=Bag(), part=Part(x=1.0))
         s.bag.data["k"] = Part(x=3.0)
-        self.assertIn("bag.k.x", s.eval().dataframe.columns)
+        self.assertIn("bag.k.x", s.eval()().dataframe.columns)
         other = Part(x=7.0)
         s.__dict__["part"] = other  # past the hook altogether
-        self.assertEqual(s.eval().dataframe["part.x"].tolist(), [7.0])
+        self.assertEqual(s.eval()().dataframe["part.x"].tolist(), [7.0])
 
     def test_a_cached_property_follows_writes_below_it(self):
         r = Root(sub=Sub(part=Part(x=1.0)))
@@ -317,7 +317,7 @@ class TestProblems(unittest.TestCase):
                 self.assertIn(graph.uid(c), p._scope)
                 c.T = 99.0
         self.assertEqual([c.T for c in r.cells], [50.0] * 4)
-        self.assertEqual(r.eval().dataframe.shape[0], 1)
+        self.assertEqual(r.eval()().dataframe.shape[0], 1)
 
     def test_a_write_stamps_only_the_objects_whose_cached_values_depend_on_it(self):
         # cells that hold their neighbours: each one reaches the whole row. Stamping everything

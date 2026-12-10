@@ -143,7 +143,7 @@ class TestXDSM(unittest.TestCase):
         self.assertEqual(RAN, [])  # no getter, no procedure
         self.assertNotIn("_last_context", f.__dict__)  # it never had a problem
         self.assertFalse(ProblemExec.cls_is_active())
-        f.eval()
+        f.eval()()
         last = f.last_context
         f.xdsm()
         self.assertIs(f.last_context, last)  # the problem it had is still its last

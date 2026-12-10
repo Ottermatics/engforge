@@ -9,7 +9,10 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "fixed_point"
 PROBLEM = "class 3: a fixed point between two components, iterated inside an outer solve"
-NEEDS = "C1 (signal loops iterated to tolerance); C2 (root solver)"
+NEEDS = (
+    "ready (C1: the signal loop is iterated to a fixed point at every evaluation); the design is a "
+    "single linear equation, exact once the loop is, so no root solver is needed here"
+)
 
 G = 0.95  # the example's coupling gain, both ways
 
@@ -34,14 +37,12 @@ def tearDownModule():
 
 
 class TestFixedPoint(unittest.TestCase):
-    @unittest.expectedFailure  # needs C1: the loop gains 0.9025 a round trip, MAX_PASSES = 10 raises
     def test_the_disciplines_agree(self):
         ex = load(EXAMPLE)
         a, b = ex.consistent()
         want_a, want_b = agreed(1.0)
         self.assertLess(max(abs(a - want_a), abs(b - want_b)), 1e-9)
 
-    @unittest.expectedFailure  # needs C1 (the loop at every evaluation), then C2 (root solver)
     def test_the_design_puts_the_answer_on_target(self):
         ex = load(EXAMPLE)
         for a_target in (30.0, 12.0):

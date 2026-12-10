@@ -53,7 +53,7 @@ class TestRunConfig(unittest.TestCase):
 
         su.sciopt.minimize = spy
         try:
-            S().solve(run_config={"method": "SLSQP", "options": {"maxiter": 123}})
+            S().solve(run_config={"method": "SLSQP", "options": {"maxiter": 123}})()
         finally:
             su.sciopt.minimize = orig
 
@@ -72,21 +72,21 @@ class SweepSys(System):
 
 class TestStructuredRunInput(unittest.TestCase):
     def test_structured_inputs_bucket(self):
-        res = SweepSys().solve(inputs={"x": [1.0, 2.0, 3.0]}, revert=True)
+        res = SweepSys().solve(inputs={"x": [1.0, 2.0, 3.0]}, revert=True)()
         self.assertEqual(len(res.cases), 3)
         self.assertEqual(list(res.dataframe["x"]), [1.0, 2.0, 3.0])
 
     def test_shorthand_still_works(self):
-        res = SweepSys().solve(x=[1.0, 2.0], revert=True)
+        res = SweepSys().solve(x=[1.0, 2.0], revert=True)()
         self.assertEqual(len(res.cases), 2)
 
     def test_structured_equals_shorthand(self):
-        a = SweepSys().solve(inputs={"x": [1.0, 2.0]}, config={"method": "SLSQP"}, revert=True)
-        b = SweepSys().solve(x=[1.0, 2.0], run_config={"method": "SLSQP"}, revert=True)
+        a = SweepSys().solve(inputs={"x": [1.0, 2.0]}, config={"method": "SLSQP"}, revert=True)()
+        b = SweepSys().solve(x=[1.0, 2.0], run_config={"method": "SLSQP"}, revert=True)()
         self.assertEqual(list(a.dataframe["x"]), list(b.dataframe["x"]))
 
     def test_sequence_bucket(self):
-        res = SweepSys().solve(inputs={"x": [1.0, 2.0]}, sequence=[{"x": 9.0}], revert=True)
+        res = SweepSys().solve(inputs={"x": [1.0, 2.0]}, sequence=[{"x": 9.0}], revert=True)()
         self.assertTrue((res.dataframe["x"] == 9.0).all())
 
 

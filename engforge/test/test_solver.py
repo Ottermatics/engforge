@@ -1,3 +1,4 @@
+from engforge.binding import bind
 import unittest
 from engforge._testing_components import *
 from engforge.problem_context import ProblemExec
@@ -23,7 +24,7 @@ class SolverRefSelection(unittest.TestCase):
                     activate=acts if act else None,
                     only_active=act,
                 )
-                info = self.sc.solver_vars(**extra)["attrs"]
+                info = bind(self.sc, extra).solver["attrs"]
                 ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
                 self.assertEqual(set(info["solver.var"]), ans)
                 self.assertEqual(set(info["dynamics.state"]), ans)
@@ -45,7 +46,7 @@ class SolverRefSelection(unittest.TestCase):
             for cmb in [inv, inv.split(",")]:
                 actv = acts if act else aacts
                 extra = dict(combos=cmb, slv_vars="*", activate=actv, only_active=True)
-                info = self.sc.solver_vars(**extra)["attrs"]
+                info = bind(self.sc, extra).solver["attrs"]
                 ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
                 self.assertEqual(set(info["solver.var"]), ans)
                 self.assertEqual(set(info["dynamics.state"]), ans)
@@ -75,7 +76,7 @@ class SolverRefSelection(unittest.TestCase):
                     activate=[],
                     only_active=act,
                 )
-                info = self.sc.solver_vars(**extra)["attrs"]
+                info = bind(self.sc, extra).solver["attrs"]
                 ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
                 self.assertEqual(set(info["solver.var"]), ans)
                 self.assertEqual(set(info["dynamics.state"]), ans)
@@ -96,7 +97,7 @@ class SolverRefSelection(unittest.TestCase):
         for act in [True, False]:
             for cmb in [inv, inv.split(",")]:
                 extra = dict(combos=None, slv_vars=cmb, only_active=act)
-                info = self.sc.solver_vars(**extra)["attrs"]
+                info = bind(self.sc, extra).solver["attrs"]
                 ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
                 self.assertEqual(set(info["solver.var"]), ans)
                 self.assertEqual(set(info["dynamics.state"]), ans)
@@ -119,7 +120,7 @@ class SolverRefSelection(unittest.TestCase):
         for act in [True, False]:
             for cmb in [inv, inv.split(",")]:
                 extra = dict(combos=None, slv_vars=indep, only_active=act)
-                info = self.sc.solver_vars(**extra)["attrs"]
+                info = bind(self.sc, extra).solver["attrs"]
                 ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
                 self.assertEqual(set(info["solver.var"]), ans)
                 self.assertEqual(set(info["dynamics.state"]), ans)
@@ -145,7 +146,7 @@ class SolverRefSelection(unittest.TestCase):
             only_active=True,
         )
 
-        info = self.sc.solver_vars(**extra)["attrs"]
+        info = bind(self.sc, extra).solver["attrs"]
         ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
         self.assertEqual(set(info["solver.var"]), ans)
         self.assertEqual(set(info["dynamics.state"]), ans)
@@ -186,7 +187,7 @@ class SingleCompSolverTest(unittest.TestCase):
         sccx, sccy, sccz = self.sc.comp.x, self.sc.comp.y, self.sc.comp.z
         vray = [scx, scy, scz, sccx, sccy, sccz]
 
-        o = self.sc.solve(**extra, revert=True)
+        o = self.sc.solve(**extra, revert=True)()
 
         # dfray = self.sc.dataframe[['x','y','z','comp_x','comp_y','comp_z']].iloc[0].values
         # self.assertFalse(np.all(dfray==vray),msg=f'{dfray}\n{vray}')
@@ -253,8 +254,8 @@ class SingleCompSolverTest(unittest.TestCase):
             both_match=False,
         )
 
-        H = self.sc.solve(**extra, weights={"hght": 1, "obj": 0}, revert=True)["output"][0]
-        V = self.sc.solve(**extra, weights={"hght": 0, "obj": 1}, revert=True)["output"][0]
+        H = self.sc.solve(**extra, weights={"hght": 1, "obj": 0}, revert=True)()["output"][0]
+        V = self.sc.solve(**extra, weights={"hght": 0, "obj": 1}, revert=True)()["output"][0]
 
         self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
         self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
@@ -281,9 +282,9 @@ class SingleCompSolverTest(unittest.TestCase):
         from engforge.problem_context import IllegalArgument
 
         with self.assertRaises(IllegalArgument):
-            self.sc.eval(slv_vars=indep, weights={"hght": 1, "obj": 0})
+            self.sc.eval(slv_vars=indep, weights={"hght": 1, "obj": 0})()
         start = (self.sc.x, self.sc.y, self.sc.z)
-        res = self.sc.eval(combos="volume,height,min_len,total_*")
+        res = self.sc.eval(combos="volume,height,min_len,total_*")()
         row = res.dataframe.iloc[0]
         self.assertEqual((row["x"], row["y"], row["z"]), start)
         self.assertEqual((self.sc.x, self.sc.y, self.sc.z), start)
