@@ -18,7 +18,7 @@ from engforge.attributes import ATTR_BASE
 from engforge.properties import instance_cached, solver_cached
 from engforge.system_reference import Ref
 from engforge.problem_graph import graph
-from engforge.problem_context import ProblemExec
+from engforge.problem_context import ProblemExec, Problem, IllegalArgument
 from engforge.solveable import (
     SolveableMixin,
     refset_get,
@@ -148,11 +148,10 @@ class DynamicsMixin(Configuration, SolveableMixin):
 
     @property
     def time(self):
-        """the clock: that of the innermost open problem this object is part of (a system in a slot
-        follows the transient that holds it), else that of the last problem this object was the
-        system of, else 0"""
-        ctx = graph.innermost(self) or self.__dict__.get("_last_context")
-        return getattr(ctx, "_time", 0) if ctx else 0
+        """the time this object reads: the clock of the transient marching it (a system in a slot
+        follows the transient that holds it), else the time the last transient that kept what it
+        marched left it at, else 0 (`graph.clock`)"""
+        return graph.time(self)
 
     @instance_cached
     def is_dynamic(self):
@@ -469,15 +468,7 @@ class DynamicsMixin(Configuration, SolveableMixin):
                 ):  # integration update is handeled, all others are some kind of SS.
                     self.create_dynamic_matricies()
 
-        ctx = graph.innermost(self) or self.__dict__.get("_last_context")  # as `time` reads it
-
-        if ctx:
-            time = getattr(ctx, "_time", 0)
-            lt = getattr(ctx, "_last_time", 0)
-        else:
-            time = 0
-            lt = 0
-
+        time, lt = graph.clock(self)  # as `time` reads it
         dt = max(time - lt, 0)
         step = self.step(time, dt, self.dynamic_state, self.dynamic_input)
         if self.log_level <= 10:
@@ -506,72 +497,61 @@ class GlobalDynamics(DynamicsMixin):
 
     def setup_global_dynamics(self, **kwargs):
         """recursively creates numeric matricies for the simulation"""
-        for _, conf in graph.walk(self, members=False):
+        from engforge.binding import parts
+
+        for _, conf in parts(self):  # the members of a wide collection too
             if isinstance(conf, DynamicsMixin) and conf.is_dynamic:
                 conf.create_dynamic_matricies(**kwargs)
 
     def simulate(
         self,
         dt,
-        endtime,
+        endtime=None,
         inputs=None,
         *,
+        time=None,
         revert=True,
         carry=False,
         run_solver=False,
         min_kw=None,
         sequence=None,
+        lift=None,
         **kwargs,
     ):
-        """march the integrated states from the system's clock to ``endtime`` (rows every ``dt``),
-        once per point of the input matrix, and return a `Result`: one Case per point, its rows the
-        time series (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
+        """build the problem that marches the integrated states from the time the system reads
+        to ``endtime``, or for ``time`` (a duration), once per point of the input matrix, with a
+        row at every ``dt`` and at the end. Call it to run it: ``s.simulate(dt, endtime)()``
+        returns a `Result`: one Case per point, its rows the time series
+        (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
 
         Inputs work like `solve`: scalar values set the starting state, lists sweep (one transient
         per point), and the selection options (``combos``, ...) pick the integrators and solver
         declarations. ``run_solver=True`` solves the problem's unknowns at every rate evaluation.
-        Called inside another problem (e.g. from a procedure) it is its own problem.
+        Run inside another problem (e.g. from a procedure) it is its own problem.
 
-        :param revert: put back every field and the clock when the verb ends (default True);
-            ``revert=False`` keeps the last transient's state and clock, so a second simulate
-            continues from there
-        :param carry: each transient starts from what the previous one left (default False: each
-            starts from the state the verb started with). The clock never carries: every transient
-            of a sweep covers the same time span.
+        :param revert: put back every field, and the time, when the run ends (default True);
+            ``revert=False`` keeps the last transient's state and the time it ended at, so a second
+            simulate continues from there (and a system it holds reads that time too)
+        :param carry: each transient starts from the state and the time the previous one ended at
+            (default False: each starts from the state and the time the run started at). With
+            ``endtime=`` a carried sweep's second transient would start at that end time: give
+            ``time=`` instead
         """
-        merged = dict(inputs or {})
-        merged.update(kwargs)
-        merged.setdefault("opt_fail", False)  # a failed point records its rows and the verb goes on
-        with ProblemExec(
+        if (endtime is None) == (time is None):
+            raise IllegalArgument(
+                "simulate takes the end time (endtime=) or the duration (time=): one of the two"
+            )
+        return Problem(
             self,
-            merged,
-            level_name="simulate",
-            dxdt=True,
-            root=True,
+            "simulate",
+            inputs,
+            kwargs,
             revert=revert,
+            carry=carry,
+            sequence=sequence,
+            lift=lift,
+            args={"dt": dt, "endtime": endtime, "time": time},
+            dxdt=True,
             run_solver=run_solver,
             min_kw=min_kw,
-        ):
-            march = lambda pbx, final: self._march(pbx, dt, endtime, final)
-            return self._iterate_input_matrix(
-                march, revert=revert, carry=carry, sequence=sequence, **merged
-            )
-
-    def _march(self, pbx, dt, endtime, final=False) -> pandas.DataFrame:
-        """one transient, from the state its point left, inside the `simulate` problem. The clock
-        goes back to where it started unless this is the transient the verb keeps (`final`). Rows go
-        to the active Case; returns them as a dataframe."""
-        sesh = pbx.sesh
-        clock = (sesh._time, sesh._last_time, sesh._dt)
-        case = sesh.active_case
-        try:
-            pbx.integrate(endtime=endtime, dt=dt)
-        except BaseException:
-            sesh._time, sesh._last_time, sesh._dt = clock
-            raise
-        if not final:
-            sesh._time, sesh._last_time, sesh._dt = clock
-
-        df = case.dataframe
-        self.format_columns(df)
-        return df
+        )

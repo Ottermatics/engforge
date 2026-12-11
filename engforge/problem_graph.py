@@ -4,8 +4,10 @@
 and declarations on it, the combos the declarations are tagged with, and (from S2) every instance
 and what holds it. It validates the relationships between components: every path a declaration
 names becomes a ``names`` edge to the attribute it reaches, through the classes the slots accept.
-It routes events to the problems an instance is part of; it owns no values, logs or references:
-problems own the state of their run.
+It routes events to the problems an instance is part of. It owns no logs or references, and one
+value per object only: the time a transient that kept what it marched (or a problem's set_time)
+left it at (`times`, kept or put back through the problems' change logs). Problems own the state of
+their run.
 
 Nodes (``kind``):
   class        the class                  @forge registers it
@@ -50,6 +52,8 @@ the registered classes stand.
 """
 
 from collections import namedtuple
+import copy
+import fnmatch
 import itertools
 import numbers
 import typing
@@ -101,6 +105,19 @@ def is_collection(obj) -> bool:
     return isinstance(obj, _ComponentIter)
 
 
+#: `members` of held / paths / walk: the members of the collections a problem sees whole (`wide`),
+#: not those of a collection seen one member at a time: what a problem answers for
+WIDE = "wide"
+
+
+def walks_members(obj, members) -> bool:
+    """whether a walk with `members` (True: every collection's, WIDE: a wide collection's, False:
+    none) goes into the members of `obj`"""
+    if members is True:
+        return True
+    return members == WIDE and is_collection(obj) and bool(getattr(obj, "wide", False))
+
+
 def owns(cls, name) -> bool:
     """`name` is a field, property or slot of the class itself (not of a collection's members)"""
     return (
@@ -125,6 +142,65 @@ def member_items(holder):
             yield holder._item_key(key, member), member
 
 
+def _names(value) -> tuple:
+    """a selection option's names (a comma separated string, a list, or a set: sorted, so that the
+    combo index does not depend on its order), without the spaces around them, as a tuple; None
+    stays None"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.split(",")
+    if isinstance(value, (set, frozenset)):
+        value = sorted(value)
+    if isinstance(value, (list, tuple)):
+        return tuple(v.strip() if isinstance(v, str) else v for v in value)
+    return (value,)
+
+
+def _selection_key(selection) -> tuple:
+    """(combos, ign_combos, only_combos) of a problem's options: what its combos take"""
+    groups = _names(selection["combos"]) if "combos" in selection else ()
+    return (groups or (), _names(selection.get("ign_combos")), _names(selection.get("only_combos")))
+
+
+def _matches(name, pattern) -> bool:
+    """a combo name against a name in a selection: a pattern when it has ``*``"""
+    return fnmatch.fnmatch(name, pattern) if "*" in pattern else name == pattern
+
+
+#: the key under which a change log keeps the time an object had (graph.keep_time)
+TIME_KEY = "<time>"
+#: the time of an object no kept transient has left anywhere
+NO_TIME = object()
+
+
+class KeptTime:
+    """the time an object was left at, as a change log keeps it: the entry
+    ``(KeptTime(uid), "time", old)`` is read and put back like a field's"""
+
+    __slots__ = ("u",)
+
+    def __init__(self, u):
+        self.u = u
+
+    @property
+    def time(self):
+        return graph.times.get(self.u, NO_TIME)
+
+    @time.setter
+    def time(self, t):
+        if not graph.restoring:  # a logged write, as a field's: the problems holding it learn it
+            graph.log_time(self.u)
+        graph.put_time(self.u, t)
+
+
+def split_targets(path) -> list:
+    """the targets a signal's target string names: comma separated, spaces around them dropped"""
+    if not isinstance(path, str):
+        return [path]
+    return [part.strip() for part in path.split(",") if part.strip()]
+
+
 def members_of(holder) -> list:
     """the components a collection holds, in order; empty for anything else"""
     return [member for _, member in member_items(holder)]
@@ -144,6 +220,13 @@ def member_type(cls):
     fld = attrs.fields_dict(cls).get("component_type") if attrs.has(cls) else None
     member = getattr(fld, "default", None)
     return member if isinstance(member, type) else None
+
+
+def _paths_in(text) -> tuple:
+    """the paths a declaration's string names: itself, or those of its expression"""
+    from engforge.expressions import parse
+
+    return parse(text).paths
 
 
 class ClassSchema:
@@ -226,7 +309,10 @@ class ClassSchema:
 
     def _rows(self):
         for name, sig in self.signals.items():
-            yield sig, name, "signal target", sig.target, "field"
+            # one signal may write several targets: "comp.W,turb.W" (one value, every target);
+            # a target that names none ("," or " ") is a row as it is, and refused
+            for target in split_targets(sig.target) or [sig.target]:
+                yield sig, name, "signal target", target, "field"
             yield sig, name, "signal source", sig.source, "value"
         for name, slv in self.solvers.items():
             if slv.slvtype == "var":
@@ -235,9 +321,11 @@ class ClassSchema:
                 for side in ("lhs", "rhs"):
                     path = getattr(slv, side, None)
                     if isinstance(path, str):  # a number or a function needs no lookup
-                        yield slv, name, side, path, "value"
+                        for one in _paths_in(path):
+                            yield slv, name, side, one, "value"
             elif slv.slvtype == "obj" and isinstance(slv.obj, str):
-                yield slv, name, "objective", slv.obj, "value"
+                for one in _paths_in(slv.obj):
+                    yield slv, name, "objective", one, "value"
         for name, trn in self.integrators.items():
             yield trn, name, "integrated state", trn.var, "number"
             if isinstance(trn.rate, str):
@@ -294,6 +382,10 @@ class ProblemGraph:
         self._verified_at = {}  # root uid -> (generation, structure) its objects were last checked at
         self._tokens = itertools.count(1)  # each problem's token, in the order problems open
         self._log_order = itertools.count(1)  # each change log's number, in the order logs open
+        # the combo index: a selection's (combos, ign_combos, only_combos) -> {combo: taken}
+        self._selections = {}
+        # uid -> the time a transient that kept what it marched left the object at (keep_time)
+        self.times = {}
 
     # --- instances -----------------------------------------------------------
     def add(self, obj) -> int:
@@ -329,6 +421,7 @@ class ProblemGraph:
         while self._dead:
             u = self._dead.pop()
             self._objects.pop(u, None)
+            self.times.pop(u, None)
             if u in self.G:
                 classes.update(v for _, v, k in self.G.out_edges(u, keys=True) if k == "instance_of")
                 self.G.remove_node(u)
@@ -351,14 +444,15 @@ class ProblemGraph:
 
     def held(self, obj, members=True):
         """``(key, component)`` for what `obj` holds now: the components in its slots, in the order
-        of its class's slots, then (`members`) a collection's members, keyed as its references name
-        them. Read off the object itself: what it holds is what its slots hold."""
+        of its class's slots, then a collection's members (`members`: True every collection's,
+        WIDE a wide collection's), keyed as its references name them. Read off the object itself:
+        what it holds is what its slots hold."""
         d = obj.__dict__
         for name in self.schema(type(obj)).slots:
             child = d.get(name)
             if child is not None:
                 yield name, child
-        if members:
+        if members and walks_members(obj, members):
             yield from member_items(obj)
 
     def sync(self, obj, slot=None, new=None) -> bool:
@@ -504,22 +598,179 @@ class ProblemGraph:
             return
         at = self.open_problems.index(problem)
         for p in reversed(self.open_problems[at:]):
-            for u in p._scope:
+            for u, obj in p._scope.items():
                 probs = self.membership.get(u)
                 if probs is not None:
                     if p in probs:
                         probs.remove(p)
                     if not probs:
                         del self.membership[u]
+                        # no open problem holds it now: its references go (graph.ref)
+                        obj.__dict__.pop("_problem_refs", None)
             for kept in (p._scope, p._stamps, p._cached, p._dependents):
                 kept.clear()
         del self.open_problems[at:]
+
+    # --- references -----------------------------------------------------------
+    def children(self, obj) -> dict:
+        """what `obj` holds, read off its edges: ``{("holds", slot) | ("member", key): child}``"""
+        u = self.uid(obj)
+        out = {}
+        for v, keys in self.G.succ[u].items():
+            if v.__class__ is not int:
+                continue
+            child = self.instance(v)
+            if child is None:
+                continue
+            for key in keys:
+                if key != "instance_of":
+                    out[key] = child
+        return out
+
+    def resolve_key(self, obj, path):
+        """``(object, name)`` that the dotted `path` names from `obj`: along the slots it holds and
+        the members of its collections (a member's key may hold dots: ``cells.cell.0.T``), read off
+        the edges; the last part is a field, a property or a slot of the object it ends on. None
+        through an empty slot or a member that is not there, or when the last part names nothing."""
+        while True:
+            head, _, rest = path.partition(".")
+            if not rest:
+                return (obj, head) if self.schema(type(obj)).named(head) is not None else None
+            kids = self.children(obj)
+            child = kids.get(("holds", head))
+            if child is None:
+                found = None  # the longest member key the path starts with
+                for (kind, key), member in kids.items():
+                    key = str(key)
+                    if kind == "member" and path.startswith(key + "."):
+                        if found is None or len(key) > len(found[0]):
+                            found = (key, member)
+                if found is None:
+                    return None
+                child, rest = found[1], path[len(found[0]) + 1 :]
+            obj, path = child, rest
+
+    def locate(self, obj, path, members=False):
+        """what a declaration's `path` names from the object that declares it, as a reference: a
+        Ref (`ref`) for a field, a property or a slot; for a callable, a Ref that calls it. With
+        `members` (a signal target: comma separated targets, `split_targets`), a path into a
+        collection names that attribute on every member, as a RefFan: an empty one while the
+        collection has no members (the path is checked once it has). None through an empty slot,
+        or (without `members`) into a collection with no members yet; KeyError when the path names
+        nothing."""
+        from engforge.system_reference import Ref, RefFan
+
+        if callable(path):
+            return Ref(obj, copy.copy(path))
+        if members:
+            parts = split_targets(path)
+            if len(parts) > 1:  # several targets: one fan over every one of them
+                fans = [self.locate(obj, part, members=True) for part in parts]
+                return RefFan(obj, path, [f for f in fans if f is not None])
+            path = parts[0] if parts else path  # one target, read as several are
+        head, _, rest = path.partition(".")
+        sch = self.schema(type(obj))
+        if members and is_collection(obj) and sch.named(head) is None:
+            fans = [self.locate(m, path, members=True) for m in members_of(obj)]
+            return RefFan(obj, path, [f for f in fans if f is not None])
+        if not rest:
+            if sch.named(head) is None:
+                raise KeyError(f"{type(obj).__name__} has no field, property or slot {head!r}")
+            return self.ref(obj, head)
+        if head not in sch.slots:
+            raise KeyError(f"{type(obj).__name__} has no slot {head!r} (in {path!r})")
+        child = obj.__dict__.get(head)
+        if child is None:
+            return None  # an empty slot
+        if is_collection(child) and self.schema(type(child)).named(rest.partition(".")[0]) is None:
+            if members:
+                return self.locate(child, rest, members=True)
+            found = self.resolve_key(child, rest)  # a member by its key
+            if found is None and not members_of(child):
+                return None  # a collection with no members yet
+            if found is None:
+                raise KeyError(f"{type(child).__name__} at {head!r} has no member for {rest!r}")
+            return self.ref(*found)
+        return self.locate(child, rest, members)
+
+    def ref(self, obj, name):
+        """the Ref to the field, property or slot `name` of `obj`. While an open problem holds
+        `obj` it is one Ref, kept on the object (`_problem_refs`) until the last of those problems
+        closes, and shared by the problems opened inside the outermost one (a problem builds its
+        references before it opens, so that one's first build has its own); otherwise a new one
+        each time, kept nowhere."""
+        u = obj.__dict__.get("_uid")
+        held = u is not None and u in self.membership
+        refs = obj.__dict__.get("_problem_refs") if held else None
+        found = refs.get(name) if refs is not None else None
+        if found is not None:
+            return found
+        sch = self.schema(type(obj))
+        from engforge.system_reference import Ref
+
+        if name in sch.properties:
+            out = Ref(obj, name, True, False)
+        elif name in sch.fields or name in sch.slots or hasattr(obj, name):
+            # (a class may give a field a plain class value: a collection's component_type)
+            out = Ref(obj, name, False, True)
+        else:
+            raise KeyError(f"{type(obj).__name__} has no field, property or slot {name!r}")
+        if held:
+            if refs is None:
+                refs = obj.__dict__["_problem_refs"] = {}
+            refs[name] = out
+        return out
 
     def innermost(self, obj):
         """the innermost open problem `obj` is part of, or None"""
         u = obj.__dict__.get("_uid")
         probs = self.membership.get(u) if u is not None else None
         return probs[-1] if probs else None
+
+    # --- time ------------------------------------------------------------------
+    def clock(self, obj) -> tuple:
+        """``(time, last_time)`` that `obj` reads: the clock of the innermost transient marching it
+        (a system in a slot follows the transient that holds it), else the time it was left at
+        (`times`: by a transient that kept what it marched, or a problem's `set_time`), else 0"""
+        u = obj.__dict__.get("_uid")
+        if u is not None:
+            for p in reversed(self.membership.get(u, ())):
+                if p._clocked:
+                    return p._time, p._last_time
+            t = self.times.get(u, 0)
+            return t, t
+        return 0, 0
+
+    def time(self, obj) -> float:
+        """the time `obj` reads (`clock`)"""
+        return self.clock(obj)[0]
+
+    def keep_time(self, problem, t):
+        """`problem` marched what it holds to `t` and keeps it: `t` is the time of every object of its
+        scope from now on. The times they had go into its innermost open change log, like the old
+        value of a field: a problem around it that puts its fields back puts their times back, and
+        one that keeps them hands them on."""
+        log = problem._logs[-1] if problem._logs else None
+        times = self.times
+        for u in problem._scope:
+            if log is not None and (u, TIME_KEY) not in log:
+                log[(u, TIME_KEY)] = (KeptTime(u), "time", times.get(u, NO_TIME))
+            times[u] = t
+
+    def log_time(self, u):
+        """keep the time of the object `u` as it is now in the innermost open change log of the
+        innermost open problem holding it, as `configuration.log_old` keeps a field's value"""
+        probs = self.membership.get(u)
+        logs = probs[-1]._logs if probs else None
+        if logs and (u, TIME_KEY) not in logs[-1]:
+            logs[-1][(u, TIME_KEY)] = (KeptTime(u), "time", self.times.get(u, NO_TIME))
+
+    def put_time(self, u, t):
+        """the time of the object `u` back to `t` (a change log put back; NO_TIME: it had none)"""
+        if t is NO_TIME:
+            self.times.pop(u, None)
+        else:
+            self.times[u] = t
 
     def version(self, obj) -> tuple:
         """what a value cached on `obj` is current for: the object itself (a copy carries the
@@ -783,6 +1034,44 @@ class ProblemGraph:
         for name in sch.traces:
             self._declare(cls, name, "trace", ())
 
+    # --- selection: what a problem's combos take ---------------------------------
+    def combo_taken(self, selection, combo) -> bool:
+        """whether a problem with the options `selection` takes what is tagged `combo`: its
+        ``combos=`` names it (a name, or a pattern with ``*``), ``only_combos=`` (when given) names
+        it too, and ``ign_combos=`` does not. Each combo is matched once per selection (the combo
+        index); a selection without ``combos`` takes none."""
+        key = _selection_key(selection)
+        taken = self._selections.get(key)
+        if taken is None:
+            if len(self._selections) > 256:  # selections are few; a long session may make more
+                self._selections.clear()
+            taken = self._selections[key] = {}
+        hit = taken.get(combo)
+        if hit is None:
+            groups, ign, only = key
+            hit = taken[combo] = (
+                any(_matches(combo, g) for g in groups)
+                and not (only and not any(_matches(combo, g) for g in only))
+                and not (ign and any(_matches(combo, g) for g in ign))
+            )
+        return hit
+
+    def takes(self, selection, cls, name):
+        """whether a problem with the options `selection` takes the declaration `name` of `cls` (an
+        unknown, an equation, a signal, an integrator, a procedure ...): one of the combos it is
+        tagged with in the map is taken (`combo_taken`), and "*" (an untagged signal or procedure)
+        is in every problem. ``combos=None`` takes every declaration. None when the map does not
+        have the declaration (a class taken out of the registry): ask the declaration itself."""
+        node = ("decl", cls, name)
+        if node not in self.G:
+            return None
+        tags = [v[1] for v in self.G.successors(node) if isinstance(v, tuple) and v[0] == "combo"]
+        if "*" in tags:
+            return True
+        if selection.get("combos", ()) is None:
+            return selection.get("both_match", True) is True
+        return any(self.combo_taken(selection, tag) for tag in tags)
+
     def schema(self, cls) -> ClassSchema:
         """what `cls` declares: made on first use and kept on the class itself (`SCHEMA_ATTR`),
         so it lives as long as the class does, and neither a forgotten class nor its objects in
@@ -977,8 +1266,8 @@ class ProblemGraph:
     # --- a problem's root ----------------------------------------------------
     def paths(self, root, members=True) -> dict:
         """``{id: dotted path}`` of `root` and what it reaches through its slots (and, with
-        `members`, the members of its collections, by their key), each under its shortest path:
-        breadth first, slots in order. This is the one naming rule: a component reached by
+        `members`, the members of its collections, by their key: `held`), each under its shortest
+        path: breadth first, slots in order. This is the one naming rule: a component reached by
         several paths (two holders, slots that point back) goes by this one."""
         out, frontier = {id(root): ""}, [(root, "")]
         while frontier:
@@ -1008,7 +1297,7 @@ class ProblemGraph:
                         yield f"{pre}{name}.", None
                     elif names.get(id(child)) == pre + name:
                         yield from rec(child, pre + name)
-                if members:
+                if members and walks_members(comp, members):
                     for key, child in member_items(comp):
                         if names.get(id(child)) == f"{pre}{key}":
                             yield from rec(child, f"{pre}{key}")
@@ -1023,7 +1312,7 @@ class ProblemGraph:
     def map(self, root) -> dict:
         """dotted name -> kind ("field" or "property") of everything `root` reaches: the
         per-class names stitched along the instance tree"""
-        from engforge.solveable import skipa_attr_names  # what a problem's references leave out
+        from engforge.binding import SKIPPED_NAMES as skipa_attr_names  # what a record leaves out
 
         nodes = {}
         for prefix, comp in self.walk(root):
