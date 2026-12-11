@@ -5,15 +5,12 @@ and mass does each diameter give at each load (a table over the input matrix, no
 the driver: the lightest pin that still holds, per load: minimize mass over the diameter with the
 shear margin kept at or above zero.
 
-What changed from today's interface:
-- Nothing in the model: the pin declares its own unknown (d, bounded), its objective (mass) and
+- The pin declares its own unknown (d, bounded), its objective (mass) and
   its limit (margin >= 0), tagged combos="size"; the study is `eval` over the input matrix and the
   driver is `solve(combos="size", F=loads)`, a list input sweeping one point each.
 - No answer key in the file: the sizing formula lives only in the test.
 - The sized diameter holds to about 1e-12 of the closed form (worst 1.1e-12 over 5 to 80 kN;
   SLSQP on a smooth objective with one active limit).
-
-Not ready yet: nothing — this runs today.
 """
 
 import math

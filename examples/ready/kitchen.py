@@ -12,12 +12,9 @@ That sentence is the program:
             fit.simulate(endtime=5.0, name="five")                    #     to the 5-min reading
         outer.simulate(endtime=10.0, name="ten")                      # ... and check 10 min
 
-What changed from today's interface (examples/verbs.py's Kitchen):
-- The cup is marched by its integrator. Today's example fits k against the closed form
-  `room + (temp - room) exp(-k t)`, because a fit cannot run a simulate inside a solve.
+- The cup is marched by its integrator.
 - The nested fit is a block inside the outer block, not a procedure that runs `cup.solve()()`.
-- The room is the cup's own unknown: today's example copies it onto a Kitchen and pushes it down
-  with a procedure.
+- The room is the cup's own unknown.
 - Unknowns and equations are named at the call (`vars=`, `zeros=`). Each equation names the
   simulate laid out in its own block and the value it ended with (`ten.late_miss`); the fit keeps
   its k for the simulate after it.

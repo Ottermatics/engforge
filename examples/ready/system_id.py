@@ -6,15 +6,11 @@ the same force over the same 10 s; the misfit is the integral of the squared dif
 model's x and the recorded x, carried as a state (err) so the march itself computes it. The fit is
 an optimization over a whole march: every evaluation of (k, c) is one simulate.
 
-What changed from today's interface:
 - The fit is one problem with its unknowns (`vars="k,c"`) and objective (`obj="march.err"`) named
   at the call. Opened as a block, the solve lays out one `simulate`, named `march`; each evaluation
   of (k, c) runs the march from the block's state, and the objective is the err it ended with.
-  Today the march sits in a procedure or a scipy loop outside the model, and the misfit is summed
-  by hand from the rows.
 - The recording is a component the rig holds; it answers the measured x at the rig's clock
   (`self.time`), so the misfit is an ordinary property integrated like any rate.
-
 """
 
 import numpy

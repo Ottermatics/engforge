@@ -6,14 +6,11 @@ inputs (seeds), not calls to a random generator inside the solve, so every evalu
 sees the same draws: the sample average is one smooth function of d, and a gradient-based solve
 converges on it. Two runs give the same answer.
 
-What changed from today's interface:
 - The design is one problem with its unknown (`vars="d"`) and objective (`obj="SUM(draws.y)"`)
   named at the call. Opened as a block, the solve lays out one `eval` per seed, named `draws`; each
-  evaluation of the design runs them all and sums the y each one recorded. Today that loop is
-  written by hand in a property or procedure, or the solve sits inside scipy outside the model.
+  evaluation of the design runs them all and sums the y each one recorded.
 - The randomness is an input: `seed` is a field like any other, so a draw is part of the state an
   evaluation reads, never a side effect of evaluating.
-
 """
 
 import numpy

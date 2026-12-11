@@ -5,7 +5,6 @@ cell on either side, and in steady state what flows in from the left flows out t
 cell knows only that about itself. Solving all the cells together gives the temperature along the
 rod: a straight line from the hot wall to the cold one.
 
-What changed from today's interface:
 - Each cell declares its own unknown (its temperature) and its own balance, heat in = heat out;
   the cells are the members of a collection, and a member's declarations join the problem like
   any component's.
@@ -14,8 +13,7 @@ What changed from today's interface:
   sideways path.
 - Nothing is declared on the rod: the size of the mesh is data.
 
-Ready since S3 (C4, 2026-12-04): a wide collection's members bring their own declarations, under
-their path (`cells.cell.0.T`). Before, `rod.solve()()` saw no unknown and every cell stayed at 50 C.
+A wide collection's members bring their own declarations, under their path (`cells.cell.0.T`).
 """
 
 from engforge import System, Component, forge, field, Slot, Solver

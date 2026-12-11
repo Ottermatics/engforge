@@ -5,14 +5,11 @@ generator's torque law takes: one unknown (rotor speed), one equation. Only at t
 the levelized cost of energy mean anything, so it is computed once, after the solve, by a post
 procedure, and recorded in the same row.
 
-What changed from today's interface:
-- Nothing: the balance is an equation between two of the turbine's values
+- The balance is an equation between two of the turbine's values
   (`Solver.con_eq("p_aero", "p_gen")`), not a hand-written residual; the cost calculation is a
   `@Solver.procedure(mode="post")` that runs at the answer, never inside the solver's iterations.
 - No answer key in the file: the quadratic for the rotor speed lives only in the test.
 - The rotor speed, power and cost hold to 2e-13 of the closed form over winds 4 to 13 m/s.
-
-Not ready yet: nothing — this runs today.
 """
 
 import math

@@ -5,14 +5,13 @@ load: a = 0.95 b + d, b = 0.95 a + 1. Neither can be evaluated alone. What are a
 two agree? And which design input d puts the aerodynamic answer a on a target, with the two
 disciplines kept consistent at every design the outer solve tries?
 
-What changed from today's interface:
 - The coupling is two signals and nothing else: no update code, no residual property for the
   loop, no copy of either discipline's value on the system. The engine iterates the signal loop
   to tolerance at every evaluation (the class-3 inner iterate), inside the outer solve.
 - The aerodynamic model owns its design input d and declares it as the unknown; the system holds
   only the target and the equation `Solver.con_eq("A.a", "a_target")`.
 
-Ready (C1): the engine iterates the signal loop to a fixed point at every evaluation. The loop
+The engine iterates the signal loop to a fixed point at every evaluation. The loop
 closes by 0.9025 a round trip, so it is iterated (the change shrinking each pass) until it comes to
 rest bit-exact, not capped at a handful of passes. `consistent()` reaches the fixed point to ~1e-13;
 `design_for` is a single linear design equation on top, so the one-unknown solve is exact once the

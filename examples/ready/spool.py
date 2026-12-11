@@ -5,7 +5,6 @@ inlet temperature); what turbine throat area and work capacity put the spool exa
 Off-design: the turbine is built; pull the turbine inlet temperature back, where does the spool
 settle? The physics is written once; which symbols move is the run's choice (combos).
 
-What changed from today's interface:
 - The spool owns the shaft speed and the mass flow. One signal with two targets hands the flow to
   both machines ("comp.W,turb.W"): a signal is one value, and the off-design unknowns are declared
   on the spool's N and W, so the solver moves one value and every machine follows.
@@ -14,12 +13,6 @@ What changed from today's interface:
   "turb.flow_capacity")`), not hand-written net-residual properties on the spool.
 - Its test checks the design against the closed form to 1e-9, and the off-design against a
   bracketed root: N and W to 1e-9, the pressure ratio to 1e-8.
-
-Partly ready since S3 (2026-12-04): a signal's target may name several fields
-("comp.W,turb.W": one value, every target), and the design holds to 1e-9.
-Not ready yet:
-- The off-design sweep stops 1.2e-6 from the root: equations are solved by SLSQP on the sum of
-  squared residuals; needs C2 (a root solver for a square set of equations).
 """
 
 import math

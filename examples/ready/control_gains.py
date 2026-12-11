@@ -12,7 +12,6 @@ Where the gains are named decides what they are (Kevin's example):
   gives one kp and a schedule of ki.
 A nested problem never takes over the vars of the problem around it unless it names them itself.
 
-What changed from today's interface:
 - A verb opened as a block (`with SYS.search(...) as pb1:`) lays out its nested problems; leaving
   the block runs the verb, and each candidate runs every nested problem from the block's state.
 - Unknowns and the objective are named at the call (`vars=`, `obj=`); the bounds come from the
@@ -26,7 +25,7 @@ What changed from today's interface:
 The global search runs 3 simulates per candidate; a 10 s transient takes about 0.6 s (51 rows at
 dt 0.2), so its test takes 2.5 minutes. The kp-global / ki-scheduled case lifts each condition's ki
 into the kp search (`lift="control.ki"`), so one search over kp and a ki per condition replaces the
-three nested solves per candidate (which took about 40 minutes) with one solve (C2 lift).
+three nested solves per candidate (which took about 40 minutes) with one solve.
 """
 
 import math
@@ -160,7 +159,7 @@ def kp_global_ki_scheduled(SYS: Loop, config=None) -> tuple:
     LIFTED into the search (``lift="control.ki"``), so one search over kp and a ki per condition
     replaces a solve nested inside every candidate — mathematically the same answer (for a fixed kp,
     minimizing the summed quality over the per-condition ki's is each condition's own minimum), at a
-    fraction of the cost (C2 lift)."""
+    fraction of the cost."""
     conds = list(SYS.env.conditions)
     with SYS.search(vars="control.kp", obj="SUM(runs.control_quality)", config=config) as pb1:
         runs = [

@@ -10,19 +10,14 @@ The physics sits where it lives:
 - the header (the manifold) owns its pressure, broadcasts it into every leg, and declares the two
   junction balances: the pump delivers what the legs draw, and its head is the header pressure.
 
-What changed from today's interface (examples/balanced_network.py):
-- The legs are members of a collection and declare their own unknowns and equations: today's
-  example keeps every unknown on the parent (until S3 its Branch said "A collection supplies
-  physics. It never supplies declarations.").
+- The legs are members of a collection and declare their own unknowns and equations.
 - The pump's flow is the pump's own unknown, not a duplicate `w_total` on the manifold pushed down
   by a signal.
 - The balances are equations between values (`Solver.con_eq("pump.head", "dP")`), not
   hand-written residual properties.
 - Adding a leg adds its unknown and its equation; the problem stays square.
 
-Ready since S3 (C4, 2026-12-04): a wide collection's members bring their own declarations, under
-their path (`legs.coarse.w`). Before, the legs' declarations were ignored and the solve settled the
-header at dP = 80.8 with every leg at its starting flow, where the network balances at 39.49.
+A wide collection's members bring their own declarations, under their path (`legs.coarse.w`).
 """
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal

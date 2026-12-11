@@ -5,19 +5,13 @@ and a share of the sales (its weight). What one rotor diameter earns the most ov
 energy a rotor sells grows as d^2 v^3, its cost as d^3: each site alone would want a different
 diameter, and the design that serves them all maximizes the weighted sum of what each site earns.
 
-What changed from today's interface:
 - The design is one problem with one unknown (`vars="d"`) and one objective
   (`obj="SUM(sites.score)"`, `kind="max"`), named at the call. Opened as a block, the solve lays out
   one `eval` per site, named `sites`; each evaluation of the design runs them all and sums the
-  score each one recorded. Today that sum is a hand-written loop inside a property or a procedure,
-  or scipy outside the model.
+  score each one recorded.
 - A site is a component the rotor holds in a slot; an `eval` puts each site in the slot
   (`pb.eval(site=site)`), so the per-site score is written once, on the rotor, for one site.
 - One site is the same program with a list of one (`best_diameter(rotor, [site])`).
-
-Not ready yet:
-- The test holds d to 1e-8, and the optimizer stops 8e-8 from it for three sites, up to 7e-7 for
-  one (step C2, or a tolerance).
 """
 
 from engforge import System, Component, forge, field, Slot, Solver

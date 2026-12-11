@@ -85,6 +85,20 @@ class TestLift(unittest.TestCase):
             step.tell(worst)
         self.assertAlmostEqual(lifted.a, nested.a, places=4)
 
+    def test_two_lifted_fields_with_the_same_leaf_name_are_both_solved(self):
+        # `hi.v` and `lo.v` share the leaf `v`: each lifted unknown must stay distinct (not collapse
+        # on the leaf name), so both are driven — else the second is frozen at its default and wrong
+        m = Pair(hi=Leg(), lo=Leg())
+        with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+            kids = [pb.eval(c=cval, name="runs", lift="hi.v,lo.v") for cval in (1.0, 3.0)]
+        self.assertAlmostEqual(m.a, 2.0, places=4)
+        his = sorted(k.result.dataframe["hi.v"].iloc[-1] for k in kids)
+        los = sorted(k.result.dataframe["lo.v"].iloc[-1] for k in kids)
+        self.assertAlmostEqual(his[0], 2.0, places=3)  # 2·c for c = 1
+        self.assertAlmostEqual(his[1], 6.0, places=3)  # 2·c for c = 3
+        self.assertAlmostEqual(los[0], 3.0, places=3)  # 3·c for c = 1
+        self.assertAlmostEqual(los[1], 9.0, places=3)  # 3·c for c = 3
+
 
 if __name__ == "__main__":
     unittest.main()
