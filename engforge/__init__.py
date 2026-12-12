@@ -5,6 +5,7 @@
 # # TODO: implement this functionality
 # # from engforge.eng import *
 
+from engforge.dims import Dim
 from engforge.attr_dynamics import Time
 from engforge.attr_plotting import Trace, Plot, save_all_figures_to_pdf
 from engforge.attr_signals import Signal
@@ -21,5 +22,6 @@ from engforge.system_reference import Ref
 from engforge.env_var import EnvVariable
 from engforge.logging import LoggingMixin, change_all_log_levels
 
-# We build off attrs officially for our interface / composition
-from attrs import field
+# We build off attrs officially for our interface / composition: `field` is `attrs.field` that also
+# takes units= (dim= is a deferred seam; see design §9)
+from engforge.fields import field

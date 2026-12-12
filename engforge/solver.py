@@ -11,7 +11,7 @@ opens it, runs the block once inside it and runs the points when the block is le
 - `solve(**inputs)`: per point, set the inputs, solve the selected unknowns, apply the answer, record
   a row.
 - `search(**inputs)`: as `solve`, with differential evolution over the unknowns' bounds.
-- `simulate(dt, endtime, **inputs)` (GlobalDynamics): one transient per point.
+- `simulate(dt, endtime, **inputs)`: one transient per point.
 
 Each takes `revert=` (put back every field the run changed when it ends) and `carry=` (each point
 starts from what the previous one left, or from the state the run started with). Defaults: eval
@@ -107,7 +107,7 @@ class SolverMixin(SolveableMixin):
                 out[k] = numpy.nan
         return out
 
-    # Verbs: eval, solve, search (here) and simulate (GlobalDynamics). Each builds a `Problem` and runs
+    # Verbs: eval, solve, search and simulate. Each builds a `Problem` and runs
     # nothing; the problem is called, stepped or opened. Run inside another problem (e.g. from a procedure)
     # it has its own selection and Result, and what it keeps belongs to the enclosing problem.
     def eval(self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, **kwargs) -> "Problem":
@@ -192,6 +192,66 @@ class SolverMixin(SolveableMixin):
         problem = self.solve(inputs, config=cfg, **kwargs)
         problem.verb = "search"
         return problem
+
+    def simulate(
+        self,
+        dt,
+        endtime=None,
+        inputs=None,
+        *,
+        time=None,
+        revert=True,
+        carry=False,
+        run_solver=False,
+        min_kw=None,
+        sequence=None,
+        lift=None,
+        integrator=None,
+        **kwargs,
+    ) -> "Problem":
+        """build the problem that marches the integrated states from the time the system reads
+        to ``endtime``, or for ``time`` (a duration), once per point of the input matrix, with a
+        row at every ``dt`` and at the end. Call it to run it: ``s.simulate(dt, endtime)()``
+        returns a `Result`: one Case per point, its rows the time series
+        (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
+
+        Inputs work like `solve`: scalar values set the starting state, lists sweep (one transient
+        per point), and the selection options (``combos``, ...) pick the integrators and solver
+        declarations. ``run_solver=True`` solves the problem's unknowns at every rate evaluation.
+        Run inside another problem (e.g. from a procedure) it is its own problem.
+
+        :param revert: put back every field, and the time, when the run ends (default True);
+            ``revert=False`` keeps the last transient's state and the time it ended at, so a second
+            simulate continues from there (and a system it holds reads that time too)
+        :param carry: each transient starts from the state and the time the previous one ended at
+            (default False: each starts from the state and the time the run started at). With
+            ``endtime=`` a carried sweep's second transient would start at that end time: give
+            ``time=`` instead
+        :param integrator: the scipy stepper to march with: None (RK45), a method name such as
+            ``"Radau"`` or ``"BDF"`` (stiff), or a dict ``{"method", "rtol", "atol", "max_step"}``.
+            An unknown method is refused here, when the problem is built
+        """
+        if (endtime is None) == (time is None):
+            raise IllegalArgument(
+                "simulate takes the end time (endtime=) or the duration (time=): one of the two"
+            )
+        from engforge.problem_context import resolve_integrator
+
+        resolve_integrator(integrator)  # reject an unknown stepper now, when the problem is built
+        return Problem(
+            self,
+            "simulate",
+            inputs,
+            kwargs,
+            revert=revert,
+            carry=carry,
+            sequence=sequence,
+            lift=lift,
+            args={"dt": dt, "endtime": endtime, "time": time, "integrator": integrator},
+            dxdt=True,
+            run_solver=run_solver,
+            min_kw=min_kw,
+        )
 
     def execute(self, **kw):
         """Solves the system's system of constraints and integrates transients if any exist. A point

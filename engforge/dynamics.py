@@ -18,7 +18,7 @@ from engforge.attributes import ATTR_BASE
 from engforge.properties import instance_cached, solver_cached
 from engforge.system_reference import Ref
 from engforge.problem_graph import graph
-from engforge.problem_context import ProblemExec, Problem, IllegalArgument
+from engforge.problem_context import ProblemExec
 from engforge.solveable import (
     SolveableMixin,
     refset_get,
@@ -99,9 +99,12 @@ class INDEX_MAP:
 # TODO: add time as a state variable
 @forge
 class DynamicsMixin(Configuration, SolveableMixin):
-    """dynamic mixin for components and systems that have dynamics, such as state space models, while allowing nonlinear dynamics via matrix modification. This mixin is intended to work alongside the solver module and the Time integrating attributes, and will raise an error if a conflict is detected #TODO."""
+    """dynamic mixin for components and systems that have dynamics, such as state space models, while allowing nonlinear dynamics via matrix modification. This mixin is intended to work alongside the solver module and the Time integrating attributes, and will raise an error if a conflict is detected #TODO.
 
-    # time: float = attrs.field(default=0.0)
+    A component or system opts in by inheriting it: ``class Plant(Component, DynamicsMixin)``."""
+
+    #: marks a class as a state-space model (a class that declares states without it is refused)
+    _state_space = True
 
     dynamic_state_vars: list = []  # attrs.field(factory=list)
     dynamic_input_vars: list = []  # attrs.field(factory=list)
@@ -145,13 +148,6 @@ class DynamicsMixin(Configuration, SolveableMixin):
             assert p in fields, f"output var {p} not in attr: {fields}"
         for p in self.dynamic_input_vars:
             assert p in fields, f"input var {p} not in attr: {fields}"
-
-    @property
-    def time(self):
-        """the time this object reads: the clock of the transient marching it (a system in a slot
-        follows the transient that holds it), else the time the last transient that kept what it
-        marched left it at, else 0 (`graph.clock`)"""
-        return graph.time(self)
 
     @instance_cached
     def is_dynamic(self):
@@ -397,7 +393,7 @@ class DynamicsMixin(Configuration, SolveableMixin):
 
         if set_Y:
             for i, p in enumerate(self.dynamic_output_vars):
-                self.Yt_ref[p].set_value(out[p])
+                self.Yt_ref[p].set_value(out[i])
 
         return dXdt
 
@@ -410,7 +406,7 @@ class DynamicsMixin(Configuration, SolveableMixin):
 
         if set_Y:
             for i, p in enumerate(self.dynamic_output_vars):
-                self.Yt_ref[p].set_value(out[p])
+                self.Yt_ref[p].set_value(out[i])
 
         return dXdt
 
@@ -486,72 +482,3 @@ class DynamicsMixin(Configuration, SolveableMixin):
 
     def __hash__(self):
         return hash(id(self))
-
-
-@forge
-class GlobalDynamics(DynamicsMixin):
-    """This object is inherited by configurations that collect other dynamicMixins and orchestrates their simulation, and steady state analysis
-
-    #TODO: establish bounds in solver
-    """
-
-    def setup_global_dynamics(self, **kwargs):
-        """recursively creates numeric matricies for the simulation"""
-        from engforge.binding import parts
-
-        for _, conf in parts(self):  # the members of a wide collection too
-            if isinstance(conf, DynamicsMixin) and conf.is_dynamic:
-                conf.create_dynamic_matricies(**kwargs)
-
-    def simulate(
-        self,
-        dt,
-        endtime=None,
-        inputs=None,
-        *,
-        time=None,
-        revert=True,
-        carry=False,
-        run_solver=False,
-        min_kw=None,
-        sequence=None,
-        lift=None,
-        **kwargs,
-    ):
-        """build the problem that marches the integrated states from the time the system reads
-        to ``endtime``, or for ``time`` (a duration), once per point of the input matrix, with a
-        row at every ``dt`` and at the end. Call it to run it: ``s.simulate(dt, endtime)()``
-        returns a `Result`: one Case per point, its rows the time series
-        (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
-
-        Inputs work like `solve`: scalar values set the starting state, lists sweep (one transient
-        per point), and the selection options (``combos``, ...) pick the integrators and solver
-        declarations. ``run_solver=True`` solves the problem's unknowns at every rate evaluation.
-        Run inside another problem (e.g. from a procedure) it is its own problem.
-
-        :param revert: put back every field, and the time, when the run ends (default True);
-            ``revert=False`` keeps the last transient's state and the time it ended at, so a second
-            simulate continues from there (and a system it holds reads that time too)
-        :param carry: each transient starts from the state and the time the previous one ended at
-            (default False: each starts from the state and the time the run started at). With
-            ``endtime=`` a carried sweep's second transient would start at that end time: give
-            ``time=`` instead
-        """
-        if (endtime is None) == (time is None):
-            raise IllegalArgument(
-                "simulate takes the end time (endtime=) or the duration (time=): one of the two"
-            )
-        return Problem(
-            self,
-            "simulate",
-            inputs,
-            kwargs,
-            revert=revert,
-            carry=carry,
-            sequence=sequence,
-            lift=lift,
-            args={"dt": dt, "endtime": endtime, "time": time},
-            dxdt=True,
-            run_solver=run_solver,
-            min_kw=min_kw,
-        )

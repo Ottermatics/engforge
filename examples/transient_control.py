@@ -14,6 +14,7 @@ Run:  conda run -n pace python examples/transient_control.py
 
 import numpy as np
 from engforge import System, Component, forge, field, Slot
+from engforge.dynamics import DynamicsMixin
 from engforge.properties import system_property
 
 
@@ -55,7 +56,7 @@ class PID(Component):
 
 # --- first-order plant + PI control, states on the loop system ----------------
 @forge
-class ControlLoop(System):
+class ControlLoop(System, DynamicsMixin):
     """dx/dt = (u_cmd - x)/tau ;  u_cmd = kp*e + ki*I ;  dI/dt = e = r(t) - x"""
 
     dynamic_state_vars: list = ["x", "I"]

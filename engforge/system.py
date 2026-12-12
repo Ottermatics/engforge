@@ -35,7 +35,6 @@ from engforge.configuration import Configuration, forge
 from engforge.components import SolveableInterface
 from engforge.solver import SolverMixin
 from engforge.attr_plotting import PlottingMixin
-from engforge.dynamics import GlobalDynamics
 
 import copy
 import collections
@@ -53,7 +52,7 @@ log = SystemsLog()
 
 # NOTE: solver must come before solvable interface since it overrides certain methods
 @forge
-class System(SolverMixin, SolveableInterface, PlottingMixin, GlobalDynamics):
+class System(SolverMixin, SolveableInterface, PlottingMixin):
     """A system defines SlotS for Components, and data flow between them using SignalS
 
     The system records all attribues to its subcomponents (binding.bind) with scoped keys to references to set or get attributes, as well as observe system properties. These are cached upon first access in an instance.
@@ -61,12 +60,10 @@ class System(SolverMixin, SolveableInterface, PlottingMixin, GlobalDynamics):
     The table is made up of these system references, allowing low overhead recording of systems with many variables.
 
     When solving by default the run(revert=True) call will revert the system state to what it was before the system began.
-    """
 
-    # default to nothing
-    dynamic_input_vars: list = attrs.field(factory=list)
-    dynamic_state_vars: list = attrs.field(factory=list)
-    dynamic_output_vars: list = attrs.field(factory=list)
+    A system that is itself a state-space model (A/B/C/D matrices) also inherits
+    `engforge.dynamics.DynamicsMixin`.
+    """
 
     # Properties!
     @system_property

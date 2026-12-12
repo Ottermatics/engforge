@@ -1,4 +1,5 @@
 from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.dims import Dim
 
 import attrs, attr, uuid
 
@@ -16,7 +17,7 @@ class IntegratorInstance(AttributeInstance):
 
     __slots__ = ["system", "solver", "var_ref", "rate_ref"]
 
-    def __init__(self, solver: "Time", system: "System") -> None:
+    def __init__(self, solver: "Integrator", system: "System") -> None:
         self.class_attr = self.solver = solver
         self.system = system
         self.compile()
@@ -92,12 +93,17 @@ class IntegratorInstance(AttributeInstance):
 # TODO: add Time.add_profile(parm, time:parameter_values, combos,active) to add a transient profile to be run on the system that is selectable by the user
 
 
-class Time(ATTR_BASE):
-    """Transient is a base class for integrators over time"""
+class Integrator(ATTR_BASE):
+    """the template of an integrator: a variable marched along an axis at a rate. Declared with
+    `Time.integrate(var, rate)` or `axis.integrate(var, rate)` (`engforge.dims.Dim`)."""
 
+    #: the table a problem files integrators under ("time.var", "time.rate"), whatever their axis
+    family = "time"
     mode: str
     var: str
     rate: str
+    #: the axis the integrator marches along (`Time` unless another is given)
+    axis = None
     constraints: list
     allow_constraint_override: bool = True
     instance_class = IntegratorInstance
@@ -110,8 +116,9 @@ class Time(ATTR_BASE):
         mode: str = "euler",
         active=True,
         combos="default",
+        axis=None,
     ):
-        """Defines an ODE like integrator that will be integrated over time with the defined integration rule.
+        """Defines an ODE like integrator: `var` changes along `axis` (default `Time`) at `rate`.
 
         Input should be of strings to look up the particular property or field
         """
@@ -124,6 +131,7 @@ class Time(ATTR_BASE):
             var=var,
             rate=rate,
             active=active,
+            axis=axis if axis is not None else Time,
             constraints=[],  # TODO: parse kwargs for limits
             combos=cls.process_combos(combos, add_combos=f"time,{var}"),
         )
@@ -149,7 +157,7 @@ class Time(ATTR_BASE):
         :param type: str, must be either min or max with var value comparison, or with a function additionally eq,ineq (same as max(0)) can be used
         :value: either a numeric (int,float), or a function, f(system)
         """
-        assert cls is not Time, f"must set constraint on Time Attribute"
+        assert cls is not Integrator, f"must set constraint on an integrator declaration"
         # assert not cls.constraint_exists(type=kind,var=var), f"constraint already exists!"
         assert isinstance(value, (int, float)) or callable(
             value
@@ -195,5 +203,8 @@ class Time(ATTR_BASE):
         return None
 
 
+#: the time axis, in seconds: `Time.integrate(var, rate)` declares an integrator in time
+Time = Dim.define_axis("time", units="s")
+
 # Support Previous API
-TRANSIENT = Time
+TRANSIENT = Integrator

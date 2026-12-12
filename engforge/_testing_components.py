@@ -8,7 +8,7 @@ from engforge.attr_dynamics import Time
 from engforge.attr_signals import Signal
 from engforge.attr_solver import Solver
 from engforge.properties import system_property
-from engforge.dynamics import DynamicsMixin, GlobalDynamics
+from engforge.dynamics import DynamicsMixin
 from engforge.logging import LoggingMixin
 from engforge.analysis import Analysis
 
@@ -142,7 +142,7 @@ class SpaceMixin(SolveableInterface):
 
 
 @forge(auto_attribs=True)
-class CubeComp(Component, SpaceMixin):
+class CubeComp(Component, SpaceMixin, DynamicsMixin):
     # this should be energy neutral 🤞
 
     dynamic_state_vars: list = ["x", "y", "z"]
@@ -158,7 +158,7 @@ class CubeComp(Component, SpaceMixin):
 
 
 @forge(auto_attribs=True)
-class CubeSystem(System, SpaceMixin):
+class CubeSystem(System, SpaceMixin, DynamicsMixin):
     dynamic_state_vars: list = ["x", "y", "z"]
 
     comp = Slot.define(CubeComp)
@@ -240,7 +240,7 @@ class CubeSystem(System, SpaceMixin):
 
 
 @forge(auto_attribs=True)
-class DynamicComponent(Component):
+class DynamicComponent(Component, DynamicsMixin):
     dynamic_state_vars: list = ["x", "v"]
     x: float = 1
     v: float = 0
@@ -287,7 +287,7 @@ class TransientSys(Component):
 
 
 @forge(auto_attribs=True)
-class DynamicSystem(System):
+class DynamicSystem(System, DynamicsMixin):
     dynamic_state_vars: list = ["x", "v"]
 
     x: float = 0
@@ -472,7 +472,7 @@ theta = np.concatenate((np.linspace(0, 2 * np.pi, 120), np.array([0])))
 
 
 @forge(auto_attribs=True)
-class SliderCrank(System):
+class SliderCrank(System, DynamicsMixin):
     success_thresh = 1000
     dynamic_state_vars: list = ["theta", "omega"]
     dynamic_input_vars: list = ["Tg"]

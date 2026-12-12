@@ -52,6 +52,7 @@ the registered classes stand.
 """
 
 from collections import namedtuple
+import contextlib
 import copy
 import fnmatch
 import itertools
@@ -386,6 +387,12 @@ class ProblemGraph:
         self._selections = {}
         # uid -> the time a transient that kept what it marched left the object at (keep_time)
         self.times = {}
+        # observation (the write-spine, Phase C): off and free by default. Inside
+        # `with graph.observe() as records:` a write seen at the hooks is attributed to the
+        # innermost mark (whose code is running: a procedure, a signal, the solver, ...).
+        self.observing = False
+        self._marks = []
+        self._records = None
 
     # --- instances -----------------------------------------------------------
     def add(self, obj) -> int:
@@ -772,6 +779,58 @@ class ProblemGraph:
         else:
             self.times[u] = t
 
+    def clock_moved(self, problem):
+        """the clock of `problem` (a marching transient) moved to a new time: stamp every object it
+        holds, and the cached objects that reach them, in every open problem that holds them, so a
+        value cached on reading the clock (`self.time`) is recomputed at the new time — exactly as a
+        field write would be through `written`. The clock is not a field and does not pass through
+        `written`; without this a cached getter reading `self.time` keeps the time of its first
+        evaluation (the reproduced stale read). Stamping the dependents too (as `written` does)
+        catches a cached reader in an enclosing problem that reaches into the marched subtree."""
+        self.stamp += 1
+        stamp = self.stamp
+        for u in problem._scope:
+            for p in self.membership.get(u, ()):
+                p._stamps[u] = stamp
+                if p._cached:
+                    for c in self._dependents_of(p, u):
+                        p._stamps[c] = stamp
+
+    # --- observation (the write-spine, Phase C) ------------------------------
+    @contextlib.contextmanager
+    def observe(self):
+        """turn observation on for the block and yield the list of writes seen: each
+        ``(mark, instance, field, changed)`` — `mark` is the innermost code running (a procedure, a
+        signal, ...) or None, `field` is the attribute written (None for an object-level
+        `mark_changed`), and `changed` says whether the value actually changed. Off and free
+        otherwise (the hooks only record while a block is active). Not re-entrant across threads."""
+        prev = (self.observing, self._records, self._marks)
+        records = []
+        self.observing, self._records, self._marks = True, records, []
+        try:
+            yield records
+        finally:
+            self.observing, self._records, self._marks = prev
+
+    def push_mark(self, kind, name, obj=None):
+        """note that the code of `name` (a `kind`: procedure, signal, ...) is now running; its
+        writes are attributed to it until `pop_mark`. Call only while observing."""
+        self._marks.append((kind, name, obj))
+
+    def pop_mark(self):
+        """the innermost mark's code ended (call in a finally, so an error unwinds it)"""
+        if self._marks:
+            self._marks.pop()
+
+    def observe_write(self, instance, field, changed):
+        """a write seen at a hook, recorded against the innermost mark. A write made while a change
+        log is being put back (`restoring`) is a revert, not a real write, and is excluded. Call
+        only while observing."""
+        if self._records is None or self.restoring:
+            return
+        mark = self._marks[-1] if self._marks else None
+        self._records.append((mark, instance, field, changed))
+
     def version(self, obj) -> tuple:
         """what a value cached on `obj` is current for: the object itself (a copy carries the
         values cached on the original, never their validity) and, while a problem holds it, the
@@ -1026,7 +1085,8 @@ class ProblemGraph:
         for name, slv in sch.solvers.items():
             self._declare(cls, name, kinds[slv.slvtype], slv.combos)
         for name, trn in sch.integrators.items():
-            self._declare(cls, name, "integrator", trn.combos, mode=trn.mode)
+            axis = getattr(trn.axis, "name", None)
+            self._declare(cls, name, "integrator", trn.combos, mode=trn.mode, axis=axis)
         for name, (combos, mode) in sch.procedures.items():
             self._declare(cls, name, "procedure", combos or ("*",), mode=mode)
         for name in sch.plots:
@@ -1214,8 +1274,84 @@ class ProblemGraph:
                 if problem:
                     lines.append(f"{owner.__name__}.{name}: {role} {path!r}: {problem}")
                     break
+        lines.extend(self._unit_lines(instance, self.schema(owner).paths_of(decl), building=True))
         if lines:
             raise SchemaError(f"{len(lines)} declaration(s) cannot work:\n  " + "\n  ".join(lines))
+
+    def _declared_unit(self, named):
+        """the unit the attribute `named` declares (a `units.Unit`), or None when it has none: a
+        field's ``metadata["units"]``, a property's ``.units`` (``units=`` on the descriptor)."""
+        attr = getattr(named, "attr", None)
+        if attr is None:
+            return None
+        if named.kind == "field":
+            text = (getattr(attr, "metadata", None) or {}).get("units")
+        else:
+            text = getattr(attr, "units", None)
+        if not text:
+            return None
+        from engforge import units as U
+
+        return U.parse(text)
+
+    def _unit_lines(self, obj, rows, building=False):
+        """unit mismatches on the declared couplings in `rows` (``(name, role, path, wants)``),
+        pairing the ends of each declaration by role: a signal's source against each target, an
+        equation's single-path sides, and an integrator's state against ``[rate]·[axis unit]``.
+        Checked only where BOTH ends declare a unit, so an un-annotated model is never touched
+        (inert by default). A multi-path equation or objective side is left unchecked here (its
+        ``+``/``*`` structure is not known from the paths alone — a seam). Units compare after the
+        SI derived units are expanded and nothing converts, so a scale difference (``mm`` vs ``m``)
+        is a difference that names both ends."""
+        from engforge import units as U
+
+        cls = type(obj)
+        sch = self.schema(cls)
+
+        def unit_of(path):
+            for out in self._resolve_on(obj, path, building=building):
+                if isinstance(out, Named):
+                    return self._declared_unit(out)
+            return None
+
+        grouped = {}
+        for name, role, path, wants in rows:
+            grouped.setdefault(name, {}).setdefault(role, []).append(path)
+
+        lines = []
+        for name, roles in grouped.items():
+            src, tgts = roles.get("signal source"), roles.get("signal target")
+            if src and tgts:
+                su = unit_of(src[0])
+                if su is not None:
+                    for tp in tgts:
+                        tu = unit_of(tp)
+                        if tu is not None and not U.same(su, tu):
+                            lines.append(
+                                f"{cls.__name__}.{name}: signal source {src[0]!r} [{su}] and "
+                                f"target {tp!r} [{tu}] have different units"
+                            )
+            lhs, rhs = roles.get("lhs"), roles.get("rhs")
+            if lhs and rhs and len(lhs) == 1 and len(rhs) == 1:
+                lu, ru = unit_of(lhs[0]), unit_of(rhs[0])
+                if lu is not None and ru is not None and not U.same(lu, ru):
+                    lines.append(
+                        f"{cls.__name__}.{name}: {lhs[0]!r} [{lu}] and {rhs[0]!r} [{ru}] have "
+                        f"different units"
+                    )
+            state, rate = roles.get("integrated state"), roles.get("rate")
+            if state and rate:
+                vu, ru = unit_of(state[0]), unit_of(rate[0])
+                trn = sch.integrators.get(name)
+                au = getattr(getattr(trn, "axis", None), "units", None)
+                if vu is not None and ru is not None and au:
+                    want = ru * au
+                    if not U.same(vu, want):
+                        lines.append(
+                            f"{cls.__name__}.{name}: integrated state {state[0]!r} [{vu}] does not "
+                            f"match rate {rate[0]!r} [{ru}] over [{au}] = [{want}]"
+                        )
+        return lines
 
     def _outcomes(self, cls):
         """``(declaration, role, path, wants, outcome, problem)`` for every path the declarations of
@@ -1379,7 +1515,7 @@ class ProblemGraph:
                 if problem:
                     lines.append(f"{cls.__name__}.{decl}: {role} {path!r}: {problem}")
                     break
-        return lines + sch.conflicts
+        return lines + self._unit_lines(obj, sch.declarations()) + sch.conflicts
 
     def verify(self, root=None):
         """verify the classes registered since the last call (their class layer and findings).

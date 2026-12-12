@@ -16,6 +16,7 @@ from engforge.attributes import ATTR_BASE, AttributeInstance
 from engforge.expressions import is_path, parse as parse_expression, reference
 from engforge.system_reference import Ref, maybe_attr_inst, maybe_ref
 from engforge.properties import *
+from engforge.properties import _as_paths
 
 import itertools
 
@@ -23,6 +24,9 @@ INTEGRATION_MODES = ["euler", "trapezoid", "implicit"]
 
 #: function attribute set by ``@Solver.procedure``: ``(combos or None, mode)``
 PROCEDURE_ATTR = "__engforge_procedure__"
+#: function attribute set by ``@Solver.procedure(reads=, writes=)``: ``(reads, writes)``, each a
+#: tuple of paths or None; only present when one of them is stated
+PROCEDURE_IO_ATTR = "__engforge_procedure_io__"
 #: when a procedure runs: with the pre signals, with the post signals, or both
 PROCEDURE_MODES = ("pre", "post", "both", "each")
 
@@ -243,7 +247,7 @@ class Solver(ATTR_BASE):
         graph.check_declaration(instance, cls)
 
     @staticmethod
-    def procedure(fn=None, *, combos=None, mode="pre"):
+    def procedure(fn=None, *, combos=None, mode="pre", reads=None, writes=None):
         """Tag a method as a procedure: code a component runs as part of every evaluation.
 
         ``mode="pre"`` (default) runs it after the pre signals and before anything is read, on every
@@ -258,9 +262,14 @@ class Solver(ATTR_BASE):
         when one of its combos is selected (``solve(combos="design")``), like any other declaration.
         The method takes no arguments besides ``self``; a pre procedure must give the same result
         when it runs again from the same inputs (the solver evaluates the system many times).
+
+        ``reads=`` and ``writes=`` state the paths the procedure reads and writes (relative to its
+        component, a comma string or a list), for the problem map where its source cannot tell.
         """
         assert mode in PROCEDURE_MODES, f"mode must be one of {PROCEDURE_MODES}, got {mode!r}"
         tags = (ATTR_BASE.process_combos(combos) if combos is not None else None, mode)
+        stated = reads is not None or writes is not None
+        io = (_as_paths(reads), _as_paths(writes)) if stated else None
 
         def mark(f):
             # the problem calls it with self alone: say so where it is defined, not at every evaluation
@@ -280,6 +289,8 @@ class Solver(ATTR_BASE):
                     + (f"; it requires {required}" if required else "")
                 )
             setattr(f, PROCEDURE_ATTR, tags)
+            if io is not None:
+                setattr(f, PROCEDURE_IO_ATTR, io)
             return f
 
         return mark(fn) if fn is not None else mark

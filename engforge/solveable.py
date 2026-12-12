@@ -48,6 +48,13 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     #: its tree again before every row it records
     volatile_references = False
 
+    @property
+    def time(self):
+        """the time this object reads: the clock of the transient marching it (a system in a slot
+        follows the transient that holds it), else the time the last transient that kept what it
+        marched left it at, else 0 (`graph.clock`)"""
+        return graph.time(self)
+
 
     # Procedures: methods tagged @Solver.procedure
     @classmethod

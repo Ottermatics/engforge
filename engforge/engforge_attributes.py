@@ -1,5 +1,5 @@
 from engforge.attributes import ATTR_BASE, AttributeInstance
-from engforge.attr_dynamics import Time
+from engforge.attr_dynamics import Integrator
 from engforge.attr_solver import Solver
 from engforge.attr_signals import Signal
 from engforge.attr_slots import Slot
@@ -32,7 +32,8 @@ class AttributedBaseMixin(LoggingMixin):
         """collects all the attributes for a system"""
         out = {}
         for base_class in ATTR_BASE.subclasses():
-            nm = base_class.__name__.lower()
+            # a template may name its table (integrators file under "time" whatever their axis)
+            nm = getattr(base_class, "family", None) or base_class.__name__.lower()
             out[nm] = base_class.collect_attr_inst(self, **kw)
         return out
 
@@ -146,7 +147,7 @@ class AttributedBaseMixin(LoggingMixin):
     @classmethod
     def transients_attributes(cls) -> typing.Dict[str, "Attribute"]:
         """Lists all signals attributes for class"""
-        return cls._get_init_attrs_data(Time)
+        return cls._get_init_attrs_data(Integrator)
 
     @classmethod
     def trace_attributes(cls) -> typing.Dict[str, "Attribute"]:

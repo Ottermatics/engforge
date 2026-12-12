@@ -190,9 +190,43 @@ class Result(Mapping):
         return out
 
     @property
+    def units(self) -> dict:
+        """``{recorded column: its unit string}`` for the columns whose field or property declares a
+        unit (``field(units=)`` / ``@system_property(units=)``), read through what the system holds.
+        A column with no declared unit is absent; an un-annotated model gives ``{}``. Computed once
+        per result (the system's structure does not change after the run)."""
+        cached = self.__dict__.get("_units")
+        if cached is not None:
+            return cached
+        out = {}
+        system = self.system
+        if system is None:
+            return out
+        from engforge.problem_graph import graph
+
+        for prefix, comp in graph.walk(system):
+            sch = graph.schema(type(comp))
+            for name, attr in sch.fields.items():
+                u = (getattr(attr, "metadata", None) or {}).get("units")
+                if u:
+                    out[prefix + name] = u
+            for name, attr in sch.properties.items():
+                u = getattr(attr, "units", None)
+                if u:
+                    out[prefix + name] = u
+        self.__dict__["_units"] = out
+        return out
+
+    @property
     def dataframe(self) -> "pandas.DataFrame":
-        """every case's rows; a column has the name its field or property was recorded under"""
-        return pandas.DataFrame(self.numeric_rows)
+        """every case's rows; a column has the name its field or property was recorded under. The
+        declared units ride along in ``df.attrs["units"]`` (no CSV change)."""
+        df = pandas.DataFrame(self.numeric_rows)
+        units = self.units
+        cols = {c: units[c] for c in df.columns if c in units}
+        if cols:
+            df.attrs["units"] = cols
+        return df
 
     # --- legacy mapping contract ----------------------------------------------
     _keys = ("output", "input_sets")

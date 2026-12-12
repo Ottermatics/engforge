@@ -199,7 +199,9 @@ class ChangeLog(dict):
 
 def property_changed(instance, variable, value):
     """attrs on_setattr hook, the one place a field write is seen. An unchanged value returns at
-    once; a change goes to `record_change`."""
+    once; a change goes to `record_change`. While observation is on (`graph.observe()`) the write is
+    recorded against the running code — same-value writes included, which `record_change` never
+    sees. Behaviour is identical when observation is off (one bool check)."""
     if not isinstance(instance, _TabulationMixin or _late_imports()):
         return value
 
@@ -207,15 +209,20 @@ def property_changed(instance, variable, value):
     cur = instance.__dict__.get(name, _MISSING)
     if cur is _MISSING:
         cur = getattr(instance, name, _MISSING)  # a slotted class keeps its fields off __dict__
+    changed = True
     if isinstance(value, _SCALARS):
         try:
             if value == cur or (value != value and cur != cur):
-                return value  # unchanged; NaN to NaN counts as unchanged
+                changed = False  # unchanged; NaN to NaN counts as unchanged
         except (ValueError, TypeError):
             pass  # the field holds an array: not a scalar comparison
     elif value is cur and (value is None or isinstance(value, Configuration)):
-        return value  # the same component (or None) assigned again
+        changed = False  # the same component (or None) assigned again
 
+    if graph.observing:
+        graph.observe_write(instance, name, changed)
+    if not changed:
+        return value
     record_change(instance, name, cur, value)
     return value
 
@@ -613,6 +620,8 @@ class Configuration(AttributedBaseMixin):
         """explicitly mark this component changed: the write is routed like a field's. Use after
         mutating non-attrs internal state (attrs field writes do this automatically via
         on_setattr)."""
+        if graph.observing:
+            graph.observe_write(self, None, True)  # an object-level write: no single field
         graph.written(self)
 
     # Our Special Init Methodology
@@ -664,8 +673,22 @@ class Configuration(AttributedBaseMixin):
 
     @classmethod
     def validate_class(cls):
-        """A customizeable validator at the end of class creation in forge"""
-        return
+        """A customizeable validator at the end of class creation in forge. A class that declares
+        state-space states (``dynamic_state_vars``) without the state-space mixin is refused: its
+        states would not be marched."""
+        if getattr(cls, "_state_space", False):
+            return
+        states = getattr(cls, "dynamic_state_vars", None)
+        declared = attrs.fields_dict(cls).get("dynamic_state_vars") if attrs.has(cls) else None
+        if declared is not None:
+            dflt = declared.default
+            states = dflt.factory() if isinstance(dflt, attrs.Factory) else dflt
+        if states:
+            raise TypeError(
+                f"{cls.__name__} declares the states {list(states)} (dynamic_state_vars): a "
+                f"state-space model inherits engforge.dynamics.DynamicsMixin, as in "
+                f"class {cls.__name__}(..., DynamicsMixin)"
+            )
 
     @classmethod
     def pre_compile(cls):

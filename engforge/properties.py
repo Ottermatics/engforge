@@ -24,6 +24,29 @@ log = PropertyLog()
 _basic_valild_types = (int, str, float)  # check for return_type
 
 
+def _as_paths(value):
+    """stated reads or writes (``reads=``, ``writes=``) as a tuple of paths: a comma string or an
+    iterable of strings; None when nothing is stated"""
+    if value is None:
+        return None
+    items = value.split(",") if isinstance(value, str) else list(value)
+    out = []
+    for item in items:
+        if not isinstance(item, str):
+            raise TypeError(f"reads= and writes= take paths (strings), got {item!r}")
+        if item.strip():
+            out.append(item.strip())
+    return tuple(out)
+
+
+def _units(value):
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise TypeError(f"units= takes a unit string such as 'm/s', got {value!r}")
+    return value.strip()
+
+
 class engforge_prop:
     """
     an interface for extension and identification and class return support
@@ -36,6 +59,8 @@ class engforge_prop:
 
     valid_types = _basic_valild_types
     must_return = False
+    #: the paths the getter reads, as stated (``reads=``); evidence for the problem map
+    reads = None
 
     def __init__(self, fget=None, fset=None, fdel=None, *args, **kwargs):
         """call with the function you want to wrap in a decorator"""
@@ -90,22 +115,27 @@ class engforge_prop:
             raise AttributeError("can't delete attribute")
         self.fdel(obj)
 
+    def _carry_reads(self, other):
+        other.reads = self.reads
+        return other
+
     def getter(self, fget):
-        return type(self)(fget, self.fset, self.fdel, self.__doc__)
+        return self._carry_reads(type(self)(fget, self.fset, self.fdel, self.__doc__))
 
     def setter(self, fset):
-        return type(self)(self.fget, fset, self.fdel, self.__doc__)
+        return self._carry_reads(type(self)(self.fget, fset, self.fdel, self.__doc__))
 
     def deleter(self, fdel):
-        return type(self)(self.fget, self.fset, fdel, self.__doc__)
+        return self._carry_reads(type(self)(self.fget, self.fset, fdel, self.__doc__))
 
 
 class cache_prop(engforge_prop):
     allow_set: bool = False  # keep this flag false to maintain current persistent value
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, reads=None, **kwargs):
         self.allow_set = True
         self.valild_types = (int, str, float)  # check for return_type
+        self.reads = _as_paths(reads)
         super().__init__(*args, **kwargs)
 
     def __set__(self, instance, value):
@@ -141,6 +171,8 @@ class system_property(engforge_prop):
     get_func_return: type = None
     return_type = None
     must_return = True
+    #: the unit of the value (``units="Pa"``), evidence for the problem map and unit checks
+    units = None
 
     def __init__(
         self,
@@ -151,6 +183,8 @@ class system_property(engforge_prop):
         desc=None,
         label=None,
         stochastic=False,
+        units=None,
+        reads=None,
     ):
         """You can initalize just the functions, or precreate the object but with meta
         @system_property
@@ -158,8 +192,13 @@ class system_property(engforge_prop):
 
         @system_property(desc='really nice',label='funky function')
         def function(...):    < this uses __call__ to assign function
+
+        ``units=`` is the unit of the value and ``reads=`` the paths the getter reads, both stated
+        for the problem map and the unit checks. (``dim=`` is a deferred seam; see design §9.)
         """
         self.valild_types = (int, str, float)  # check for return_type
+        self.units = _units(units)
+        self.reads = _as_paths(reads)
         self.fget = fget
         if fget:
             self.gname = fget.__name__  # backs cached_* private_var
@@ -238,6 +277,8 @@ class system_property(engforge_prop):
         other.desc = self.desc
         other.label = self.label
         other.stochastic = self.stochastic
+        other.units = self.units
+        other.reads = self.reads
         return other
 
     def getter(self, fget):

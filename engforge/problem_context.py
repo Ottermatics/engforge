@@ -71,7 +71,7 @@ import threading
 import warnings
 import weakref
 
-from scipy.integrate import RK45
+from scipy.integrate import RK45, RK23, DOP853, Radau, BDF, LSODA
 import scipy.optimize as sciopt
 from greenlet import GreenletExit, getcurrent, greenlet
 from collections import OrderedDict
@@ -86,6 +86,68 @@ class ProbLog(LoggingMixin):
 
 
 log = ProbLog()
+
+
+#: scipy ODE steppers a march may use: simulate(integrator="Radau"), or a dict with "method"
+_INTEGRATORS = {
+    "RK45": RK45,
+    "RK23": RK23,
+    "DOP853": DOP853,
+    "Radau": Radau,
+    "BDF": BDF,
+    "LSODA": LSODA,
+}
+
+#: stepper options a dict integrator may carry besides "method"; scipy's OdeSolver only WARNS on an
+#: unknown kwarg, so a typo like "rtl" is rejected here (at build) instead of silently using a default
+_STEPPER_OPTS = frozenset(
+    {
+        "rtol",
+        "atol",
+        "max_step",
+        "first_step",
+        "min_step",
+        "jac",
+        "jac_sparsity",
+        "vectorized",
+        "lband",
+        "uband",
+    }
+)
+
+
+def resolve_integrator(integrator=None):
+    """the scipy stepper class and the extra stepper options for a march. `integrator` is None
+    (RK45, the default), a method name, or a dict ``{"method": ..., "rtol": ..., "atol": ...,
+    "max_step": ...}``. Raises `IllegalArgument` on an unknown method, so `simulate` can reject it
+    when the problem is built rather than at the first step of the march."""
+    opts = {}
+    method = "RK45"
+    if integrator is None:
+        method = "RK45"
+    elif isinstance(integrator, str):
+        method = integrator
+    elif isinstance(integrator, Mapping):
+        opts = dict(integrator)
+        method = opts.pop("method", "RK45")
+        bad = set(opts) - _STEPPER_OPTS
+        if bad:
+            raise IllegalArgument(
+                f"integrator options {sorted(bad)} are not stepper options; use any of "
+                f"{', '.join(sorted(_STEPPER_OPTS))} (with 'method')"
+            )
+    else:
+        raise IllegalArgument(
+            f"integrator= takes a method name or a dict of stepper options, got {integrator!r}"
+        )
+    try:
+        cls = _INTEGRATORS[method]
+    except (KeyError, TypeError):
+        raise IllegalArgument(
+            f"unknown integrator {method!r}: choose one of {', '.join(_INTEGRATORS)} "
+            f"(or a dict with 'method')"
+        ) from None
+    return cls, opts
 
 import uuid
 
@@ -1496,11 +1558,16 @@ class ProblemExec:
         sesh._each_procedures = {n: fn for n, fn, mode in selected if mode == "each"}
 
     def update_dynamics(self, sesh=None):
-        # apply changes to the dynamics models
+        # apply changes to the dynamics models: build each state-space part's matrices
         sesh = sesh if sesh is not None else self.sesh
         if self.dynamic_comps:
             self.info(f"update dynamics")
-            self.system.setup_global_dynamics()
+            from engforge.binding import parts
+            from engforge.dynamics import DynamicsMixin
+
+            for _, conf in parts(self.system):  # the members of a wide collection too
+                if isinstance(conf, DynamicsMixin) and conf.is_dynamic:
+                    conf.create_dynamic_matricies()
         sesh._dynamics_seen = sesh._dynamics
 
     def print_all_info(self, keys: str = None, comps: str = None):
@@ -2031,10 +2098,15 @@ class ProblemExec:
         sesh._time = time
         dt_calc = time - lt
         sesh._dt = dt if dt_calc <= 0 else dt_calc
-        if not sesh._clocked:
+        if sesh._clocked:
+            if time != lt:
+                # the march's clock moved: stamp the objects it holds so a value cached on reading
+                # the clock (self.time) is recomputed at the new time, as a field write would be
+                graph.clock_moved(sesh)
+        else:
             graph.keep_time(sesh, time)
 
-    def integrate(self, endtime=None, dt=0.001, max_step_dt=0.01, X0=None, time=None, **kw):
+    def integrate(self, endtime=None, dt=0.001, max_step_dt=0.01, X0=None, time=None, integrator=None, **kw):
         """march the problem's states from the time its system reads (`graph.clock`: the transient
         marching it, else where the last transient that kept it left it) to `endtime`, or for
         `time`. The engine steps scipy's RK45 (a step is at most `max_step_dt`) and records one
@@ -2048,8 +2120,10 @@ class ProblemExec:
         :param X0: where this transient starts: values for states, and any other input of it (a
             field, a component for a slot). The inputs are written and the system is brought up
             to date before the states are read, so what is integrated is what is in the slots then.
-        :param kw: options of the stepper (``rtol``, ``atol``, ``first_step``); `simulate` gives
-            none, and its step bound is the default `max_step_dt`
+        :param integrator: the scipy stepper for this march: None (RK45), a method name
+            (``"Radau"``, ``"BDF"``, ...) or a dict ``{"method", "rtol", "atol", "max_step"}``
+            (`resolve_integrator`)
+        :param kw: extra options passed to the stepper (``rtol``, ``atol``, ``first_step``)
         """
         sesh = self.sesh
         system = sesh.system
@@ -2058,6 +2132,19 @@ class ProblemExec:
         # procedures they feed (those may too): only then is it known what is integrated
         sesh.compile(sesh=sesh)
         sesh._check_signal_writes(sesh=sesh, states=True)  # no signal overwrites a state
+        # a transient marches one axis (Time, or a scalar axis such as years): its integrators may
+        # not span more than one, or one march would have two clocks
+        march_axes = {
+            inst.class_attr.axis
+            for inst in sesh.integrators.values()
+            if getattr(inst.class_attr, "axis", None) is not None
+        }
+        if len(march_axes) > 1:
+            names = ", ".join(sorted(repr(a.name) for a in march_axes))
+            raise IllegalArgument(
+                f"a transient marches one axis; its integrators span {names}. Give each axis its "
+                f"own simulate (one march per axis)."
+            )
         given = dict(X0) if X0 else {}
         inputs = {k: v for k, v in given.items() if k not in sesh.integrator_var_refs}
         if inputs:
@@ -2098,6 +2185,7 @@ class ProblemExec:
         outputs = output_times(start, end, dt)
         sesh._time = sesh._last_time = sesh._march_start = start
         sesh._dt = 0
+        stepper_cls, step_opts = resolve_integrator(integrator)
 
         # get the probelem variables
         Xss = sesh.problem_opt_vars
@@ -2112,7 +2200,7 @@ class ProblemExec:
         built = sesh._structure_seen  # the structure its states and rates were read from
         try:
             rate = lambda t, x: sesh.integral_rate(t, x, dt, Xss, Yobj)
-            stepper = RK45(rate, start, X0, end, max_step=max_step_dt, **kw)
+            stepper = stepper_cls(rate, start, X0, end, **{"max_step": max_step_dt, **step_opts, **kw})
             last = None
             while stepper.status == "running":
                 message = stepper.step()
@@ -2143,7 +2231,7 @@ class ProblemExec:
                                 sesh._state_layout = Layout(intl_refs)
                                 Xss, Yobj = sesh.problem_opt_vars, sesh.final_objectives
                             last = np.array(sesh._state_layout.gather(), dtype=float)
-                            stepper = RK45(rate, reached, last, end, max_step=max_step_dt, **kw)
+                            stepper = stepper_cls(rate, reached, last, end, **{"max_step": max_step_dt, **step_opts, **kw})
                             break
         except BaseException:
             # the state a failure leaves (kept, or put back by the point) is at the march's clock
@@ -2277,6 +2365,14 @@ class ProblemExec:
         step left a field changed: the march goes on from the state the step left."""
         pbx = self._bring_to(t, x, dt, Xss, Yobj)
         wrote = pbx._step(final=True)[1]
+        # a declared dynamic output is written by the rate function at an internal stage time (up to
+        # a step ahead of t); recompute it from the recorded output-time state so a row's output
+        # matches that row's state (the rate-evaluation value lagged it by up to one step)
+        for compnm, comp in pbx.dynamic_comps.items():
+            if getattr(comp, "dynamic_output_vars", None):
+                Xds = np.array([r.value() for r in comp.Xt_ref.values()])
+                Uds = np.array([r.value() for r in comp.Ut_ref.values()])
+                comp.step(t, dt, Xds, Uds, set_Y=True)
         pbx.save_data()  # (the post phase of this state first)
         return wrote
 
@@ -3522,14 +3618,25 @@ class ProblemExec:
     def _apply_signal(self, sig):
         """a field-to-field signal of the pre phase copies its class's root, so a chain of them
         needs no order; any other signal copies its source"""
-        aliases = self.sesh._aliases
-        if aliases and sig.mode in ("pre", "both") and _is_field(sig.source):
-            leaves = _leaves(sig.target)
-            root = aliases.get(leaves[0].address) if leaves else None
-            if root is not None:
-                sig.target.set_value(root.value())
-                return
-        sig.apply()
+        observing = graph.observing
+        if observing:
+            graph.push_mark(
+                "signal",
+                getattr(getattr(sig, "signal", None), "name", None),
+                getattr(sig, "system", None),
+            )
+        try:
+            aliases = self.sesh._aliases
+            if aliases and sig.mode in ("pre", "both") and _is_field(sig.source):
+                leaves = _leaves(sig.target)
+                root = aliases.get(leaves[0].address) if leaves else None
+                if root is not None:
+                    sig.target.set_value(root.value())
+                    return
+            sig.apply()
+        finally:
+            if observing:
+                graph.pop_mark()
 
     def apply_pre_signals(self):
         """applies all pre signals"""
@@ -3577,10 +3684,15 @@ class ProblemExec:
                         f"@Solver.procedure(combos=...) with a combo the inner problem does not select"
                     )
                 _running_procedures.add(key)
+                observing = graph.observing
+                if observing:
+                    graph.push_mark("procedure", name, getattr(fn, "__self__", None))
                 try:
                     fn()
                 finally:
                     _running_procedures.discard(key)
+                    if observing:
+                        graph.pop_mark()
                 if sesh.compile(sesh=sesh):
                     rebuilt = name
                     break
@@ -4006,7 +4118,7 @@ VERB_OPTIONS = {
     "eval": _EVERY_VERB,
     "solve": _EVERY_VERB + ("scope", "config"),
     "search": _EVERY_VERB + ("scope", "config"),
-    "simulate": _EVERY_VERB + ("dt", "endtime", "time"),
+    "simulate": _EVERY_VERB + ("dt", "endtime", "time", "integrator"),
 }
 
 
