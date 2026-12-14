@@ -632,7 +632,7 @@ class TestObservationEdgeCases(unittest.TestCase, Clean):
                 finally:
                     graph.forget(Chain)
 
-    def test_a_field_named_observe_is_never_taken_by_the_verb(self):  # (review of D: B2)
+    def test_a_field_named_observe_is_never_taken_by_the_verb(self):
         @forge
         class Obs(System):
             observe: float = field(default=0.0)
@@ -647,12 +647,12 @@ class TestObservationEdgeCases(unittest.TestCase, Clean):
         self.assertEqual(r.dataframe["observe"].iloc[-1], 8.0)
         self.assertIsNone(r.observation)
 
-    def test_descriptors_left_as_built(self):  # (review of D: B4)
+    def test_descriptors_left_as_built(self):
         Reader().eval(observe=True)()
         for name in ("part", "total", "kept"):
             self.assertNotIn("_engine_getter", Reader.__dict__[name].__dict__)
 
-    def test_a_childs_map_is_made_when_read(self):  # B2
+    def test_a_childs_map_is_made_when_read(self):
         m = Mini()
         with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
             kid = pb.eval(c=1.0, name="runs", lift="g", observe=True)

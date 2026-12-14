@@ -488,7 +488,7 @@ import math
 @forge
 class Spiral(System):
     """an under-damped (complex-eigenvalue) coupled loop: a Jacobi map with spectral radius R < 1
-    whose max-abs per-pass change oscillates as it contracts (review of H2)"""
+    whose max-abs per-pass change oscillates as it contracts"""
 
     x: float = field(default=0.0)
     y: float = field(default=0.0)
@@ -509,7 +509,7 @@ def _spiral_fixed_point(R, th):
 
 
 class TestSettleContraction(unittest.TestCase):
-    """C1 settle (review of H2): a provably-contracting loop is iterated to its fixed point even
+    """a provably-contracting loop is iterated to its fixed point even
     when its change oscillates; a diverging loop still raises (and does not return a wrong value)"""
 
     def test_underdamped_loop_converges(self):
@@ -529,7 +529,7 @@ class TestSettleContraction(unittest.TestCase):
 @forge
 class Unbounded(System):
     """a single-unknown objective with no finite optimum (minimize -x): the gradient-free solver
-    must report failure, not a meaningless huge x with success (review of H2)"""
+    must report failure, not a meaningless huge x with success"""
 
     x: float = field(default=0.0)
     xv = Solver.declare_var("x")  # no bounds
