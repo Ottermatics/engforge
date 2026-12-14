@@ -625,16 +625,21 @@ class TestLifecycle(unittest.TestCase):
             forget(ns["Loop"], ns["Pump"])
 
 
+def _kinds(m) -> dict:
+    """dotted path -> kind of the attribute nodes of a map"""
+    return {d["path"]: d["kind"] for _, d in m.nodes(data=True) if d["kind"] in ("field", "property")}
+
+
 class TestMap(unittest.TestCase):
     def test_each_component_once_by_its_first_path(self):
         a, b = Cell(), Cell()
         a.nbr, b.nbr = b, a  # slots that point back
-        self.assertEqual(sorted(graph.map(a)), ["T", "name", "nbr.T", "nbr.name"])
+        self.assertEqual(sorted(_kinds(graph.map(a))), ["T", "name", "nbr.T", "nbr.name"])
 
     def test_collection_members_by_key(self):
         h = Header(legs=Legs(component_type=Leg))
         h.legs["a"] = Leg()
-        names = graph.map(h)
+        names = _kinds(graph.map(h))
         self.assertEqual(names["legs.a.dP"], "field")
         self.assertEqual(names["dP"], "field")
 

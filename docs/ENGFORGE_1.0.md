@@ -2709,3 +2709,97 @@ after merging the two; each fixed with a test first, `test_expressions.TestRevie
   write (said now), the generator expression's kept error, the rebuild count; and two checks whose
   references are off: an AVG over a kept span taken as 0.4 where the time 0.7000000000000001 makes
   it 0.5, and an `Expression` held across a new registration expected to call the new function.
+
+# PART XII — The final integration: the problem map, units and the time axis (2026-12-10 to 12-12)
+
+After the ready board reached 11 of 11 (Part XI.10), Kevin opened the last step of 1.0 (2026-12-10):
+build the advisory problem map ("the most important item, last opportunity for this release") and
+units, designed together with the axis object and the state-space split ("this has to all be
+considered at once"). The design was written once, attacked by two critics, answered by Kevin's
+calls of 12-11, and built phase by phase: A surface → S state-space split → G dynamics → B units →
+C observation → D inspection and the map → E responses and the card → F audit and profile → H.
+
+## XII.1 Kevin's calls (12-10, 12-11)
+
+- The map is fully built; units are fully built (a built-in algebra, no pint); frames and the
+  coordinate `dim=` are a seam. **Time only for 1.0**: `Dim`, `Time`, scalar march axes and
+  integrators that carry their axis; spatial axes and `dim=` on a field or a property wait for
+  frames ("a property rarely returns x in global coordinates").
+- Mapping: "focus on strong core mapping, but solve failing edge cases with decorators where
+  possible, alert otherwise; we can accept some edge-case failures for now but we must have reason":
+  best effort with high confidence, `reads=` / `writes=` as the manual gap-fillers, every function
+  the map cannot follow alerted with its reason.
+- State-space split now: `time` and `simulate` in the core, `DynamicsMixin` opt-in, `GlobalDynamics`
+  removed. Any axis carries integrators, one per march. numpy 2 later. Downstream repos are
+  evidence, each with a migration plan (`MIGRATION_1.0.md`), not constraints.
+
+## XII.2 The rules that make a map safe
+
+attempt1's scanner died not of low coverage but because its map was authoritative while silently
+wrong (68 of 254 shapes). The map returns under four rules:
+
+1. Nothing inferred, observed or assumed drives a solve. Only a declaration can.
+2. Covered means a short list of shapes the reader knows, each function judged alone; the rest is
+   flagged with a reason, never guessed.
+3. Everything stated or read from source is checked against what runs: writes at the hook, property
+   reads by marks, a getter's stated reads by nudging (the card).
+4. A statement does not narrow the pessimistic view until it is confirmed in the run at hand.
+
+## XII.3 What was built
+
+- **Surface and dynamics**: `field(units=)`, `system_property(units=, reads=)`, the cache
+  decorators' `reads=`, `Solver.procedure(reads=, writes=)`; `Dim.define_axis`, `Time` as the time
+  axis (`Time.integrate` unchanged at its 46 sites); the state-space split; `simulate(integrator=)`
+  over scipy's steppers; a cached getter reading the clock recomputed when the clock moves (the
+  reproduced stale read); one axis per march.
+- **Units**: `engforge/units.py`; checks on declared couplings where both ends declare a unit
+  (signals, single-path equations, `[state] = [rate]·[axis]`); `Result.units`.
+- **Observation** (`engforge/observation.py`): marks pushed where code runs and removed by identity
+  (greenlet-safe): procedures, step code, signals, getters, the loop body, and the engine's writes
+  (solver, integrator, point, lift, child, record); put-backs excluded. The two write hooks record
+  every field write, same-value ones included; the property descriptors' reads are swapped for
+  marking ones while observing, frame for frame what a plain read uses. `observe=True` on every verb
+  → `Result.observation`, `Result.map`, `Result.profile`.
+- **Inspection** (`engforge/inspection.py`): a conservative taint analysis over `ast`. Every value
+  taken from the object is followed through every binding to its uses; anything not understood is
+  flagged (`alias`, `iteration`, `computed`, `escape`, `slot-call`, `unknown-call`, `closure`,
+  `super`, `in-place`, `no-source`), alerted once per class with the decorator that resolves it.
+  Callees are resolved through the function's globals; call cycles fold per strongly connected part.
+- **The map**: the class layer of `graph.G` holds declared, stated and inspected facts;
+  `graph.map(root, problem=None, stance=...)` derives the networkx map of a root with its sources,
+  the pessimistic stance's assumed edges going through two hub nodes so it stays linear.
+- **Responses and the card** (`engforge/card.py`): `Problem.jacobian` on an evaluation of its own;
+  `Problem.card` with degrees of freedom, structural rank, blocks in order, the colors the response
+  pattern needs, loops, writers, function statuses, statement checks and findings.
+- **Audit and profile** (`engforge/audit.py`, `engforge/profiling.py`): `ENGFORGE_CACHE_AUDIT=1`;
+  the profile's replay of every getter call under the engine's rule and the map's two stances.
+
+## XII.4 What was measured
+
+- Inertness: with nothing asked for, the full suite, the ready board and the timing problems give the
+  same answers on Python 3.9–3.12 (and 9 ready examples bit-identical plain, premapped and observed);
+  a field write costs about 15 ns more (one module flag), a property read nothing.
+- Inspection covers 73 % of 560 getter and procedure definitions across the tests, examples, econ and
+  thermo (examples 88 %, thermo 79 %, econ 50 %: its cost tree walk and thermo's CoolProp state are
+  genuine flags).
+- The full suite run with the cache audit on found no stale cache.
+
+## XII.5 Reviews
+
+Each phase was attacked on a frozen copy by two bounded critics; every finding was fixed with a test
+or documented. The rounds that changed the design:
+
+- Phase C (observation): engine bookkeeping reads recorded as the model's; writer nodes of two solve
+  levels merged; the map built on foreign objects mutating the graph; a child's lift written outside
+  its own observation; and the one high finding: the marking read added a frame per level, so a deep
+  getter chain failed earlier observed than plain. Fixed to exact depth parity (p497 / p497 plain
+  and observed; cached p331 / p331).
+- Phase D (the map): 24 of 45 adversarial shapes came back covered with wrong facts (an `or`-alias,
+  subclass-only names past a base-typed slot, in-place changes through nested items and aliases,
+  class state, typed-float item stores) — the reader was rewritten as the taint analysis above, and
+  all 45 shapes are now right (`test_inspection_shapes`). The pessimistic stance's quadratic edges
+  (155,360 at 160 members) became linear (1,609).
+- The deep-nesting case left by the C2-lift review (Part XI.10) was not an engine bug: a child that
+  reverts leaves only its `Result`, so a grandchild's input is gone before its parent reads (every
+  middle child ran at the input's default, which equalled the first condition). Keeping the child, or
+  reading its value by name, is right (`test_steps.TestChildConditions`, GUIDE).

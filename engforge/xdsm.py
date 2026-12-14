@@ -22,24 +22,38 @@ not drawn.
 
 import json
 
+import attrs
 import numpy as np
 
 __all__ = ["xdsm"]
 
 # keywords a verb takes that are not inputs and do not change the selection
-_NOT_INPUTS = ("config", "run_config", "min_kw", "sequence", "scope", "inputs", "revert", "carry")
+_NOT_INPUTS = (
+    "config", "run_config", "min_kw", "sequence", "scope", "inputs", "revert", "carry", "observe"
+)
 
 
-def xdsm(system, path=None, **selection) -> dict:
+def xdsm(system, path=None, map=None, **selection) -> dict:
     """the XDSMjs document of `system`'s problem for `selection`: the keywords `solve` takes
     (``combos=``, ``slv_vars=``, ..., ``scope=``, ``inputs=``, ``sequence=`` and inputs, where a
-    list or an array sweeps). Written as JSON to `path` when given."""
+    list or an array sweeps). Written as JSON to `path` when given.
+
+    With `map` (``graph.map(system, ...)``) the diagram also draws what the declarations do not
+    say: what each selected procedure reads and writes, what a getter reads of another component,
+    and an integrator's rate read from another component. Assumed edges are not drawn."""
     from engforge.problem_context import ProblemExec, slv_dflt_options, dflt_parse_kw
     from engforge.problem_context import refuse_removed_options
     from engforge.problem_graph import graph
     from engforge.binding import bind, declaring
     from engforge.solver_utils import filter_combos
 
+    if map is not None and not hasattr(map, "edges"):
+        # not a map: an input of a model with a field named map (as the verbs take it)
+        own = set(attrs.fields_dict(type(system))) if attrs.has(type(system)) else set()
+        if "map" not in own:
+            raise TypeError(f"map={map!r}: xdsm draws a map made by graph.map(system, ...)")
+        selection = {**selection, "map": map}
+        map = None
     graph.verify(system)  # what the declarations name, as a problem on it would check
 
     # merged as solve merges them: inputs=, then scope=, then the keywords
@@ -77,7 +91,7 @@ def xdsm(system, path=None, **selection) -> dict:
         for name, (fn, combos, mode) in system.collect_procedures().items()
         if combos is None or filter_combos(name, None, slv_kw, combos)
     ]
-    doc = _document(system, refs, procedures, swept)
+    doc = _document(system, refs, procedures, swept, map)
 
     if path is not None:
         with open(path, "w", encoding="utf-8") as f:
@@ -85,7 +99,7 @@ def xdsm(system, path=None, **selection) -> dict:
     return doc
 
 
-def _document(system, refs, procedures, swept) -> dict:
+def _document(system, refs, procedures, swept, map=None) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
     from engforge.problem_graph import graph
 
@@ -144,9 +158,11 @@ def _document(system, refs, procedures, swept) -> dict:
             edge(node(owner(src)), node(owner(tgt)), tgt.key)
     if swept:
         edge("doe", driver, ", ".join(swept))
+    procedures = list(dict.fromkeys(procedures))
+    if map is not None:
+        _map_edges(map, procedures, node, edge)
 
     owners.sort(key=lambda p: (p.count(".") + (p != ""), p))  # the system, then by depth
-    procedures = list(dict.fromkeys(procedures))
     functions = [{"id": _node_id(p), "name": p or system.classname, "type": "function"} for p in owners]
     functions += [{"id": _proc_id(n), "name": f"{n}()", "type": "function"} for n in procedures]
 
@@ -160,6 +176,37 @@ def _document(system, refs, procedures, swept) -> dict:
         "workflow": workflow,
         "optpb": _optpb(unknowns, equations, limits, objectives),
     }
+
+
+def _map_edges(m, procedures, node, edge):
+    """the map's read and write edges the declarations do not draw: a selected procedure's, a
+    getter's and an integrator's, from or to the component that holds the attribute (an edge inside
+    one component is not drawn, nor an assumed one)"""
+    owner = lambda path: path.rpartition(".")[0]  # the component of an attribute's dotted path
+    selected = set(procedures)
+    for a, b, (kind, source), data in m.edges(keys=True, data=True):
+        if kind not in ("read", "write") or source == "assumed":
+            continue
+        attr, code = (a, b) if kind == "read" else (b, a)
+        if m.nodes[attr].get("kind") not in ("field", "slot", "property"):
+            continue
+        what, where = m.nodes[code].get("kind"), m.nodes[code]["path"]
+        if what == "procedure":
+            if where not in selected:
+                continue
+            fn = _proc_id(where)
+        elif what in ("property", "integrator"):
+            fn = node(owner(where))
+        else:
+            continue  # signals, equations, unknowns: drawn from the declarations
+        held = node(owner(m.nodes[attr]["path"]))
+        if held == fn:
+            continue
+        name = m.nodes[attr]["path"].rpartition(".")[2]
+        if kind == "read":
+            edge(held, fn, name)
+        else:
+            edge(fn, held, name)
 
 
 # a python name has no "-": a path written with it is one id, and only one

@@ -15,6 +15,21 @@ import itertools
 # change_all_log_levels(10)
 
 
+def setUpModule():
+    # some fixtures here have random-valued getters, which the cache audit (recompute-on-hit) reads
+    # as stale; run this module with the audit off (restored after)
+    from engforge.audit import audit
+
+    audit(False)
+
+
+def tearDownModule():
+    from engforge.audit import audit
+    from engforge.properties import CACHE_AUDIT
+
+    audit(CACHE_AUDIT)
+
+
 @forge
 class TestConfig(Component):
     attrs_prop: float = attr.ib(1.0)

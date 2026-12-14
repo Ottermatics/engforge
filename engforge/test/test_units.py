@@ -49,10 +49,13 @@ class TestParse(unittest.TestCase):
         self.assertIs(parse(parse("m")).__class__, Unit)
 
     def test_errors(self):
-        for bad in ("", "  ", "m/", "(m", "m^x", "2m", "m^", "*m", "m)"):
+        for bad in ("", "  ", "m/", "(m", "m^x", "2m", "m^", "*m", "m)", "+", "-", "m+s", "a-b"):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     parse(bad)
+
+    def test_negative_power_still_reads(self):  # '-' only legitimate as a number sign
+        self.assertEqual(parse("m^-2").powers, (("m", -2),))
         with self.assertRaises(TypeError):
             parse(3)
 

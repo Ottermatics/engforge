@@ -14,6 +14,21 @@ from engforge.problem_graph import graph
 from engforge.properties import system_property, cached_system_property
 
 
+def setUpModule():
+    # the cache audit recomputes on every hit; a test here counts cached-getter reads, so run with
+    # the audit off (restored after)
+    from engforge.audit import audit
+
+    audit(False)
+
+
+def tearDownModule():
+    from engforge.audit import audit
+    from engforge.properties import CACHE_AUDIT
+
+    audit(CACHE_AUDIT)
+
+
 @forge
 class Part(Component):
     x: float = field(default=1.0)

@@ -188,7 +188,11 @@ it.
 declared. So there is no edge from a component into the equations that read it, and a verb started
 inside a procedure is not expanded. Those need one observed evaluation.
 
-**Shelved: the problem card.** One observed evaluation gives which fields each signal
+**Built in the final integration (2026-12-12):** the map (`graph.map`), observed runs, the problem
+card, `System.jacobian()` and `xdsm(map=)` (see the GUIDE, "The problem map" and "Responses and the
+card"; the design in ENGFORGE_1.0.md, Part XII). The prototype that preceded them:
+
+**Was shelved: the problem card.** One observed evaluation gives which fields each signal
 and procedure wrote, which equation responds to which unknown, the degrees of freedom, the structural
 rank and the smallest dependent blocks. From that: findings in plain sentences (an unknown nothing
 responds to, an equation no unknown moves, two writers of one field, an unknown a signal overwrites,
@@ -302,7 +306,13 @@ A domain, fields on it, and operators.
   class hierarchy" is a collection whose members are views on arrays the collection owns
   (`cells.T` is the array, `cells[i].T` reads element i). The state stays on the objects.
 
-## 8. Units and conversion (defined, not built)
+## 8. Units and conversion (U1–U3 built 2026-12-12; U4 defined, not built)
+
+U1–U3 are built with exact matching and no dependency (`engforge/units.py`: SI derived units
+expanded, nothing converted): the metadata, `Result.units` and `df.attrs["units"]`, and the checks
+on declared couplings where both ends declare a unit, including an integrator's state against its
+rate times the axis unit. A multi-path `+`/`-` expression side is not checked (its operator structure
+is not known from its paths). U4 (pint conversion at the edges) remains a seam.
 
 - **U1 metadata:** `field(default=18.0, units="m")` and `@system_property(units="Pa")`. Values stay
   plain floats in the declared unit, with no run-time cost. `engforge.field` becomes a thin wrapper
@@ -427,6 +437,38 @@ in at `Problem._points` without touching the verbs. The markers:
 
 Not built: everything in this section. What is done is the definition and the seam markers.
 
+## 10b. Seams of the final integration (defined, not built)
+
+What the final integration (ENGFORGE_1.0.md, Part XII) leaves ready, and what it stops short of.
+Each use of the map that could change a solved value stays off: nothing inferred, observed or
+assumed drives a solve; only a declaration does.
+
+- **Frames.** `Coord` (an ordered triad of axes with a right-hand check) and `DimFrame` (a `Coord`,
+  a parent and a pose); a frame owns its axis objects, as a beam would own its arc-length axis.
+  Helpers build a frame from three points or from an axis and an up direction; the pose is an object
+  on an object-typed field, its three solver scalars an increment about the current orientation.
+  `dim=` on a field or a property (a value declared as a coordinate along an axis, in the axis's
+  unit) belongs here: a property rarely returns a global coordinate, so it waits for frames. Ready:
+  `Dim`, `Time`, scalar march axes and integrators that carry their axis.
+- **Retract**: a state address that maps an increment onto its stored value (in `Layout`), applied
+  after a step too; shared by orientation, the native integrator and the state-space mixin.
+- **Marching sugar**: `simulate(over=X, span=...)`, a recorded column named by the axis, nested axes.
+- **Uses of the map that change a solve**: derivative sparsity and coloring (the card already counts
+  the colors), a block-by-block solve, pass order where a settle check runs, skipping the settle
+  check, tearing a loop (`couple=`), a post-solve root check. Each opt-in per problem and audited.
+- **A stated read keys its getter's cache**: a cached getter with `reads=` recomputed only when a
+  stated read is written, checked by the audit switch.
+- **A procedure's `reads=` checked on request**: the card checks a getter's statement by nudging; a
+  procedure's would run it once per field, so it stays unconfirmed until asked for.
+- **Aggregated observation**: an observed run keeps every record (and the objects in them); a mode
+  keeping counts per (code, attribute) would bound long runs.
+- **The learning library** (section 9): the map supplies the inputs of a black box; the surrogate
+  returns the read edges the source cannot show (C code, helpers).
+- **Operator sparsity** (continuum operators return their matrices); **matrices from the Jacobian**
+  for the state-space mixin; **unit conversion at the edges** with pint (U4); **axis calculus**
+  (`slope(f, axis)` taking a `Dim`).
+- **numpy 2**: one name in `engforge/typing.py` and the `np.trapz` fallback, then the pins.
+
 ## 11. The ledger
 
 **A. Landed and staying**
@@ -449,19 +491,23 @@ Not built: everything in this section. What is done is the definition and the se
 declarations built once and following slot swaps (P2); one evaluation per x, with the row equal to
 the answer (P3); the state vector `Layout` and ref write accessors as the seam for addresses (P3);
 `eval` / `solve` / `search` / `simulate` with `revert` and `carry` (P4); procedure modes and no
-callbacks (P4); the XDSM file export (P6).
+callbacks (P4); the XDSM file export (P6). From the final integration (2026-12-12): units U1–U3;
+the time axis as an object (`Dim`, `Time`, scalar march axes) and the integrator choice; the
+state-space mixin as an opt-in; observed runs; source inspection (covered or flagged, never guessed)
+and `reads=` / `writes=` statements checked against the run; the map with its sources and stances;
+the problem card, `System.jacobian()` and `xdsm(map=)`; the cache audit switch; the profile.
 
 **C. Shelved, with what would bring it back**
 
 | idea | why we had it | what we tried or know | waiting for |
 |---|---|---|---|
-| Cache audit switch | make stale caches loud | defined in section 1 | first after the core |
+| Cache audit switch | make stale caches loud | **built 2026-12-12** (`ENGFORGE_CACHE_AUDIT=1`; the suite run with it on found no stale cache) | — |
 | Array-safe writes (A1) | arrays as fields half-work today | behaviors measured in section 5 | next; it changes what assigning an array means, so before anyone relies on mutation |
 | Item-broadcast containers | in-place changes of lists, dicts and arrays are neither seen nor undone | prototyped and attacked (section 3): lists and dicts can be airtight, arrays cannot; 0.9 µs per element write. The P4 review measured both gaps: a member a procedure adds to a collection is not put back (a `carry=False` sweep's second row read 13 where 3 is right), and `self.acc += x` on an array is neither refused by the settle check nor put back (the row depended on the number of passes) | with A1; the sink is ready after P1 |
 | Item addresses; array unknowns, equations, states (A2); set refs over a collection | trajectories, fields, member vectors | specified; ten blockers listed in the archived note | the first model with a vector unknown |
 | A problem-held array (cell addresses): alternates, batch evaluation, rows as the result table | many points in one pass; fewer lookups | 1,000 points in 0.22 ms against 51 ms on the Spool, exact | after A1 |
-| Problem card, findings, observed XDSM edges, `System.jacobian()` | introspection and validation | the response pattern was prototyped on the Spool (section 4) | when introspection is taken up again |
-| Units metadata and checks; pint conversion | dimensional bugs, reports with units | no unit code exists anywhere | additive; after the above |
+| Problem card, findings, observed XDSM edges, `System.jacobian()` | introspection and validation | **built 2026-12-12** (section 4; GUIDE "Responses and the card") | — |
+| Units metadata and checks; pint conversion | dimensional bugs, reports with units | **U1–U3 built 2026-12-12** (exact match, no conversion); pint conversion not built | U4: a model that mixes unit systems |
 | Colored sparse Jacobian | fewer evaluations per gradient | 50–100× on banded systems in the matrix attempt; nothing at n ≤ 4 | a model with ≥ 8 unknowns and sparse coupling |
 | Block-by-block solve; a real root solve instead of `1 + r²`; per-block solver choice | use the structure; robustness | BlockPlan never drove a solve; the spike's root strategy needed four fallbacks | the problem card showing ≥ 2 blocks on a model the flat solve cannot do |
 | Post-solve root check (`accept_root`) | scipy reports success on wrong answers | written in the matrix attempt: it rejects a rootless residual scaled by 1e-8, a near-singular coupling and a rank-deficient system | the first false success in a real model; it sits on the Jacobian service |

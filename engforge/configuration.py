@@ -170,6 +170,9 @@ def meta(title, desc=None, **kwargs):
 # logs, its scope and its stamps.
 _MISSING = object()
 _SCALARS = (int, float, str)
+#: a run is observed (graph.observe() keeps it in step with graph.observing): the write hook's one
+#: test while it is off, a module name rather than an attribute of the graph
+_observing = False
 # resolved on first use: these modules import this one
 _TabulationMixin = None
 
@@ -209,20 +212,21 @@ def property_changed(instance, variable, value):
     cur = instance.__dict__.get(name, _MISSING)
     if cur is _MISSING:
         cur = getattr(instance, name, _MISSING)  # a slotted class keeps its fields off __dict__
-    changed = True
     if isinstance(value, _SCALARS):
         try:
-            if value == cur or (value != value and cur != cur):
-                changed = False  # unchanged; NaN to NaN counts as unchanged
+            if value == cur or (value != value and cur != cur):  # unchanged; NaN to NaN too
+                if _observing:
+                    graph.observe_write(instance, name, False)
+                return value
         except (ValueError, TypeError):
             pass  # the field holds an array: not a scalar comparison
     elif value is cur and (value is None or isinstance(value, Configuration)):
-        changed = False  # the same component (or None) assigned again
-
-    if graph.observing:
-        graph.observe_write(instance, name, changed)
-    if not changed:
+        if _observing:  # the same component (or None) assigned again
+            graph.observe_write(instance, name, False)
         return value
+
+    if _observing:
+        graph.observe_write(instance, name, True)
     record_change(instance, name, cur, value)
     return value
 
@@ -316,6 +320,9 @@ def _put_back(todo, logged: bool):
     error = None
     was = graph.restoring
     graph.restoring = was or not logged
+    # observed, a put-back is marked: written as ordinary writes (`logged`) it is still no write of
+    # the model, and is not recorded
+    mark = graph.push_mark("revert", None) if graph.observing else None
     try:
         pending = todo[::-1]
         while pending:
@@ -331,6 +338,8 @@ def _put_back(todo, logged: bool):
             pending = refused
     finally:
         graph.restoring = was
+        if mark is not None:
+            graph.pop_mark(mark)
     if error is not None:
         raise error
 
@@ -620,7 +629,7 @@ class Configuration(AttributedBaseMixin):
         """explicitly mark this component changed: the write is routed like a field's. Use after
         mutating non-attrs internal state (attrs field writes do this automatically via
         on_setattr)."""
-        if graph.observing:
+        if _observing:
             graph.observe_write(self, None, True)  # an object-level write: no single field
         graph.written(self)
 

@@ -23,6 +23,21 @@ from engforge.properties import (
 )
 
 
+def setUpModule():
+    # the cache audit recomputes on every hit; this module counts getter evaluations, so it runs
+    # with the audit off (restored after)
+    from engforge.audit import audit
+
+    audit(False)
+
+
+def tearDownModule():
+    from engforge.audit import audit
+    from engforge.properties import CACHE_AUDIT
+
+    audit(CACHE_AUDIT)
+
+
 @forge
 class StochasticSys(System):
     a: float = field(default=1.0)

@@ -11,7 +11,7 @@ import re
 
 __all__ = ["Unit", "parse", "same", "DIMENSIONLESS"]
 
-_TOKEN = re.compile(r"\s*(?:(\*\*|[*/^()])|(-?\d+)|([^\s*/^()]+))")
+_TOKEN = re.compile(r"\s*(?:(\*\*|[*/^()])|(-?\d+)|([^\s*/^()+\-]+))")
 
 
 class Unit:

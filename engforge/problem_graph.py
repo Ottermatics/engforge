@@ -64,6 +64,8 @@ import weakref
 import attrs
 import networkx as nx
 
+from engforge.observation import Mark, Observation, swap_reads
+
 #: what a path names when the classes decide it: kind is "field", "property" or "slot"; `fan`
 #: when it runs through a collection (it names that attribute on every member); `name` is the
 #: attribute's name on `owner`
@@ -78,6 +80,19 @@ _GROUPS = object()
 SCHEMA_ATTR = "_problem_graph_schema"
 #: what the path names depends on what an instance holds
 Unknown = namedtuple("Unknown", "reason")
+#: whether a declaration reads or writes what each role of its paths names (the names edges' kind)
+_ROLE_KIND = {
+    "signal target": "write", "signal source": "read", "unknown": "write", "lhs": "read",
+    "rhs": "read", "objective": "read", "integrated state": "write", "rate": "read",
+}
+#: the map's stances: what a function the map cannot follow is assumed to touch
+STANCES = ("pessimistic", "optimistic")
+_WRITES_PROPERTY = "names a property; a procedure writes fields and slots"
+
+
+def _reads_clock(path) -> bool:
+    """a stated read of the time axis: ``time`` (or ``comp.time``: the clock its component reads)"""
+    return path.rpartition(".")[2] == "time"
 
 
 class SchemaError(Exception):
@@ -263,6 +278,8 @@ class ClassSchema:
         self.plots = typed("plot_attributes")
         self.traces = typed("trace_attributes")
         self._by_decl = None  # declaration class -> its paths (paths_of)
+        self._inspected = None  # {name: (kind, Facts)}: the inspector's reading, once a map asks
+        self._statements = None  # the reads= / writes= its getters and procedures state
         # a procedure that has the name of a field of the class: on an instance the name gives
         # the field's value, so the procedure never runs
         fields = attrs.fields_dict(cls) if attrs.has(cls) else {}
@@ -307,6 +324,27 @@ class ClassSchema:
             for d, *row in self._rows():
                 self._by_decl.setdefault(d, []).append(tuple(row))
         return self._by_decl.get(decl, [])
+
+    def statements(self) -> list:
+        """``(name, kind, reads, writes)`` for each getter (``system_property``) and procedure that
+        states what it reads or writes (``reads=`` / ``writes=``), each a tuple of paths or None"""
+        if self._statements is None:
+            from engforge.attr_solver import PROCEDURE_ATTR, PROCEDURE_IO_ATTR
+
+            out = []
+            for name, desc in self.properties.items():
+                if getattr(desc, "reads", None):
+                    out.append((name, "getter", desc.reads, None))
+            for name in self.procedures:
+                for klass in self.cls.__mro__:
+                    fn = klass.__dict__.get(name)
+                    if fn is not None and hasattr(fn, PROCEDURE_ATTR):
+                        io = getattr(fn, PROCEDURE_IO_ATTR, None)
+                        if io is not None:
+                            out.append((name, "procedure", io[0], io[1]))
+                        break
+            self._statements = out
+        return self._statements
 
     def _rows(self):
         for name, sig in self.signals.items():
@@ -387,12 +425,12 @@ class ProblemGraph:
         self._selections = {}
         # uid -> the time a transient that kept what it marched left the object at (keep_time)
         self.times = {}
-        # observation (the write-spine, Phase C): off and free by default. Inside
-        # `with graph.observe() as records:` a write seen at the hooks is attributed to the
-        # innermost mark (whose code is running: a procedure, a signal, the solver, ...).
+        # observation (engforge.observation): off and free by default. While an observation is open
+        # a write seen at the hooks, and a property read, is recorded against the innermost mark
+        # (the code running: a procedure, a signal, a getter, the solver, ...)
         self.observing = False
-        self._marks = []
-        self._records = None
+        self._marks = []  # the marks of the code running, innermost last (Mark)
+        self._observations = []  # the open observations, in the order they opened
 
     # --- instances -----------------------------------------------------------
     def add(self, obj) -> int:
@@ -796,40 +834,74 @@ class ProblemGraph:
                     for c in self._dependents_of(p, u):
                         p._stamps[c] = stamp
 
-    # --- observation (the write-spine, Phase C) ------------------------------
+    # --- observation (engforge.observation) -----------------------------------
     @contextlib.contextmanager
     def observe(self):
-        """turn observation on for the block and yield the list of writes seen: each
-        ``(mark, instance, field, changed)`` — `mark` is the innermost code running (a procedure, a
-        signal, ...) or None, `field` is the attribute written (None for an object-level
-        `mark_changed`), and `changed` says whether the value actually changed. Off and free
-        otherwise (the hooks only record while a block is active). Not re-entrant across threads."""
-        prev = (self.observing, self._records, self._marks)
-        records = []
-        self.observing, self._records, self._marks = True, records, []
+        """observe for the block: yield the `Observation` of what is written and read in it, each
+        against the code that did it (engforge.observation). Observations nest and may close in any
+        order; each sees what happens while it is open. While any is open the property reads are
+        swapped for marking ones; when the last closes they are put back and no mark is left. Off,
+        nothing is recorded or swapped. One thread: engforge problems are process-wide."""
+        from engforge import configuration  # (it imports this module)
+
+        obs = Observation()
+        first = not self._observations
+        self._observations.append(obs)
         try:
-            yield records
+            if first:
+                self.observing = configuration._observing = True
+                swap_reads(True)
+            yield obs
         finally:
-            self.observing, self._records, self._marks = prev
+            self._observations = [o for o in self._observations if o is not obs]
+            if not self._observations:
+                self.observing = configuration._observing = False
+                self._marks = []
+                swap_reads(False)
 
-    def push_mark(self, kind, name, obj=None):
-        """note that the code of `name` (a `kind`: procedure, signal, ...) is now running; its
-        writes are attributed to it until `pop_mark`. Call only while observing."""
-        self._marks.append((kind, name, obj))
+    def push_mark(self, kind, name, obj=None) -> "Mark":
+        """the code `name` of `kind` (a procedure, a signal, the solver, ...) starts on `obj`: what
+        is written and read until `pop_mark` is its. Returns the mark to pop. Call while observing."""
+        marks = self._marks
+        mark = Mark(kind, name, obj, marks[-1] if marks else None)
+        marks.append(mark)
+        return mark
 
-    def pop_mark(self):
-        """the innermost mark's code ended (call in a finally, so an error unwinds it)"""
-        if self._marks:
-            self._marks.pop()
+    def pop_mark(self, mark):
+        """the code of `mark` ended (call in a finally): it is removed by identity, wherever it is
+        (a loop body runs on another greenlet, and a loop left early unwinds out of order)"""
+        marks = self._marks
+        if marks and marks[-1] is mark:
+            marks.pop()
+            return
+        for i in range(len(marks) - 2, -1, -1):
+            if marks[i] is mark:
+                del marks[i]
+                return
 
     def observe_write(self, instance, field, changed):
-        """a write seen at a hook, recorded against the innermost mark. A write made while a change
-        log is being put back (`restoring`) is a revert, not a real write, and is excluded. Call
-        only while observing."""
-        if self._records is None or self.restoring:
+        """a write seen at a hook, recorded against the innermost mark in every open observation. A
+        put-back (a change log being restored, or under a ``revert`` mark) is not a write of the
+        model and is not recorded. Call while observing."""
+        marks = self._marks
+        mark = marks[-1] if marks else None
+        if self.restoring or (mark is not None and mark.kind == "revert"):
+            if changed:  # (kept apart: the profile's caches see the value change)
+                for obs in self._observations:
+                    obs.clock += 1
+                    obs.putbacks.append((obs.clock, instance, field))
             return
-        mark = self._marks[-1] if self._marks else None
-        self._records.append((mark, instance, field, changed))
+        record = (mark, instance, field, changed)
+        for obs in self._observations:
+            obs.clock += 1
+            obs.append(record)
+            obs.ticks.append(obs.clock)
+
+    def observe_read(self, reader, instance, name):
+        """the property `name` of `instance` was read while `reader` was the innermost mark"""
+        record = (reader, instance, name)
+        for obs in self._observations:
+            obs.reads.append(record)
 
     def version(self, obj) -> tuple:
         """what a value cached on `obj` is current for: the object itself (a copy carries the
@@ -1093,6 +1165,55 @@ class ProblemGraph:
             self._declare(cls, name, "plot", ())
         for name in sch.traces:
             self._declare(cls, name, "trace", ())
+        self._map_facts(cls)
+
+    def _axis_node(self, name):
+        """the class layer's node of the axis `name` (``("axis", name)``)"""
+        node = ("axis", name)
+        if node not in self.G:
+            from engforge.attr_dynamics import Time
+
+            self.G.add_node(node, kind="axis", units=Time.units if name == Time.name else None)
+        return node
+
+    def _map_facts(self, cls):
+        """what the getters and procedures of `cls` state they read and write (``spec``) and, once
+        the inspector has read them, what it found (``static``), as edges of the class layer: from
+        the getter's attribute node or the procedure's declaration node to what each path names (or
+        to the slot it goes through, as the names edges), keyed ``(kind, source)`` with the path. A
+        read of the clock is an edge to the time axis. Made again with the declaration nodes; a path
+        that names nothing is left out (refused where it is stated: `_verify_class`, `_check_on`)."""
+        G = self.G
+        sch = self.schema(cls)
+        codes = [("attr", cls, n) for n in sch.properties] + [("decl", cls, n) for n in sch.procedures]
+        G.remove_edges_from([
+            (u, v, k)
+            for u in codes if u in G
+            for _, v, k in G.out_edges(u, keys=True)
+            if isinstance(k, tuple) and k[1] in ("spec", "static")
+        ])
+        code_of = lambda name, kind: ("attr", cls, name) if kind == "getter" else ("decl", cls, name)
+        rows = []
+        for name, kind, reads, writes in sch.statements():
+            rows += [(code_of(name, kind), "read", "spec", p) for p in reads or ()]
+            rows += [(code_of(name, kind), "write", "spec", p) for p in writes or ()]
+        for name, (kind, facts) in (sch._inspected or {}).items():
+            rows += [(code_of(name, kind), "read", "static", p) for p in sorted(facts.reads)]
+            rows += [(code_of(name, kind), "write", "static", p) for p in sorted(facts.writes)]
+        for code, kind, source, path in rows:
+            if code not in G:
+                continue
+            out = self.resolve(cls, path)
+            if isinstance(out, Missing) and path.rpartition(".")[2] == "time":
+                target, rest, fan = self._axis_node("time"), "", False
+            elif isinstance(out, Missing):
+                continue
+            else:
+                owner, name, rest, fan = self._reached(cls, path)
+                target = cls if owner is None else ("attr", owner, name)
+                if owner is not None:
+                    self._map_attributes(owner)
+            G.add_edge(code, target, key=(kind, source), kind=kind, source=source, path=path, rest=rest, fan=fan)
 
     # --- selection: what a problem's combos take ---------------------------------
     def combo_taken(self, selection, combo) -> bool:
@@ -1131,6 +1252,21 @@ class ProblemGraph:
         if selection.get("combos", ()) is None:
             return selection.get("both_match", True) is True
         return any(self.combo_taken(selection, tag) for tag in tags)
+
+    def inspection(self, cls) -> dict:
+        """``{name: (kind, Facts)}``: what the inspector read in the getters and procedures of `cls`
+        (engforge.inspection), made when a map first asks and kept on the class's schema. The first
+        time, one MapWarning lists the functions it cannot follow and the decorator that states
+        each; the facts join the class layer (`_map_facts`)."""
+        sch = self.schema(cls)
+        if sch._inspected is None:
+            from engforge import inspection
+
+            sch._inspected = inspection.inspect_class(cls)
+            inspection.alert(cls, sch._inspected)
+            if cls in self.G and self.G.nodes[cls].get("mapped"):
+                self._map_facts(cls)
+        return sch._inspected
 
     def schema(self, cls) -> ClassSchema:
         """what `cls` declares: made on first use and kept on the class itself (`SCHEMA_ATTR`),
@@ -1389,7 +1525,22 @@ class ProblemGraph:
             target = cls if owner is None else ("attr", owner, name)
             if owner is not None:
                 self._map_attributes(owner)
-            self.G.add_edge(("decl", cls, decl), target, key=role, path=path, rest=rest, fan=fan)
+            self.G.add_edge(
+                ("decl", cls, decl), target, key=role, path=path, rest=rest, fan=fan,
+                kind=_ROLE_KIND[role], source="declared",
+            )
+        for name, _, reads, writes in self.schema(cls).statements():
+            for role, paths in (("reads", reads), ("writes", writes)):
+                for path in paths or ():
+                    out = self.resolve(cls, path)
+                    if isinstance(out, Missing) and role == "reads" and _reads_clock(path):
+                        continue  # a read of the time axis (the clock)
+                    if isinstance(out, Missing):
+                        found.append(f"{cls.__name__}.{name}: {role} {path!r}: {out.reason}")
+                    elif role == "writes" and isinstance(out, Named) and out.kind == "property":
+                        found.append(f"{cls.__name__}.{name}: writes {path!r}: {_WRITES_PROPERTY}")
+                    elif not isinstance(out, Named):
+                        watched.update(self._held_along(cls, path))
         if found:
             self.findings[cls] = found
         else:
@@ -1445,17 +1596,206 @@ class ProblemGraph:
 
         yield from rec(root, "")
 
-    def map(self, root) -> dict:
-        """dotted name -> kind ("field" or "property") of everything `root` reaches: the
-        per-class names stitched along the instance tree"""
-        from engforge.binding import SKIPPED_NAMES as skipa_attr_names  # what a record leaves out
+    def map(self, root, problem=None, stance="pessimistic") -> nx.MultiDiGraph:
+        """the problem map of `root` (design 5.2): a networkx.MultiDiGraph of everything it reaches.
 
-        nodes = {}
+        Nodes are keyed ``(uid, name)`` with the dotted `path` and the `kind` as data: every attrs
+        field (``field``, ``slot``; `input` False where it is not an input, `units` when declared),
+        every property (``property``), every declaration (``signal``, ``unknown``, ``equation``,
+        ``limit``, ``objective``, ``integrator``, ``procedure``), and the axes (``axis``, keyed
+        ``(None, name)``). An object with two holders is one node, named by its shortest path.
+
+        Edges go the way values flow (what is read -> the code that reads it, the code -> what it
+        writes; an integrator -> its axis, ``along``), keyed ``(kind, source)``:
+
+        - ``declared``: the declarations' paths (signals, unknowns, equations, limits, objectives,
+          integrators) and, given a `problem`, the ``vars=`` / ``obj=`` / ``zeros=`` of its call;
+        - ``spec``: what a getter or procedure states (``reads=``, ``writes=``);
+        - ``static``: what the inspector read in its source (engforge.inspection);
+        - ``observed``: what a run saw (`problem`: an observed Problem, its Result, or an
+          Observation), with the engine's writers and the ``within`` edges;
+        - ``assumed``: the stance. ``pessimistic`` (default) assumes that a function the inspector
+          cannot follow reads every attribute the root reaches and the clock (each of them ->
+          ``<everything>`` -> the function), and, a procedure, writes every field (the procedure ->
+          ``<every field>`` -> each field); a statement does not narrow that until a run confirms
+          it. ``optimistic`` assumes nothing.
+
+        Nothing in it changes a solved value: it is evidence (design 5.11)."""
+        from engforge.binding import SKIPPED_NAMES
+        from engforge.attr_dynamics import Time
+
+        if stance not in STANCES:
+            raise ValueError(f"stance={stance!r}: the map's stance is one of {STANCES}")
+        self.verify(root)  # every path declared or stated, on what the root holds now
+        m = nx.MultiDiGraph()
+        skipped = set(SKIPPED_NAMES)
+        attributes, fields, assumed = [], [], []
+
+        def axis(a):
+            node = (None, a.name)
+            if node not in m:
+                m.add_node(node, path=a.name, kind="axis", units=getattr(a, "units", None))
+            return node
+
+        axis(Time)
+        kinds = {"var": "unknown", "eq": "equation", "ineq": "limit", "obj": "objective"}
+        held = []  # (component, uid, its declarations): the edges go in once every node is
         for prefix, comp in self.walk(root):
-            sch = self.schema(type(comp))
-            for nm in (set(sch.properties) | set(sch.fields)) - set(skipa_attr_names):
-                nodes[f"{prefix}{nm}"] = "property" if nm in sch.properties else "field"
-        return nodes
+            cls, u = type(comp), self.uid(comp)
+            sch = self.schema(cls)
+            decls = {}
+            decls.update({n: "signal" for n in sch.signals})
+            decls.update({n: kinds.get(s.slvtype, "unknown") for n, s in sch.solvers.items()})
+            decls.update({n: "integrator" for n in sch.integrators})
+            decls.update({n: "procedure" for n in sch.procedures})
+            for name, a in (attrs.fields_dict(cls) if attrs.has(cls) else {}).items():
+                if name in decls or name in skipped or name in sch.plots or name in sch.traces:
+                    continue
+                kind = "slot" if name in sch.slots else "field"
+                data = {"path": prefix + name, "kind": kind, "input": name in sch.fields or kind == "slot"}
+                units = (a.metadata or {}).get("units")
+                if units:
+                    data["units"] = units
+                m.add_node((u, name), **data)
+                attributes.append((u, name))
+                if kind == "field":
+                    fields.append((u, name))
+            for name, desc in sch.properties.items():
+                if name in skipped:
+                    continue
+                data = {"path": prefix + name, "kind": "property"}
+                if getattr(desc, "units", None):
+                    data["units"] = desc.units
+                m.add_node((u, name), **data)
+                attributes.append((u, name))
+            for name, kind in decls.items():
+                m.add_node((u, name), path=prefix + name, kind=kind)
+            for name, trn in sch.integrators.items():
+                if getattr(trn, "axis", None) is not None:
+                    m.add_edge((u, name), axis(trn.axis), key=("along", "declared"), kind="along", source="declared")
+            held.append((comp, u, decls))
+        for comp, u, decls in held:
+            # what the class layer holds: the names edges, the statements, the inspector's reading
+            cls = type(comp)
+            sch = self.schema(cls)
+            inspected = self.inspection(cls)
+            codes = [(("decl", cls, n), n) for n in decls] + [(("attr", cls, n), n) for n in sch.properties]
+            for code, name in codes:
+                if code not in self.G or (u, name) not in m:
+                    continue
+                for _, target, data in self.G.out_edges(code, data=True):
+                    kind, source = data.get("kind"), data.get("source")
+                    if kind not in ("read", "write") or source is None:
+                        continue
+                    if isinstance(target, tuple) and target[0] == "axis":
+                        found = [(None, target[1])]
+                        if found[0] not in m:
+                            m.add_node(found[0], path=target[1], kind="axis", units=self.G.nodes[target].get("units"))
+                    else:
+                        found = [(self.uid(o), n) for o, n in self._targets(comp, data["path"])]
+                    for node in found:
+                        if node not in m or node == (u, name):
+                            continue
+                        key = (kind, source)
+                        if kind == "read":
+                            m.add_edge(node, (u, name), key=key, kind=kind, source=source)
+                        else:
+                            m.add_edge((u, name), node, key=key, kind=kind, source=source)
+            for name, (kind, facts) in inspected.items():
+                if facts.flags and (u, name) in m:
+                    assumed.append(((u, name), kind))
+        if problem is not None:
+            self._map_problem(m, root, problem)
+        if stance == "pessimistic":
+            # what a run's checks confirmed of a statement stands (a card's `confirmed`). "Reads
+            # everything" and "writes every field" go through one node each, so the map grows with
+            # the model, not with the model times the functions it cannot follow
+            confirmed = getattr(problem, "confirmed", None) or {}
+            axes = [n for n, d in m.nodes(data=True) if d.get("kind") == "axis"]
+            everything, every_field = (None, "<everything>"), (None, "<every field>")
+            for code, kind in assumed:
+                parts = confirmed.get(code, ())
+                if "reads" not in parts:
+                    if everything not in m:
+                        m.add_node(everything, path="<everything>", kind="assumed")
+                        for node in attributes + axes:
+                            m.add_edge(node, everything, key=("read", "assumed"), kind="read", source="assumed")
+                    m.add_edge(everything, code, key=("read", "assumed"), kind="read", source="assumed")
+                if kind == "procedure" and "writes" not in parts:
+                    if every_field not in m:
+                        m.add_node(every_field, path="<every field>", kind="assumed")
+                        for node in fields:
+                            m.add_edge(every_field, node, key=("write", "assumed"), kind="write", source="assumed")
+                    m.add_edge(code, every_field, key=("write", "assumed"), kind="write", source="assumed")
+        return m
+
+    def _targets(self, obj, path) -> list:
+        """``(object, name)`` of what `path` names from `obj` now: through the components in its
+        slots, a collection's member by its key or every member; nothing through an empty slot"""
+        head, _, rest = path.partition(".")
+        cls = type(obj)
+        sch = self.schema(cls)
+        if is_collection(obj) and sch.named(head) is None:
+            keyed = {str(k): member for k, member in member_items(obj)}
+            if rest and head in keyed:
+                return self._targets(keyed[head], rest)
+            return [t for member in keyed.values() for t in self._targets(member, path)]
+        if not rest:
+            fields = attrs.fields_dict(cls) if attrs.has(cls) else {}
+            return [(obj, head)] if head in fields or head in sch.properties else []
+        child = obj.__dict__.get(head) if head in sch.slots else None
+        return self._targets(child, rest) if child is not None else []
+
+    def _map_problem(self, m, root, problem):
+        """into the map `m` of `root`: what `problem` saw when it ran observed (an observed Problem,
+        its Result, or an Observation), and the unknowns, objective and equations its call named
+        (``vars=``, ``obj=``, ``zeros=``) as declared nodes of the root"""
+        from engforge.observation import Observation, observed_map
+        from engforge.expressions import parse, split_top
+
+        if isinstance(problem, Observation):
+            observation, given = problem, {}
+        else:
+            result = problem if hasattr(problem, "observation") else getattr(problem, "result", None)
+            observation = getattr(result, "observation", None)
+            given = getattr(problem, "_given", None) or {}
+        if observation is not None:
+            seen = observed_map(root, observation)
+            for node, data in seen.nodes(data=True):
+                if node not in m:
+                    m.add_node(node, **data)
+            for a, b, key, data in seen.edges(keys=True, data=True):
+                m.add_edge(a, b, key=key, **data)
+        u = self.uid(root)
+        for option, kind in (("vars", "unknown"), ("obj", "objective"), ("zeros", "equation")):
+            text = given.get(option)
+            if not text:
+                continue
+            if isinstance(text, (list, tuple)):
+                items = list(text)
+            else:
+                items = text.split(",") if option == "vars" else split_top(text)
+            node = (u, f"{option}=")
+            m.add_node(node, path=f"{option}=", kind=kind, text=", ".join(str(i) for i in items))
+            for item in items:
+                if not isinstance(item, str) or not item.strip():
+                    continue
+                if option == "vars":
+                    paths = [item.strip()]
+                else:
+                    try:
+                        paths = parse(item.strip()).paths
+                    except Exception:
+                        continue
+                for path in paths:
+                    for obj, name in self._targets(root, path):
+                        target = (self.uid(obj), name)
+                        if target not in m:
+                            continue
+                        if option == "vars":
+                            m.add_edge(node, target, key=("write", "declared"), kind="write", source="declared")
+                        else:
+                            m.add_edge(target, node, key=("read", "declared"), kind="read", source="declared")
 
     def _resolve_on(self, obj, path, fan=False, held=False, building=False) -> list:
         """what `path` names on the object `obj`, through the components its slots hold: like
@@ -1515,7 +1855,29 @@ class ProblemGraph:
                 if problem:
                     lines.append(f"{cls.__name__}.{decl}: {role} {path!r}: {problem}")
                     break
-        return lines + self._unit_lines(obj, sch.declarations()) + sch.conflicts
+        return lines + self._unit_lines(obj, sch.declarations()) + self._statement_lines(obj) + sch.conflicts
+
+    def _statement_lines(self, obj) -> list:
+        """the paths the getters and procedures of the object's class state they read and write
+        (``reads=`` / ``writes=``) checked against what it holds: one that names nothing, or a stated
+        write of a property, is refused. A path may fan out over a collection's members."""
+        cls = type(obj)
+        lines = []
+        for name, _, reads, writes in self.schema(cls).statements():
+            for role, paths in (("reads", reads), ("writes", writes)):
+                for path in paths or ():
+                    for out in self._resolve_on(obj, path):
+                        if isinstance(out, Missing):
+                            if role == "reads" and _reads_clock(path):
+                                continue  # a read of the time axis (the clock)
+                            problem = out.reason
+                        elif role == "writes" and out.kind == "property":
+                            problem = _WRITES_PROPERTY
+                        else:
+                            continue
+                        lines.append(f"{cls.__name__}.{name}: {role} {path!r}: {problem}")
+                        break
+        return lines
 
     def verify(self, root=None):
         """verify the classes registered since the last call (their class layer and findings).
@@ -1544,14 +1906,36 @@ class ProblemGraph:
         self.verified = not (self.pending or self.findings or self.unknowns)
 
     def report(self, root=None) -> str:
-        """a readable summary: the classes and what is unverified, or what a root reaches"""
+        """a readable summary: the classes and what is unverified; or what a root reaches, and the
+        getters and procedures the map cannot follow, each with its reasons, where, and the
+        decorator that states what it touches"""
         if root is not None:
-            nodes = self.map(root)
-            nf = sum(1 for k in nodes.values() if k == "field")
-            return (
+            from engforge import inspection
+
+            m = self.map(root, stance="optimistic")
+            kinds = [d["kind"] for _, d in m.nodes(data=True)]
+            lines = [
                 f"ProblemGraph[{getattr(root, 'classname', root)}]: "
-                f"{nf} fields, {len(nodes) - nf} properties"
-            )
+                f"{kinds.count('field')} fields, {kinds.count('property')} properties"
+            ]
+            seen = set()
+            for _, comp in self.walk(root):
+                cls = type(comp)
+                if cls in seen:
+                    continue
+                seen.add(cls)
+                for name, (kind, facts) in self.inspection(cls).items():
+                    if not facts.flags:
+                        continue
+                    reads, writes = inspection.stated(cls, name, kind)
+                    status = "specified, unconfirmed" if reads or writes else "flagged"
+                    first = facts.flags[0]
+                    codes = ", ".join(dict.fromkeys(f.code for f in facts.flags))
+                    lines.append(
+                        f"  {status}: {cls.__name__}.{name} ({kind}): {codes} at {first.file}:"
+                        f"{first.line}: {first.detail} -> {inspection.decorator_for(kind)}"
+                    )
+            return "\n".join(lines)
         lines = [repr(self)]
         for found in self.findings.values():
             lines += [f"  invalid: {line}" for line in found]

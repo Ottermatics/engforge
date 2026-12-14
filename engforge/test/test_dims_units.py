@@ -17,6 +17,20 @@ from engforge.properties import system_property, solver_cached, instance_cached
 X = Dim.define_axis("x_surface_test", units="m")
 
 
+def setUpModule():
+    # the cache audit recomputes on every hit; a test here counts getter calls, so run with it off
+    from engforge.audit import audit
+
+    audit(False)
+
+
+def tearDownModule():
+    from engforge.audit import audit
+    from engforge.properties import CACHE_AUDIT
+
+    audit(CACHE_AUDIT)
+
+
 @forge
 class Mover(System):
     x: float = field(default=0.0)

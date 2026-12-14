@@ -482,5 +482,89 @@ class TestCollectionTargets(unittest.TestCase):
         self.assertEqual([l.dP for b in p.banks.data.values() for l in b.data.values()], [9.0, 9.0])
 
 
+import math
+
+
+@forge
+class Spiral(System):
+    """an under-damped (complex-eigenvalue) coupled loop: a Jacobi map with spectral radius R < 1
+    whose max-abs per-pass change oscillates as it contracts (review of H2)"""
+
+    x: float = field(default=0.0)
+    y: float = field(default=0.0)
+    R: float = field(default=0.95)
+    th: float = field(default=math.radians(5.0))
+
+    @Solver.procedure
+    def step(self):
+        xo, yo = self.x, self.y
+        self.x = self.R * math.cos(self.th) * xo - self.R * math.sin(self.th) * yo + 1.0
+        self.y = self.R * math.sin(self.th) * xo + self.R * math.cos(self.th) * yo + 1.0
+
+
+def _spiral_fixed_point(R, th):
+    a, b = 1 - R * math.cos(th), R * math.sin(th)
+    det = a * a + b * b
+    return ((a - b) / det, (b + a) / det)
+
+
+class TestSettleContraction(unittest.TestCase):
+    """C1 settle (review of H2): a provably-contracting loop is iterated to its fixed point even
+    when its change oscillates; a diverging loop still raises (and does not return a wrong value)"""
+
+    def test_underdamped_loop_converges(self):
+        for R, deg in [(0.9, 10.0), (0.95, 5.0), (0.95, 20.0), (0.99, 10.0)]:
+            with self.subTest(R=R, deg=deg):
+                th = math.radians(deg)
+                xs, ys = _spiral_fixed_point(R, th)
+                row = Spiral(R=R, th=th).eval()().dataframe.iloc[-1]
+                self.assertAlmostEqual(row["x"], xs, places=6)
+                self.assertAlmostEqual(row["y"], ys, places=6)
+
+    def test_diverging_loop_raises(self):
+        with self.assertRaises(IllegalArgument):
+            Spiral(R=1.05, th=math.radians(10.0)).eval()()
+
+
+@forge
+class Unbounded(System):
+    """a single-unknown objective with no finite optimum (minimize -x): the gradient-free solver
+    must report failure, not a meaningless huge x with success (review of H2)"""
+
+    x: float = field(default=0.0)
+    xv = Solver.declare_var("x")  # no bounds
+    best = Solver.objective("f", kind="min")
+
+    @system_property
+    def f(self) -> float:
+        return -self.x
+
+
+@forge
+class Bounded1D(System):
+    """a single-unknown smooth objective with an interior minimum at x=3 (the gradient-free path's
+    intended use): it converges"""
+
+    x: float = field(default=0.0)
+    xv = Solver.declare_var("x")
+    best = Solver.objective("f", kind="min")
+
+    @system_property
+    def f(self) -> float:
+        return (self.x - 3.0) ** 2
+
+
+class TestObjectiveSolverH2(unittest.TestCase):
+    def test_unbounded_objective_does_not_report_success(self):
+        # the override no longer force-flips a budget-exhausted (non-converged) run to success
+        with self.assertRaises(Exception):
+            Unbounded().solve(opt_fail=True)()
+
+    def test_bounded_objective_still_converges(self):
+        s = Bounded1D()
+        s.solve(opt_fail=True)()
+        self.assertAlmostEqual(s.x, 3.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

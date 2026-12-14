@@ -110,7 +110,9 @@ class SolverMixin(SolveableMixin):
     # Verbs: eval, solve, search and simulate. Each builds a `Problem` and runs
     # nothing; the problem is called, stepped or opened. Run inside another problem (e.g. from a procedure)
     # it has its own selection and Result, and what it keeps belongs to the enclosing problem.
-    def eval(self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, **kwargs) -> "Problem":
+    def eval(
+        self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, observe=None, **kwargs
+    ) -> "Problem":
         """build the problem that sets the inputs, runs the signals and procedures and records a
         row, once per point of the input matrix. No solver. Call it to run it: ``s.eval(x=1)()``.
 
@@ -119,6 +121,8 @@ class SolverMixin(SolveableMixin):
         :param carry: each point starts from what the previous point left (default True); else from
             the state the run started with
         :param sequence: override rows crossed innermost
+        :param observe: observe each run (every verb takes it): the `Result` holds what was written
+            and read, by which code (``result.observation``), and its map (``result.map``)
         :param kwargs: inputs, the selection (``combos``, ``ign_combos``, ``only_combos``,
             ``activate``, ``deactivate``: which signals and procedures are on), ``save_mode``.
             A solver option raises: use `solve`.
@@ -135,10 +139,14 @@ class SolverMixin(SolveableMixin):
             )
         if bad:
             raise IllegalArgument(f"eval does not solve: {bad} configure a solver, use solve()")
-        return Problem(self, "eval", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift)
+        return Problem(
+            self, "eval", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift,
+            observe=observe,
+        )
 
     def solve(
-        self, inputs=None, *, revert=False, carry=True, scope=None, config=None, sequence=None, lift=None, **kwargs
+        self, inputs=None, *, revert=False, carry=True, scope=None, config=None, sequence=None, lift=None,
+        observe=None, **kwargs
     ) -> "Problem":
         """build the problem that solves the selection at each point of the input matrix, applies
         the answer and records a row. Call it to run it: ``s.solve()()``. The answer stays on the
@@ -173,7 +181,10 @@ class SolverMixin(SolveableMixin):
             config = kwargs.pop("run_config", None)  # the same settings by the problem's name
         if config is not None:
             kwargs["run_config"] = config
-        return Problem(self, "solve", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift)
+        return Problem(
+            self, "solve", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift,
+            observe=observe,
+        )
 
     def search(self, inputs=None, *, config=None, **kwargs) -> "Problem":
         """build the problem that optimizes the selection globally (scipy differential evolution
@@ -207,6 +218,7 @@ class SolverMixin(SolveableMixin):
         sequence=None,
         lift=None,
         integrator=None,
+        observe=None,
         **kwargs,
     ) -> "Problem":
         """build the problem that marches the integrated states from the time the system reads
@@ -247,11 +259,22 @@ class SolverMixin(SolveableMixin):
             carry=carry,
             sequence=sequence,
             lift=lift,
+            observe=observe,
             args={"dt": dt, "endtime": endtime, "time": time, "integrator": integrator},
             dxdt=True,
             run_solver=run_solver,
             min_kw=min_kw,
         )
+
+    def jacobian(self, of=None, wrt=None, step=None, **selection):
+        """the Jacobian (`Problem.jacobian`) of the problem ``solve(**selection)`` builds: `of`
+        against `wrt` at the system's state now, on an evaluation of its own. It changes nothing."""
+        return self.solve(**selection).jacobian(of=of, wrt=wrt, step=step)
+
+    def card(self, stance="pessimistic", nudges=True, **selection):
+        """the card (`Problem.card`) of the problem ``solve(**selection)`` builds: ``print(
+        system.card(combos="design"))``. It changes nothing."""
+        return self.solve(**selection).card(stance=stance, nudges=nudges)
 
     def execute(self, **kw):
         """Solves the system's system of constraints and integrates transients if any exist. A point

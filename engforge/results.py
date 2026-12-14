@@ -152,6 +152,10 @@ class Result(Mapping):
         self.name = None
         self.cases: list = []
         self.exporters: list = []  # attached ResultExporter instances (optional)
+        #: a run observed (a verb's ``observe=True``): what it wrote and read and by which code
+        #: (engforge.observation.Observation); `map` is made from it when first read
+        self.observation = None
+        self._map = None
 
     def new_case(self, inputs: dict = None) -> Case:
         case = Case(inputs)
@@ -180,6 +184,27 @@ class Result(Mapping):
                     f"result exporter {getattr(ex, 'name', ex)!r} failed: {e}"
                 )
         return out
+
+    @property
+    def map(self):
+        """the map of what an observed run saw (a verb's ``observe=True``): a networkx.MultiDiGraph
+        made from `observation` when first read, and kept (engforge.observation.observed_map); None
+        when the run was not observed"""
+        if self._map is None and self.observation is not None:
+            from engforge.observation import observed_map
+
+            self._map = observed_map(self.system, self.observation)
+        return self._map
+
+    @property
+    def profile(self):
+        """what an observed run's getters cost and what each caching rule would have done
+        (engforge.profiling.Profile), made when first read; None when the run was not observed"""
+        if self.__dict__.get("_profile") is None and self.observation is not None:
+            from engforge.profiling import make_profile
+
+            self.__dict__["_profile"] = make_profile(self)
+        return self.__dict__.get("_profile")
 
     # --- dataframe over all cases --------------------------------------------
     @property

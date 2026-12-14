@@ -443,5 +443,44 @@ def tearDownModule():
         graph.forget(cls)
 
 
+@forge
+class Conditioned(System):
+    """q = (d - 4 c)^2: the best d is 4 c"""
+
+    d: float = field(default=0.0)
+    c: float = field(default=1.0)
+    dv = Solver.declare_var("d", combos="opt")
+    dv.add_var_constraint(-99.0, "min", combos="opt")
+    dv.add_var_constraint(99.0, "max", combos="opt")
+
+    @system_property
+    def q(self) -> float:
+        return (self.d - 4.0 * self.c) ** 2
+
+
+class TestChildConditions(unittest.TestCase):
+    """a child that sets an input of its parent's step (the deep-nesting case): a child that
+    reverts leaves only its Result, so its input is gone before the parent reads; a kept child's
+    input belongs to the step, and a child's value read by name is the child's"""
+
+    def test_a_reverting_childs_input_is_gone_before_the_parent_reads(self):
+        m = Conditioned()
+        with m.solve(vars="d", obj="q", combos="opt") as pb:
+            pb.eval(c=3.0, name="sub")  # eval reverts: c is 1 again when q is read
+        self.assertAlmostEqual(m.d, 4.0, places=4)
+
+    def test_a_kept_childs_input_is_the_steps(self):
+        m = Conditioned()
+        with m.solve(vars="d", obj="q", combos="opt") as pb:
+            pb.eval(c=3.0, name="sub", revert=False)
+        self.assertAlmostEqual(m.d, 12.0, places=4)
+
+    def test_a_childs_value_read_by_name_is_the_childs(self):
+        m = Conditioned()
+        with m.solve(vars="d", obj="sub.q", combos="opt") as pb:
+            pb.eval(c=3.0, name="sub")
+        self.assertAlmostEqual(m.d, 12.0, places=4)
+
+
 if __name__ == "__main__":
     unittest.main()

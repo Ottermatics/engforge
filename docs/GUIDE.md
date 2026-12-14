@@ -2,7 +2,8 @@
 
 This guide covers the mechanics of running a model: the verbs, the problems they build and what a
 run leaves on the system, expressions, procedures, the input matrix, what a run returns, how rows
-are recorded, a diagram of the problem, and the command-line entry point. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
+are recorded, transients and their axes, units, the problem map, responses and the card, the cache
+audit, a diagram of the problem, and the command-line entry point. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
 the [examples](../examples) folder; for the ideas designed but not built yet, [IDEAS.md](IDEAS.md).
 
 ## The verbs
@@ -197,13 +198,17 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
   (`examples/ready/spool.py` off-design, `examples/ready/fixed_point.py`).
 - **A single-unknown smooth objective with no constraints** is solved gradient-free (Nelder-Mead),
   which reaches a flat optimum that a finite-difference gradient floors short of
-  (`examples/ready/multipoint.py`).
+  (`examples/ready/multipoint.py`). It is a *local* search from the state the solve opens from: on a
+  multi-modal objective it finds the nearest optimum, not the global one, and started on a flat
+  plateau it stays there — give a `search` (differential evolution) when the global optimum is
+  wanted. A run that exhausts its budget without converging (an objective with no finite optimum)
+  reports failure, not a point.
 - **Otherwise** — an objective with constraints, several unknowns, or an explicit `method=` — it is
   a constrained minimization (SLSQP); `search` is differential evolution over the bounds.
 
-A root that does not converge falls back to the minimizer. A system with more than one root reaches
-the one nearest the state the solve opens from, so a warm start or a physical initial guess selects
-the branch.
+A root that does not converge falls back to the minimizer. A system with more than one root, or a
+local optimizer with more than one optimum, reaches the one nearest the state the solve opens from,
+so a warm start or a physical initial guess selects the branch.
 
 **Problems nest.** A problem run while another is open (from a procedure, or in the block of a
 `with`) has its own selection and `Result`, and the outer problem resumes when it returns.
@@ -246,6 +251,12 @@ pass, a rate evaluation or the refresh after a revert:
   verb and its place, `simulate0`); `child.result` is its last run. A verb called on the system
   inside the block builds a free problem that nobody runs: it warns, and says to call the verb on
   the open problem.
+
+  A child that reverts (an `eval`, by default) leaves only its `Result`: the inputs it was given
+  are put back when it ends, so they are gone before its parent reads anything. To have a child set
+  the condition its parent evaluates at, keep it (`pb.eval(c=3.0, name="sub", revert=False)`: what
+  it keeps belongs to the step), or read the child's own value by name (`obj="sub.q"`: the value the
+  child recorded at its condition).
 
   **Lifting a child's unknown** (`lift="path"` on the child verb) makes that unknown the enclosing
   solve's, not the child's: the solve carries one value per child and applies it to the field just
@@ -417,10 +428,11 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
   when they run again from the same inputs. The engine checks it: a second pass of signals and
   procedures must change nothing. If it does, the engine warns once, naming the fields, and repeats
   passes. A **coupled loop** — signals feeding each other toward a fixed point (`examples/ready/
-  fixed_point.py`) — is iterated until the change comes to rest, as long as it keeps shrinking (a
-  contraction); the engine does not give up at a fixed pass count. A change that does **not** shrink
-  — a procedure that reads what runs after it and never repeats, or one that marches a kept transient
-  further every pass — is not a loop and raises. The check sees fields only: keep what a
+  fixed_point.py`) — is iterated until the change comes to rest, as long as its envelope keeps
+  shrinking (a contraction); the engine does not give up at a fixed pass count, and an under-damped
+  loop whose change oscillates as it decays is judged over a window of passes, not one. A change
+  that does **not** shrink over that window — a procedure that reads what runs after it and never
+  repeats, or one that marches a kept transient further every pass — is not a contraction and raises. The check sees fields only: keep what a
   procedure computes in fields, or compute it when it is read; a plain attribute (any `_name` is
   one) is not checked. When a solve fails, the last x it tried are checked too, so a read-ahead that
   shows only there is reported and the solve is made again repeating passes.
@@ -553,6 +565,148 @@ put in a slot there is marched from there on).
 
 Make a variable a dynamic state with `Time.integrate(var, rate)`.
 
+**The integrator.** `simulate(..., integrator=)` picks scipy's stepper: None is RK45; a name
+(`"RK23"`, `"DOP853"`, `"Radau"`, `"BDF"`, `"LSODA"` — the last three for stiff models) or a dict
+`{"method": ..., "rtol": ..., "atol": ..., "max_step": ...}`. An unknown name or key is refused
+when the problem is built.
+
+**Axes.** `Time` is the axis a transient marches: `Dim.define_axis("time", units="s")`. An
+integrator declared on another scalar axis (`Years = Dim.define_axis("years", units="yr")`;
+`Years.integrate("capital", "growth")`) is marched the same way; one simulate marches one axis, and
+integrators spanning two are refused.
+
+**State-space components.** A component with matrices (`dynamic_state_vars`, `dynamic_input_vars`,
+`dynamic_output_vars` and its A, B, C, D) takes `DynamicsMixin`: `class Plant(Component,
+DynamicsMixin)`. A class that lists dynamic variables without the mixin is refused when it is
+made. Its declared outputs are written at each output time from the state at that time.
+
+## Units
+
+`field(units="m")` and `@system_property(units="m/s")` declare the unit of a value. The engine
+checks the couplings its declarations make where *both* ends declare a unit, when an object is built
+and when a problem starts: a signal's source and each target, an equation's two sides when each is a
+single path, and an integrator's state against its rate times the axis unit (`[x] = [v]·[s]`). A
+mismatch is a `SchemaError` naming both ends and their units; nothing converts (`mm` against `m`
+is a mismatch). A value with no unit declared is never checked.
+
+```python
+x: float = field(default=0.0, units="m")
+v: float = field(default=0.0, units="m/s")
+move = Time.integrate("x", "v")            # checked: [m] = [m/s]·[s]
+```
+
+`result.units` maps each recorded column to the unit declared on it, and `result.dataframe` carries
+that mapping in `df.attrs["units"]`.
+
+## The problem map
+
+The map says which values each piece of the model reads and writes, and how that is known. It is
+advisory: nothing in it changes how a problem is solved or what a row records.
+
+**Observing a run.** Every verb takes `observe=True`: `res = s.eval(observe=True)()`. The run is
+recorded as it happens: every field write with the code that made it (a procedure, step code, a
+signal, a getter, the loop body, or the engine: the solver, the integrator, an input point, a lifted
+unknown, a child), same-value writes included; every read of a property and what read it; every
+getter call with its value and time. `res.observation` holds those records, and `res.map` (made
+when first read) draws them. `with graph.observe() as obs:` observes any block. Observing changes no
+value; off, it costs one bool test per field write and nothing per read. A put-back is not recorded
+as a write. In-place changes of a list, dict or array, values kept outside fields and C code are not
+seen, nor is an engine write of an unchanged value. `observe` is a verb option like `revert` and
+`carry`: a model with a field named `observe` gives that field in `inputs={"observe": ...}`.
+
+**What the source says.** `graph.inspection(cls)` reads each getter and procedure of a class with
+Python's `ast`. A function is *covered* when every use of its object, and of every value taken from
+it, is one the reader knows: `self.a` read or written, a chain through the components in its slots
+(`self.comp.b`), a value read off a field used in arithmetic or passed to a function known to leave
+its arguments alone (builtins, `math`, numpy but its in-place functions), a method of it known not to
+change it (`self.table.get(k)`), a call to another method or plain property of the same object (the
+caller is covered only if what it calls is). Anything else is *flagged* with a reason and never
+guessed: `alias`, `iteration`, `computed`, `escape`, `slot-call`, `unknown-call`, `closure`,
+`super`, `in-place`, `no-source`. The first time a class is inspected, one `MapWarning` lists its
+flagged functions, where, and the decorator that states what each touches:
+
+```python
+@system_property(reads=["a", "comp.x"])     # a getter the reader cannot follow
+def odd(self) -> float: ...
+
+@Solver.procedure(reads=["a"], writes=["b"])
+def stash(self): ...
+```
+
+A stated path that names nothing, or a stated write of a property, is refused when a problem
+starts; a path may fan out over a collection's members, and `reads=["time"]` states a read of the
+clock.
+
+**The map.** `graph.map(root, problem=None, stance="pessimistic")` is a `networkx.MultiDiGraph` of
+everything `root` reaches: a node per field, slot, property, declaration (signal, unknown, equation,
+limit, objective, integrator, procedure) and axis, keyed `(uid, name)` with its dotted `path`, its
+`kind` and its `units`. Edges go the way values flow, keyed `(kind, source)`: `declared` (the
+declarations), `spec` (the statements), `static` (the source, covered or not), `observed` (from
+`problem`: an observed problem, its `Result`, or a card), and `assumed`. The stance says what a
+flagged function is assumed to touch: `pessimistic` assumes it reads every attribute and the clock
+(through a node `<everything>`) and, a procedure, writes every field (through `<every field>`),
+until a card confirms its statement; `optimistic` assumes nothing. `graph.report(root)` lists what
+the map cannot follow. `system.xdsm(path, map=graph.map(system, stance="optimistic"), **selection)`
+draws the map's procedure edges, getter reads and integrator couplings on the diagram.
+
+## Responses and the card
+
+`pb.jacobian(of=None, wrt=None, step=None)` (and `system.jacobian(of=, wrt=, **selection)`)
+differences `of` against `wrt` at the system's state now, by `scipy.optimize.approx_fprime` with a
+step relative to each input, on an evaluation of its own: each nudge is written, the system brought
+up to date, `of` read and everything put back; the problem itself does not run. By default `of` is
+the problem's equations, limits and objective and `wrt` its unknowns. It returns a DataFrame (rows
+`of`, columns `wrt`); `df.attrs["skipped"]` lists, under `wrt`, the inputs that are not real numbers
+(a string, a component; an int held by a field declared `float` is still differenced), under `of`
+the outputs that are not numbers, and under `driven` the inputs a signal or procedure overwrites in
+the settle, whose column is therefore zero. Taken inside the problem's own `with` block, it reads
+the open problem's unknowns.
+
+`print(pb.card())` (and `system.card(**selection)`) is one observed evaluation of the problem and
+the nudges of its unknowns, read as its structure and its findings:
+
+```
+Spool   solve(combos='offdesign')   2 unknowns, 2 equations, DOF 0, rank 2
+unknowns   N, W
+equations  continuity, shaft
+              N  W
+  continuity  x  x
+  shaft       x  x
+block 1    continuity, shaft <- N, W
+derivatives 3 evaluations taken; the response pattern needs 3
+loops      none
+...
+```
+
+The card holds the degrees of freedom, the structural rank (a maximum matching of the response
+pattern), the smallest blocks in the order they can be solved, how many evaluations the response
+pattern needs for its derivatives, the loops of the map (the strongly connected parts, an
+integrator's rate → state edge left out), who writes what, each function covered, flagged or
+specified, and findings in plain sentences: an unknown nothing responds to, an equation no unknown
+moves, more unknowns than equations, two writers of one field, an unknown a signal overwrites, a
+getter that writes, a loop. It checks statements: a getter's `reads=` by calling it alone with each
+real-number field outside them nudged, and against the source (a path the inspector provably reads,
+outside `reads=`, is a contradiction the nudge may miss); a procedure's `writes=` against what it was
+seen writing. A statement the checks found true stands in `graph.map(root, problem=card)`; a
+contradicted one does not (it stays assumed under the pessimistic stance). The card changes
+nothing — the state a signal settles on entry is put back too.
+
+## The cache audit and the profile
+
+`ENGFORGE_CACHE_AUDIT=1` (read when engforge is imported; `engforge.audit.audit(True)` turns it on
+in a session) makes every cache hit of a `cached_system_property` or `solver_cached` getter
+recompute its value in a scope that is put back and compare: a value the cache served stale is a
+`CacheAuditError`, raised when the problem ends (at once outside a problem). NaN equals NaN; a
+getter that writes behaves the same with the audit on. Off, a hit costs what it costs.
+
+`res.profile` of an observed run lists each getter's calls and time, and replays the run under three
+caching rules, every getter treated as cached: the engine's own (a value is current while nothing
+its object reaches is written) and the map's under each stance (while nothing the getter depends on
+there is written): how many calls each would recompute, how many values it would hold, and how many
+times it would serve a value that differs from the one computed. Beside them: the settle passes run
+against the passes the dependency order needs, the cost of a cache hit measured in the run, and the
+getters cheaper than a hit.
+
 ## A diagram of the problem (XDSM)
 
 `system.xdsm(path=None, **selection)` returns the XDSM of the problem a selection builds, as an
@@ -568,7 +722,8 @@ An objective makes the driver an optimizer, equations alone a solver; a list amo
 the sweep around it. Each component that owns an unknown, an equation, a limit, an objective or a
 signal end is a function, and so is each selected procedure; an objective or an equation written
 as an expression is drawn from each component whose value it reads. What a getter reads and what
-a procedure writes are not declared, so those edges are not drawn.
+a procedure writes are not declared: they are drawn when a map is given (`map=`, see "The problem
+map").
 
 ## Command line
 
@@ -601,4 +756,9 @@ The newer names import from their modules:
 from engforge.results import Result, Case
 from engforge.inputs import count_points
 from engforge.run_config import RunConfig
+from engforge.dims import Dim
+from engforge.problem_graph import graph          # graph.map, graph.observe, graph.inspection
+from engforge.inspection import MapWarning
+from engforge.card import Card
+from engforge.audit import audit, CacheAuditError
 ```

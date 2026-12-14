@@ -9,10 +9,13 @@ Like typical python properties, normal functions are embelished with additional 
 """
 
 import os
+import sys
 from engforge.logging import LoggingMixin
 from engforge.typing import TABLE_TYPES
 
 IS_BUILD = os.environ.get("SPHINX_BUILD", "false").strip().lower() == "true"
+#: ``ENGFORGE_CACHE_AUDIT=1``: every cache hit also recomputes and compares (engforge.audit)
+CACHE_AUDIT = os.environ.get("ENGFORGE_CACHE_AUDIT", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 class PropertyLog(LoggingMixin):
@@ -29,13 +32,16 @@ def _as_paths(value):
     iterable of strings; None when nothing is stated"""
     if value is None:
         return None
-    items = value.split(",") if isinstance(value, str) else list(value)
+    given_as_text = isinstance(value, str)
+    items = value.split(",") if given_as_text else list(value)
     out = []
     for item in items:
         if not isinstance(item, str):
             raise TypeError(f"reads= and writes= take paths (strings), got {item!r}")
         if item.strip():
             out.append(item.strip())
+        elif not given_as_text:  # (a comma string may end in a comma; a listed path is meant)
+            raise ValueError(f"reads= and writes= take paths: {item!r} names nothing")
     return tuple(out)
 
 
@@ -61,6 +67,13 @@ class engforge_prop:
     must_return = False
     #: the paths the getter reads, as stated (``reads=``); evidence for the problem map
     reads = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # a property type made while a run is observed has its reads marked too
+        observation = sys.modules.get("engforge.observation")
+        if observation is not None:
+            observation.class_made(cls)
 
     def __init__(self, fget=None, fset=None, fdel=None, *args, **kwargs):
         """call with the function you want to wrap in a decorator"""
@@ -448,6 +461,12 @@ class instance_cached(cache_prop):
             val = self.fget(instance)  # default!
         setattr(instance, self.private_var, val)
         return val
+
+
+if CACHE_AUDIT:  # (after the cached getters: engforge.audit swaps their read)
+    from engforge.audit import audit as _audit
+
+    _audit(True)
 
 
 # #TODO: make a `solver_context` that exposes a ray python remote funciton with wait & other provisions... add to a call graph and optimize later
