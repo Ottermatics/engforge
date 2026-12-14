@@ -1,6 +1,6 @@
-"""Source inspection (Phase D1, D2): what a getter or a procedure reads, writes and calls on its own
+"""Source inspection: what a getter or a procedure reads, writes and calls on its own
 object, read off its source by the narrow rule; everything else flagged with a reason, never guessed
-(attempt1's families: local aliases, loops over members, access by name or storage, the object
+(the families it flags: local aliases, loops over members, access by name or storage, the object
 handed on, memoised helpers, in-place library calls); one alert per class."""
 
 import functools

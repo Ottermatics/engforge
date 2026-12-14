@@ -1,4 +1,4 @@
-"""Observation (Phase C): inside `graph.observe()` (or a verb run with ``observe=True``) every field
+"""Observation: inside `graph.observe()` (or a verb run with ``observe=True``) every field
 write is recorded against the code that made it (a procedure, step code, a signal, a getter, the loop
 body, or the engine: the solver, the integrator, an input point, a lifted unknown, a child problem),
 same-value writes included, and every property read under a mark is recorded against its reader (a
@@ -553,16 +553,16 @@ def chain(n, decorator):
     return forge(ns["Chain"])
 
 
-class TestReviewOfC(unittest.TestCase, Clean):
-    """the Phase C critics' findings (round 1)"""
+class TestObservationEdgeCases(unittest.TestCase, Clean):
+    """observation edge cases: engine reads/writes, foreign objects, getter depth, descriptor restoration"""
 
-    def test_engine_registries_are_not_model_reads(self):  # F1
+    def test_engine_registries_are_not_model_reads(self):
         with graph.observe() as obs:
             Nest().eval(combos="outer")()
         names = {name for (m, o, name) in obs.reads}
         self.assertFalse(names & {"signals", "solvers", "transients", "run_id", "converged"}, names)
 
-    def test_engine_writers_keep_their_level(self):  # F3
+    def test_engine_writers_keep_their_level(self):
         m = NestOuter().solve(combos="outer", observe=True)().map
         at = {d["path"]: n for n, d in m.nodes(data=True)}
         outer, inner = at["<solver>"], at["<solver in inner_solve>"]
@@ -572,7 +572,7 @@ class TestReviewOfC(unittest.TestCase, Clean):
         self.assertTrue(m.has_edge(inner, at["inner_solve"], key=("within", "observed")))
         self.assertFalse(m.has_edge(outer, at["inner_solve"], key=("within", "observed")))
 
-    def test_foreign_objects_cost_nothing_and_change_no_graph(self):  # F4
+    def test_foreign_objects_cost_nothing_and_change_no_graph(self):
         result = UsesHelpers().eval(observe=True)()
         before = graph.G.number_of_nodes()
         m = result.map
@@ -581,7 +581,7 @@ class TestReviewOfC(unittest.TestCase, Clean):
         paths = {d["path"] for _, d in m.nodes(data=True)}
         self.assertTrue({"<Slotted>.twice", "<Dicty>.twice"} <= paths, paths)
 
-    def test_a_child_sees_its_lifted_unknown(self):  # F2
+    def test_a_child_sees_its_lifted_unknown(self):
         m = Mini()
         with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
             kids = [pb.eval(c=cval, name="runs", lift="g", observe=True) for cval in (1.0, 3.0)]
@@ -618,7 +618,7 @@ class TestReviewOfC(unittest.TestCase, Clean):
         m = Bag().eval(observe=True)().map
         self.assertIn("<Bag>", {d["path"] for n, d in m.nodes(data=True) if d["kind"] == "object"})
 
-    def test_observing_keeps_the_getter_depth(self):  # B1
+    def test_observing_keeps_the_getter_depth(self):
         for decorator, depth in (("system_property", 400), ("cached_system_property", 250)):
             with self.subTest(decorator):
                 Chain = chain(depth, decorator)

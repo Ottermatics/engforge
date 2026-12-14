@@ -1,4 +1,4 @@
-"""The problem card (design 5.6-5.9): one observed evaluation of a problem plus the nudges of its
+"""The problem card: one observed evaluation of a problem plus the nudges of its
 unknowns, read as its structure and its findings. Advisory: nothing here changes the system.
 
 - `responses`: the response pattern of a Jacobian (an entry counts when its relative effect
@@ -355,7 +355,7 @@ def _path_of(m, obj, name) -> str:
 
 
 def _check_statements(card, root, system, seen, statuses):
-    """the statements of the getters and procedures the system reaches, checked (design 5.7): a
+    """the statements of the getters and procedures the system reaches, checked: a
     getter's ``reads=`` by calling it alone with each float field the root reaches outside them
     nudged (a changed value is a finding); a procedure's ``writes=`` against what the observed
     evaluation saw it write (a write outside is a finding; a stated write never seen is listed). A

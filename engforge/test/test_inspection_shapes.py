@@ -1,8 +1,8 @@
-"""The inspector against the adversarial shapes of the Phase D review (critics' suite): 45 getters
-and procedures, each either COVERED with exactly the right reads and writes or FLAGGED, never
-covered with wrong or missing facts (the failure attempt1 died of); and the extra cases of that
-review (a wrapped helper, a memoised one, a descriptor, a class attribute that is state, a
-float-typed field written by item, a base class's constant that a held subclass makes a field)."""
+"""Inspector coverage on hard getter and procedure shapes: 45 of them, each either COVERED
+with exactly the right reads and writes or FLAGGED, never covered with wrong or missing facts;
+plus the odd shapes: a wrapped helper, a memoised one, a descriptor, a class attribute that is
+state, a float-typed field written by item, and a base class's constant that a held subclass
+makes a field."""
 
 import functools
 import os

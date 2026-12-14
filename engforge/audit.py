@@ -1,4 +1,4 @@
-"""The cache audit (design 5.10, the ledger's R4): with ``ENGFORGE_CACHE_AUDIT=1`` (read when engforge
+"""The cache audit: with ``ENGFORGE_CACHE_AUDIT=1`` (read when engforge
 is imported) or `audit(True)`, every hit of a cached getter (``cached_system_property``,
 ``solver_cached``) also recomputes the value and compares it with the one the cache served.
 

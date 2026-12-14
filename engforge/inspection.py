@@ -1,4 +1,4 @@
-"""Source inspection (design 5.5): what a getter or a procedure reads, writes and calls on its own
+"""Source inspection: what a getter or a procedure reads, writes and calls on its own
 object, read off its source with `ast` -- evidence for the problem map, never an authority.
 
 The narrow rule: a function is understood (covered) where every use of its object, and of every

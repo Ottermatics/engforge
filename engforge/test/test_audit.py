@@ -1,4 +1,4 @@
-"""The cache audit (Phase F1): with the switch on (``ENGFORGE_CACHE_AUDIT=1`` at import, or
+"""The cache audit: with the switch on (``ENGFORGE_CACHE_AUDIT=1`` at import, or
 `audit(True)`) every hit of a cached getter also recomputes its value in a put-back scope and
 compares: a stale value is collected on the problem and raised when it ends (outside a problem, at
 once). A getter that writes behaves the same with the switch on; NaN equals NaN. Off, nothing
@@ -178,7 +178,7 @@ class TestAudit(unittest.TestCase):
             self.assertFalse(hasattr(cls.__dict__["__get__"], "__wrapped__"))
 
     def test_audit_abstains_on_identity_equality_values(self):
-        # review of E/F (B1): a cached getter that returns a fresh object with no value equality
+        # a cached getter that returns a fresh object with no value equality
         # (an interp1d, a lambda) must not be called stale on every hit -- the audit cannot compare
         # two distinct instances, so it abstains
         from scipy.interpolate import interp1d
@@ -209,7 +209,7 @@ class TestAudit(unittest.TestCase):
         b.curve  # a hit outside a problem: must not raise either
 
     def test_audit_does_not_change_values_outside_a_problem(self):
-        # review of E/F (B2): the recompute of a writing cached getter read outside a problem is put
+        # the recompute of a writing cached getter read outside a problem is put
         # back, so the audit changes no value
         off = Writes()
         for _ in range(4):

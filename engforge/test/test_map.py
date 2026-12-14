@@ -1,4 +1,4 @@
-"""The problem map (Phase D3-D6): `graph.map(root, problem=None, stance="pessimistic")` is a
+"""The problem map: `graph.map(root, problem=None, stance="pessimistic")` is a
 networkx.MultiDiGraph of everything a root reaches -- attributes, declarations, procedures, the time
 axis -- with read and write edges, each keyed by where the fact came from: declared, spec (reads= /
 writes=), static (the inspector), observed (a run observed), assumed (the pessimistic stance)."""
@@ -254,7 +254,7 @@ class TestSpecRows(unittest.TestCase):
         finally:
             graph.forget(WritesProperty)
 
-    def test_a_stated_read_of_the_clock_is_accepted(self):  # (review of D: F6)
+    def test_a_stated_read_of_the_clock_is_accepted(self):
         @forge
         class Clocked(System):
             a: float = field(default=1.0)
@@ -269,7 +269,7 @@ class TestSpecRows(unittest.TestCase):
         model.eval()()
         self.assertTrue(has(m, "time", "g", "read", "spec"))
 
-    def test_an_empty_stated_path_is_refused(self):  # (review of D: F7)
+    def test_an_empty_stated_path_is_refused(self):
         with self.assertRaises(ValueError):
             system_property(reads=[""])
         self.assertEqual(system_property(reads="a, b ,").reads, ("a", "b"))  # a comma string's tail

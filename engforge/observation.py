@@ -1,5 +1,4 @@
-"""Observation: what one run wrote and read, and which code did it (the problem map's run facts,
-design 5.4).
+"""Observation: what one run wrote and read, and which code did it (the problem map's run facts).
 
 Inside ``with graph.observe() as obs:``, or a verb run with ``observe=True``, every field write the
 change hook sees is recorded against the innermost `Mark`: the code running. A mark is pushed where

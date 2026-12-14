@@ -255,23 +255,23 @@ MAX_PASSES = 10
 #: a coupled loop (signals feeding each other to a fixed point) is iterated up to this many passes
 #: before the problem gives up — far above MAX_PASSES, since a slow contraction needs many passes.
 #: A diverging or stuck loop is caught early by the window/blowup guards below, so this cap only
-#: bounds a loop that is still shrinking every window, i.e. converging but very slowly (C1, H2)
+#: bounds a loop that is still shrinking every window, i.e. converging but very slowly.
 SETTLE_PASSES = 25000
 
 #: a converging loop sets a new smallest change as its error envelope shrinks; an under-damped
 #: (complex-eigenvalue) one does so once per oscillation cycle, so the gap may rise for a run of
 #: passes between troughs. Only when no pass in this WINDOW sets a new minimum is the loop stuck
-#: (a non-deterministic procedure, or a genuinely diverging loop), and the problem raises (C1,
-#: review of H2: the window tolerates the inf-norm oscillation of a provably-contracting spiral)
+#: (a non-deterministic procedure, or a genuinely diverging loop), and the problem raises. The window tolerates the inf-norm
+#: oscillation of a provably-contracting spiral.
 SETTLE_STALL = 256
 
 #: and, independently, a gap that explodes past this multiple of its smallest-seen value is a
-#: diverging loop — raised at once rather than after the whole window (C1, H2)
+#: diverging loop — raised at once rather than after the whole window.
 SETTLE_BLOWUP = 1e9
 
 #: a root whose worst residual is below this is accepted as solved even if the least-squares status
 #: flag is not "success" (MINPACK can report no-progress while sitting on a linear system's root);
-#: a larger residual means it did not converge and the minimizer fallback runs (C2)
+#: a larger residual means it did not converge and the minimizer fallback runs.
 ROOT_ACCEPT = 1e-7
 
 #: default tolerance of a solve that runs inside another problem (see `Problem.__enter__`); tighter
@@ -2478,7 +2478,7 @@ class ProblemExec:
                         graph.pop_mark(mark)
             for child in sesh._children:
                 mark = graph.push_mark("child", child.name, child.system) if graph.observing else None
-                # C2-lift: the child sets the fields to its lifted values as it opens (inside its own
+                # lift: the child sets the fields to its lifted values as it opens (inside its own
                 # observation, when it observes: they are its run's input)
                 child._lifting = child._lift_refs
                 try:
@@ -2853,7 +2853,7 @@ class ProblemExec:
         # below the objective's float-noise floor Nelder-Mead exhausts its budget on a flat optimum
         # and flags no-success even at the minimum. But a run that exhausted its budget while the
         # point was still MOVING (an unbounded objective with no finite optimum) must report failure,
-        # not a meaningless x — so the override requires the last step to be small (review of H2)
+        # not a meaningless x — so the override requires the last step to be small.
         converged_x = False
         allvecs = getattr(res, "allvecs", None)
         if allvecs is not None and len(allvecs) >= 2:
@@ -4707,7 +4707,7 @@ class Problem:
             context = graph.observe()
             self._observing = (context, context.__enter__())
         try:
-            for lr in self._lifting:  # C2-lift: a lifted child's values, as its parent's step runs it
+            for lr in self._lifting:  # lift: a lifted child's values, as its parent's step runs it
                 lr.apply()
             root = ProblemExec(
                 self.system,
@@ -4740,7 +4740,7 @@ class Problem:
         if result is not None:
             result.observation = observation
 
-    # --- responses and the card (design 5.6-5.8): the problem on an evaluation of its own -------
+    # --- responses and the card: the problem on an evaluation of its own -----------------
     def _alone(self):
         """a context: this problem's root opened on the system as it is now, on its own. It
         reverts (nothing it changes is kept), runs no point and records no row; the inputs it was

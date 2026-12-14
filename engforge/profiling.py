@@ -1,4 +1,4 @@
-"""The profile of an observed run (design 5.10): what its getters cost, and what caching would have
+"""The profile of an observed run: what its getters cost, and what caching would have
 done under each rule. Advisory: nothing here changes how anything is cached.
 
 - per getter: calls, seconds, and for a cached getter its first computes, hits and recomputes;

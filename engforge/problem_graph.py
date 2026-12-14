@@ -1597,7 +1597,7 @@ class ProblemGraph:
         yield from rec(root, "")
 
     def map(self, root, problem=None, stance="pessimistic") -> nx.MultiDiGraph:
-        """the problem map of `root` (design 5.2): a networkx.MultiDiGraph of everything it reaches.
+        """the problem map of `root`: a networkx.MultiDiGraph of everything it reaches.
 
         Nodes are keyed ``(uid, name)`` with the dotted `path` and the `kind` as data: every attrs
         field (``field``, ``slot``; `input` False where it is not an input, `units` when declared),
@@ -1620,7 +1620,7 @@ class ProblemGraph:
           ``<every field>`` -> each field); a statement does not narrow that until a run confirms
           it. ``optimistic`` assumes nothing.
 
-        Nothing in it changes a solved value: it is evidence (design 5.11)."""
+        Nothing in it changes a solved value: it is evidence."""
         from engforge.binding import SKIPPED_NAMES
         from engforge.attr_dynamics import Time
 

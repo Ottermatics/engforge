@@ -1,4 +1,4 @@
-"""Responses and the problem card (Phase E): `pb.jacobian(of=, wrt=)` differences a problem's
+"""Responses and the problem card: `pb.jacobian(of=, wrt=)` differences a problem's
 outputs against its inputs on an evaluation of its own; `pb.card()` is one observed evaluation plus
 the nudges, read as the problem's structure (degrees of freedom, structural rank, blocks in order,
 loops) and findings in plain sentences, with who wrote what, which functions are covered, specified
@@ -201,7 +201,7 @@ class TestCard(unittest.TestCase):
 @forge
 class IntReader(System):
     """a getter that reads an int field it does not state (`uses_n` in the open, `opaque_n` through
-    storage): the card must contradict reads=["a"], not confirm it (review of E/F: B4, B6)"""
+    storage): the card must contradict reads=["a"], not confirm it"""
 
     a: float = field(default=1.0)
     n: int = field(default=3)
@@ -253,7 +253,7 @@ class TestSpecChecks(unittest.TestCase):
 @forge
 class IntDefault(System):
     """a float unknown whose default (and current value) is the int 2: it must still be
-    differentiated (review of E/F: B5)"""
+    differentiated"""
 
     x: float = field(default=2)
     four: float = field(default=4.0)
@@ -265,15 +265,15 @@ class IntDefault(System):
         return self.x * self.x
 
 
-class TestReviewOfEF(unittest.TestCase):
-    def test_a_float_unknown_holding_an_int_is_differentiated(self):  # B5
+class TestJacobianAndCardShapes(unittest.TestCase):
+    def test_a_float_unknown_holding_an_int_is_differentiated(self):
         card = IntDefault().card()
         self.assertEqual(card.unknowns, ["x"])
         self.assertNotIn("x", card.jacobian.attrs["skipped"]["wrt"])
         self.assertGreaterEqual(card.rank, 1)
         self.assertFalse(any("no unknown moves" in f for f in card.findings))
 
-    def test_card_and_jacobian_inside_the_open_block(self):  # B7
+    def test_card_and_jacobian_inside_the_open_block(self):
         with spool().solve(combos="offdesign") as pb:
             jac = pb.jacobian()
             card = pb.card()
@@ -282,7 +282,7 @@ class TestReviewOfEF(unittest.TestCase):
         self.assertEqual(jac.shape[1], 2)
         self.assertEqual(sorted(jac.columns), sorted(card.unknowns))
 
-    def test_card_and_jacobian_leave_a_coupled_system_as_found(self):  # B3
+    def test_card_and_jacobian_leave_a_coupled_system_as_found(self):
         c = coupled()
         fields = lambda: {
             (id(cm), f): getattr(cm, f)
@@ -295,7 +295,7 @@ class TestReviewOfEF(unittest.TestCase):
         c.jacobian()
         self.assertEqual(before, fields())  # the entry settle is put back; nothing is left changed
 
-    def test_jacobian_notes_a_signal_driven_input(self):  # B9
+    def test_jacobian_notes_a_signal_driven_input(self):
         jac = spool().jacobian(of=["comp.PR"], wrt=["comp.N", "N"], combos="design")
         self.assertIn("comp.N", jac.attrs["skipped"]["driven"])  # overwritten by the signal 'speed'
         self.assertNotIn("N", jac.attrs["skipped"]["driven"])
