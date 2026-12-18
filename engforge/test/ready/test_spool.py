@@ -10,7 +10,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "spool"
 PROBLEM = "class 2: one set of balances, two unknown partitions (combos)"
-NEEDS = "C2 (a root solver: off-design stops 1.2e-6 from the root)"
+NEEDS = ""
 
 M = 2.0 / 7.0
 P1, P2, ETA, K_WIND = 4.5, 0.5, 0.85, 0.05  # the example's compressor

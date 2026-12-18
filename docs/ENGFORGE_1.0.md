@@ -1,14 +1,19 @@
 # engforge 1.0 — Design Document
 
-> **Status (2026-12-04).** Landed: immediate mode (the objects hold the state; a problem owns what
+> **Status (2026-12-14).** Landed: immediate mode (the objects hold the state; a problem owns what
 > it changed and undoes it exactly on revert) and the verbs `eval` / `solve` / `search` / `simulate`,
-> each with `revert=` and `carry=` (see [GUIDE.md](GUIDE.md)). A verb builds a problem and runs
-> nothing; the problem is called, stepped or opened (XI.10). Not adopted: the static function
-> scanner, state snapshots, the event bus. Open, and the current work: the problem classes of Part I
-> and the changes of Part IV (signals that broadcast declared unknowns, collection members in a
-> problem, nested solves in compositional order, several holders of one component) and the
-> graph-first organization of **Part XI**: the problem graph maps and routes, problems own state.
-> The idea ledger is [IDEAS.md](IDEAS.md).
+> each with `revert=` and `carry=` (see [GUIDE.md](GUIDE.md)); a verb builds a problem, which is
+> called, stepped or opened (XI.10), with child problems, step code and expressions; the coupled-loop
+> settle, the root solver, the gradient-free one-unknown solve and `lift=`. The ready board of Part
+> VIII is 11 of 11. The problem map is used, each use checking itself: small-int uids and addresses
+> in the graph, references bound once per arrangement and kept on the system, the engine's own writes
+> of plain fields, the pre signals laid out once per build (and, asked for, run in a settling order
+> tried before it is taken), a march's rates by position, the stop on a reverting child's input read at the answer
+> (declared reads checked before the run, assumed ones armed at run time), reliability tiers with
+> probes on a stand-in self and the one table of defaults (`engforge.reliability`). Not built:
+> positional undo logs and routes, a validity-bit cache, block solves, folding, coloured differences,
+> mock and batch evaluation. Not adopted: the static function scanner, state snapshots, the event
+> bus. The idea ledger is [IDEAS.md](IDEAS.md).
 
 *The unified design for engforge 1.0. Parts I–IV are the drawing-board foundation: the update
 cycles our problem classes require, what the current system executes, the measured gap, and the

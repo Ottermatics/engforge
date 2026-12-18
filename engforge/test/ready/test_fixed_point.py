@@ -9,10 +9,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "fixed_point"
 PROBLEM = "class 3: a fixed point between two components, iterated inside an outer solve"
-NEEDS = (
-    "ready (C1: the signal loop is iterated to a fixed point at every evaluation); the design is a "
-    "single linear equation, exact once the loop is, so no root solver is needed here"
-)
+NEEDS = ""
 
 G = 0.95  # the example's coupling gain, both ways
 

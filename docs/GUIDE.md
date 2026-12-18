@@ -202,13 +202,20 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
   multi-modal objective it finds the nearest optimum, not the global one, and started on a flat
   plateau it stays there — give a `search` (differential evolution) when the global optimum is
   wanted. A run that exhausts its budget without converging (an objective with no finite optimum)
-  reports failure, not a point.
+  reports failure, not a point. A candidate the model cannot evaluate (its getter raises) is
+  stepped away from, never taken as the answer; the start is evaluated first, so a start the model
+  cannot evaluate raises the model's error, and the engine's own refusal (`IllegalArgument`) stops
+  the solve.
 - **Otherwise** — an objective with constraints, several unknowns, or an explicit `method=` — it is
   a constrained minimization (SLSQP); `search` is differential evolution over the bounds.
 
 A root that does not converge falls back to the minimizer. A system with more than one root, or a
 local optimizer with more than one optimum, reaches the one nearest the state the solve opens from,
-so a warm start or a physical initial guess selects the branch.
+so a warm start or a physical initial guess selects the branch. A solve with an objective succeeds
+where its solver converges, whatever the objective's value there; it is held to a threshold only
+where one is given (`success_thresh=` on the verb, or a `success_thresh` of the system's): the
+value minimized must end below it (for `kind="max"`, the objective's negative). A threshold of 0 or
+None is none, and a solve that does not converge fails whatever its threshold.
 
 **Problems nest.** A problem run while another is open (from a procedure, or in the block of a
 `with`) has its own selection and `Result`, and the outer problem resumes when it returns.
@@ -256,7 +263,22 @@ pass, a rate evaluation or the refresh after a revert:
   are put back when it ends, so they are gone before its parent reads anything. To have a child set
   the condition its parent evaluates at, keep it (`pb.eval(c=3.0, name="sub", revert=False)`: what
   it keeps belongs to the step), or read the child's own value by name (`obj="sub.q"`: the value the
-  child recorded at its condition).
+  child recorded at its condition). A field a child of the step (attached, or given by the step
+  code) put back -- an input it was given (at its source where that is a signal's target, by the
+  child's own signals), a component it put in a slot, an unknown it solved, and the same of the
+  problems within it -- that the problem's objective, equations or limits read, by the problem map,
+  is watched to the end of the step. Where the map follows the read (directly, through a signal, a
+  procedure, a cached getter, an expression, a component in the slot), the problem stops with
+  `IllegalArgument` when it reads its answer, naming the child, the field and both ways out; where
+  it only assumes the read, the field stops the run if it is read while the problem reads its answer,
+  and warns (once a run) if it is not. A child that keeps puts back only what reverting problems
+  within it put back. The problem's own fields are never watched: its unknowns and its inputs, by
+  any of their names, and the fields of a component it puts in a slot; a sequence row's input is its
+  own only where every row gives it, or where the first row does and each point carries on from the
+  one before (`carry=True`). A value the step itself writes to the field (its code, the loop body, a
+  child that keeps), before the child or after it, is its own; writing the value the field already
+  holds is no write, and the run stops. A problem the step code runs itself, rather than giving it,
+  is not watched, nor is a field only an unknown's bound reads.
 
   **Lifting a child's unknown** (`lift="path"` on the child verb) makes that unknown the enclosing
   solve's, not the child's: the solve carries one value per child and applies it to the field just
@@ -429,13 +451,37 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
   procedures must change nothing. If it does, the engine warns once, naming the fields, and repeats
   passes. A **coupled loop** — signals feeding each other toward a fixed point (`examples/ready/
   fixed_point.py`) — is iterated until the change comes to rest, as long as its envelope keeps
-  shrinking (a contraction); the engine does not give up at a fixed pass count, and an under-damped
-  loop whose change oscillates as it decays is judged over a window of passes, not one. A change
+  shrinking (a contraction), up to 25,000 passes (a loop that needs more -- a gain near 0.999, started
+  far from its fixed point -- raises), and an under-damped loop whose change oscillates as it decays
+  is judged over a window of 256 passes, not one (two values turning about a point that decay by
+  less than about 1% a pass can still raise as not converging: hold them in one array field, or
+  damp the loop). A change
   that does **not** shrink over that window — a procedure that reads what runs after it and never
-  repeats, or one that marches a kept transient further every pass — is not a contraction and raises. The check sees fields only: keep what a
-  procedure computes in fields, or compute it when it is read; a plain attribute (any `_name` is
-  one) is not checked. When a solve fails, the last x it tried are checked too, so a read-ahead that
-  shows only there is reported and the solve is made again repeating passes.
+  repeats, or one that marches a kept transient further every pass — is not a contraction and
+  raises, unless it is round-off. Each value is judged by its own change, so a loop at rest does not
+  hide another still contracting. Where no value's change has shrunk for a window of passes, the
+  loop has settled if its values repeat exactly over the whole window -- each with a period of its
+  own (up to 128 passes), or all of them together (up to 2,048 passes: the values of a slowly
+  turning loop may repeat only together) -- in a cycle at the float level that moves each value no
+  further than a relative 1e-9 of itself (half its period times its largest change): round-off.
+  Values changing by no more than that a pass that are in no such cycle pass on, and raise when the
+  passes run out: a drift, a procedure that never gives the same result again, a value that moves
+  only once in a while, and a slow cycle that moves further, by steps that small, are no round-off.
+  A larger change raises at once; so does a value whose change exceeds a billion times its
+  smallest (its first change -- a chain read ahead, a value crossing a threshold -- sets that
+  smallest; a first change of round-off size followed by a real one therefore raises, and an array
+  counts as one value here), and one that turns inf or NaN after changing as a number (a loop that
+  overflows, or leaves a function's domain): a value with no meaning in some state is better None
+  there. A value near zero dithering at the round-off of a larger term it is computed through (a
+  difference of two large numbers) moves by more than 1e-9 of itself and raises: compute the
+  difference directly. In the window an array is judged element by element, a complex value by
+  both its parts. A value that is inf or NaN by design from its first change is kept as it is: it
+  shows as inf or NaN. The check sees the fields of the components the system holds in its slots
+  and collections, by assignment: keep what a procedure computes in fields, or compute it when it
+  is read; a plain attribute (any `_name` is one), a component kept in a list or a dict, and an
+  array or a list changed in place (`self.x += dx`: assign `self.x = self.x + dx`) are not checked.
+  When a solve fails, the last x it tried are checked too, so a read-ahead that shows only there is
+  reported and the solve is made again repeating passes.
 - A procedure that starts a problem selecting it again is refused (`IllegalArgument`): tag it with
   a combo the inner problem does not select.
 - `update()` is an ordinary method: the engine never calls it. Tag it `@Solver.procedure` to run it
@@ -454,6 +500,21 @@ evaluation), the post phase, or both.
   under another name: an unknown declared on any name of it is one unknown (bounds of every name
   intersected, `Xans` reports every name), and an input given for any name is written to the source.
   A chain of them needs no order.
+- **The order they run in.** The pre signals run in the order they are declared, and a chain
+  declared out of order settles over the passes that follow. Asked for
+  (`engforge.problem_context.SETTLE_ORDER = True`), they run in a settling order instead: each after
+  the signals that write what it reads (what a property it reads reads, through the components it
+  holds, as the problem map's inspector reads the source), so a chain declared in any order settles
+  in one pass. It gives the same values as the declared order, bit for bit, only where the map sees
+  every read the signals' sources make, which the engine cannot vouch for (a read in C code, or
+  through a closure or a module's table, can close a loop the map does not show): that is why it is
+  asked for. The declared order is kept where it already is one; for all of them where the reads make a loop,
+  where a read cannot be followed or reads a module's state (a getter reading a table or a
+  registry kept at module level), and where the problem runs pre procedures (a procedure runs in
+  every pass and can close the signals into a loop). A settling order is tried before it is used:
+  at the first settle where a pass in the declared order leaves something to move, a pass in the
+  settling order is tried from the same state (and put back), and it is used from then on only if it
+  leaves nothing.
 - **One source.** A field has at most one signal writing it, in either phase. A signal that writes
   a field the solver sets (an unknown, from a property or after the answer), an integrated state
   while a transient integrates it, or a field given as an input while it is written from a property,
@@ -575,10 +636,62 @@ integrator declared on another scalar axis (`Years = Dim.define_axis("years", un
 `Years.integrate("capital", "growth")`) is marched the same way; one simulate marches one axis, and
 integrators spanning two are refused.
 
-**State-space components.** A component with matrices (`dynamic_state_vars`, `dynamic_input_vars`,
-`dynamic_output_vars` and its A, B, C, D) takes `DynamicsMixin`: `class Plant(Component,
-DynamicsMixin)`. A class that lists dynamic variables without the mixin is refused when it is
-made. Its declared outputs are written at each output time from the state at that time.
+**State-space components.** A component whose dynamics are matrices takes `DynamicsMixin`:
+`class Plant(Component, DynamicsMixin)`. A class that lists dynamic variables without the mixin is
+refused when it is made. It names its fields in three lists, each checked to be a field of the class
+when an object is made:
+
+| list | the vector | its size |
+|---|---|---|
+| `dynamic_state_vars` | the state X, integrated | n |
+| `dynamic_input_vars` | the input U, read | m |
+| `dynamic_output_vars` | the output Y, written | p |
+
+The matrices come from methods it overrides; each defaults to zeros of its shape:
+
+| method | matrix | shape |
+|---|---|---|
+| `create_state_matrix` | A | n × n |
+| `create_input_matrix` | B | n × m |
+| `create_output_matrix` | C | p × n |
+| `create_feedthrough_matrix` | D | p × m |
+| `create_state_constants` | F | n |
+| `create_output_constants` | K | p |
+
+```python
+@forge
+class Mass(Component, DynamicsMixin):
+    x: float = field(default=0.0)       # position
+    v: float = field(default=0.0)       # speed
+    f: float = field(default=0.0)       # the force on it (an input)
+    a: float = field(default=0.0)       # its acceleration (an output)
+    m: float = field(default=2.0)
+    dynamic_state_vars = ["x", "v"]
+    dynamic_input_vars = ["f"]
+    dynamic_output_vars = ["a"]
+
+    def create_state_matrix(self, **kw):
+        return np.array([[0.0, 1.0], [0.0, 0.0]])
+
+    def create_input_matrix(self, **kw):
+        return np.array([[0.0], [1.0 / self.m]])
+
+    def create_feedthrough_matrix(self, **kw):
+        return np.array([[1.0 / self.m]])
+```
+
+The matrices are built when a problem holding the component opens, and built again before the next
+rate whenever a field of the component other than its states was written (a parameter changed). In
+a `simulate`, each rate reads X and U off the fields and gives dX/dt = A X + B U + F for the states,
+integrated with the system's other integrators; Y = C X + D U + K is written to the output fields at
+each output time, from the state at that time.
+
+With `nonlinear = True` (a class attribute) the matrices change with the state: before each rate,
+`update_state(t, A, X)`, `update_input(t, B, X, U)`, `update_output_matrix(t, C, X)`,
+`update_feedthrough(t, D, X, U)`, `update_state_constants(t, F, X)` and
+`update_output_constants(t, K, X)` are called with the built matrix and return the one to use (each
+returns it unchanged by default). With `nonlinear = False` (the default) the built matrices are used
+as they are.
 
 ## Units
 
@@ -649,6 +762,57 @@ until a card confirms its statement; `optimistic` assumes nothing. `graph.report
 the map cannot follow. `system.xdsm(path, map=graph.map(system, stance="optimistic"), **selection)`
 draws the map's procedure edges, getter reads and integrator couplings on the diagram.
 
+**Probes.** `engforge.probing.probe(obj, name)` runs the getter `name` on a stand-in of `obj`: a
+copy of the plain values its fields hold (numbers, strings, numpy arrays of numbers up to a million
+elements, tuples, lists and dicts of those), a stand-in of each component its slots hold, the clock
+read like a float field, the class's properties, methods and constants (a copy of a container).
+Anything else it refuses -- the object's class and storage among them -- and the real object is
+never written nor its code run on it. It runs the getter with each float field a dual number (its
+value and its derivatives): `reads` (the field paths it read), `gradient` (the derivatives of the
+value), `linear` (a second point, each float field moved by a step of its own, gave the same
+gradient and the value it predicts), `branches` (it compared a value: the reads may differ
+elsewhere). Where a dual cannot go (`math.sqrt`, `float()`) it runs on plain copies
+(`mode="proxy"`); where both fail, `mode="none"` and `error` says why. `vector` says whether, given
+arrays for its number fields, it gives the array of its values; `agrees` whether `reads` are the
+fields the inspector reads in its source. A getter reading a module's state
+(`inspection.module_state(cls, name)`: a table, a registry or an object kept at module level, a
+module's random generator; through its own module's helpers, a class's methods, the function a
+decorator wraps, a module it imports, or the module's namespace looked up by name) is not run:
+`mode="none"`. Floating-point errors (an underflow aside) fail a probe, and the global random
+states are put back after it, and so are the random generators its class, its bases and their
+modules hold (a library the getter calls may draw from them); a probe keeps a plain value only. `probing.probes_of(obj)` probes every getter of the object's class,
+once per class. `graph.map(root, probe=True)` adds a `probed` edge for every read a probe saw;
+`ENGFORGE_PROBE=1` has maps and cards probe unless told not to. The engine's own checks read the
+map without probes.
+
+**Tiers.** `engforge.reliability` says how far the map's evidence can be relied on:
+
+| tier | name | the evidence |
+|---|---|---|
+| T5 | exact | declared; or a getter the inspector covers whose dual probe agrees with it, with no branch on a value |
+| T4 | covered | covered by the inspector, or stated and confirmed by a card |
+| T3 | probed | seen once: an observed run, or a probe |
+| T2 | audited | a profile served no wrong value of it under the optimistic map |
+| T1 | inferred | assumed: flagged with nothing else known, or stated and not confirmed |
+
+`reliability.reads_tier(cls, name, confirmed=, probe=, audited=)` gives a getter's or procedure's
+tier, and `edge_tier(source)` an edge's. `reliability.policy(consumer, tier)` is the one table of
+what the engine does at each tier: `ON`, `OPT_IN` or `REFUSED`:
+
+| consumer | T1 | T2 | T3 | T4 | T5 |
+|---|---|---|---|---|---|
+| `compile_cache`, `positional_writes`, `compiled_pass`, `cache_memo`, `tripwire` | on | on | on | on | on |
+| `settle_verify_skip`, `fd_colouring` | refused | refused | refused | refused | opt-in |
+| `cache_masks` | refused | refused | refused | refused | on |
+| `block_solve`, `fold` | refused | refused | opt-in | opt-in | opt-in |
+| `settle_order`, `scc_restriction`, `mock`, `batch` | opt-in | opt-in | opt-in | opt-in | opt-in |
+
+The engine's switches take their defaults from it (`reliability.default(consumer)`, the use at T1).
+Of the consumers in the table, the engine has the bindings kept per arrangement, its own writes of
+plain fields, the compiled pass of pre signals, the cached getters' memo and the tripwire, all on,
+and the settling order of the pre signals, off until asked for (`problem_context.SETTLE_ORDER`); it
+has none of the others.
+
 ## Responses and the card
 
 `pb.jacobian(of=None, wrt=None, step=None)` (and `system.jacobian(of=, wrt=, **selection)`)
@@ -688,8 +852,10 @@ getter that writes, a loop. It checks statements: a getter's `reads=` by calling
 real-number field outside them nudged, and against the source (a path the inspector provably reads,
 outside `reads=`, is a contradiction the nudge may miss); a procedure's `writes=` against what it was
 seen writing. A statement the checks found true stands in `graph.map(root, problem=card)`; a
-contradicted one does not (it stays assumed under the pessimistic stance). The card changes
-nothing — the state a signal settles on entry is put back too.
+contradicted one does not (it stays assumed under the pessimistic stance). `card.tiers` gives each
+function its tier (`reliability.reads_tier`), printed on the `tiers` line; `pb.card(probe=True)`
+probes the getters first, so a covered getter whose probe agrees is T5 and a flagged one a probe ran
+is T3. The card changes nothing — the state a signal settles on entry is put back too.
 
 ## The cache audit and the profile
 
@@ -704,8 +870,9 @@ caching rules, every getter treated as cached: the engine's own (a value is curr
 its object reaches is written) and the map's under each stance (while nothing the getter depends on
 there is written): how many calls each would recompute, how many values it would hold, and how many
 times it would serve a value that differs from the one computed. Beside them: the settle passes run
-against the passes the dependency order needs, the cost of a cache hit measured in the run, and the
-getters cheaper than a hit.
+against the passes the dependency order needs, the cost of a cache hit measured in the run, the
+getters cheaper than a hit, and `audited`: the getters read more than once of which the optimistic
+map's rule served no wrong value (tier T2).
 
 ## A diagram of the problem (XDSM)
 
@@ -724,6 +891,34 @@ signal end is a function, and so is each selected procedure; an objective or an 
 as an expression is drawn from each component whose value it reads. What a getter reads and what
 a procedure writes are not declared: they are drawn when a map is given (`map=`, see "The problem
 map").
+
+## What a solve costs
+
+A solve's work is the model's own (its getters and procedures) and the engine's around it. The
+engine's part, in the order it is paid:
+
+- **Building the problem.** Its references (what it records, its unknowns, equations, signals,
+  integrators) come from one walk of what the system holds (`binding.bind`), made once per
+  arrangement of its objects (which component is in which slot, which members a collection has) and
+  its options, and kept on the system: a solve made again, a nested problem made again at every
+  outer evaluation, or a slot swapped back, takes the kept one. A system keeps 8 and lets the one
+  used least recently go. A component with `volatile_references = True` is walked every time.
+- **Each evaluation.** The unknowns are written to their fields, the pre signals run in one pass (in
+  their settling order where it is asked for), then the pre procedures, and a second pass checks
+  that nothing moves. In a
+  solve the second pass is made the first time an x moves each unknown, and again at the answer; at
+  a rate evaluation of a transient it is made every time. The objective and the constraints are
+  read, and everything written is put back. An x seen before in the same solve is answered from
+  memory.
+- **Writes.** A plain field (one with no validator or converter of its own, no slot, deciding no
+  structure) is written by the engine straight to the object, with the bookkeeping a write has
+  anywhere: an unchanged value is no write, the first old value is kept for the put-back, and every
+  open problem holding the object is told.
+- **Cached getters.** A `cached_system_property` is computed again after a write to anything its
+  object reaches (or, outside every problem, after any write).
+
+`res.profile` of an observed run counts the passes made against the passes the order needs, and the
+cost of a cache hit; `pb.card()` shows the loops that keep a pass from settling at once.
 
 ## Command line
 
@@ -761,4 +956,5 @@ from engforge.problem_graph import graph          # graph.map, graph.observe, gr
 from engforge.inspection import MapWarning
 from engforge.card import Card
 from engforge.audit import audit, CacheAuditError
+from engforge import probing, reliability          # probing.probe, reliability.policy
 ```

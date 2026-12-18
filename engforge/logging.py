@@ -161,26 +161,25 @@ class LoggingMixin(logging.Filter):
     def msg(self, *args, lvl=5):
         """Writes to log... this should be for raw data or something... least priorty"""
         if self.log_on:
-            self.logger.log(
-                lvl,
-                self.message_with_identiy(self.extract_message(args), "blue"),
-            )
+            logger = self.logger
+            if logger.isEnabledFor(lvl):  # (the message is built only when it is written)
+                logger.log(lvl, self.message_with_identiy(self.extract_message(args), "blue"))
 
     def debug(self, *args):
         """Writes at a low level to the log file... usually this should
         be detailed messages about what exactly is going on"""
         if self.log_on:
-            self.logger.debug(
-                self.message_with_identiy(self.extract_message(args), "cyan")
-            )
+            logger = self.logger
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(self.message_with_identiy(self.extract_message(args), "cyan"))
 
     def info(self, *args):
         """Writes to log but with info category, these are important typically
         and inform about progress of process in general"""
         if self.log_on:
-            self.logger.info(
-                self.message_with_identiy(self.extract_message(args), "white")
-            )
+            logger = self.logger
+            if logger.isEnabledFor(logging.INFO):
+                logger.info(self.message_with_identiy(self.extract_message(args), "white"))
 
     def warning(self, *args):
         """Writes to log as a warning"""

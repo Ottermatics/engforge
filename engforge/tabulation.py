@@ -49,6 +49,7 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
         vs.pop("_problem_refs", None)  # the original's, while a problem holds it
         vs.pop("_system_properties_def", None)
         vs.pop("_uid", None)  # a copy (System.clone, deepcopy, pickle) is another node of the graph
+        vs.pop("_bindings", None)  # the bindings kept for its problems: a copy binds its own
 
         return vs
 

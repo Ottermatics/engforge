@@ -460,14 +460,18 @@ class Conditioned(System):
 
 class TestChildConditions(unittest.TestCase):
     """a child that sets an input of its parent's step (the deep-nesting case): a child that
-    reverts leaves only its Result, so its input is gone before the parent reads; a kept child's
-    input belongs to the step, and a child's value read by name is the child's"""
+    reverts leaves only its Result, so its input is gone before the parent reads -- a parent whose
+    objective reads that input live is stopped, with the way out; a kept child's input belongs to
+    the step, and a child's value read by name is the child's"""
 
-    def test_a_reverting_childs_input_is_gone_before_the_parent_reads(self):
+    def test_a_reverting_childs_input_read_live_stops_the_run(self):
         m = Conditioned()
-        with m.solve(vars="d", obj="q", combos="opt") as pb:
-            pb.eval(c=3.0, name="sub")  # eval reverts: c is 1 again when q is read
-        self.assertAlmostEqual(m.d, 4.0, places=4)
+        with self.assertRaises(IllegalArgument) as caught:
+            with m.solve(vars="d", obj="q", combos="opt") as pb:
+                pb.eval(c=3.0, name="sub")  # eval reverts: c would be 1 again when q is read
+        self.assertIn("revert=False", str(caught.exception))
+        self.assertIn("sub.<value>", str(caught.exception))
+        self.assertFalse(ProblemExec.cls_is_active())  # nothing is left open
 
     def test_a_kept_childs_input_is_the_steps(self):
         m = Conditioned()

@@ -12,10 +12,7 @@ from engforge.test.ready._ready import SLOW, load, forget_examples
 
 EXAMPLE = "control_gains"
 PROBLEM = "nested problems: one search around several simulates; a solve around each"
-NEEDS = (
-    "ready (C2 lift): each condition's ki is lifted into the kp search (lift=\"control.ki\"), so one "
-    "search over kp and a ki per condition replaces the three nested solves per candidate (~40 min)"
-)
+NEEDS = ""
 
 CONDITIONS = {"cold": (0.6, 2.0, 1.0), "nominal": (1.0, 1.0, 2.0), "hot": (1.8, 0.5, 1.0)}
 BOUNDS = [(0.0, 20.0), (0.0, 20.0)]

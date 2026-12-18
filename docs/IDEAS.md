@@ -454,8 +454,10 @@ assumed drives a solve; only a declaration does.
   after a step too; shared by orientation, the native integrator and the state-space mixin.
 - **Marching sugar**: `simulate(over=X, span=...)`, a recorded column named by the axis, nested axes.
 - **Uses of the map that change a solve**: derivative sparsity and coloring (the card already counts
-  the colors), a block-by-block solve, pass order where a settle check runs, skipping the settle
-  check, tearing a loop (`couple=`), a post-solve root check. Each opt-in per problem and audited.
+  the colors), a block-by-block solve, skipping the settle check (in a march, the check once per
+  moved set a solve already makes: about 18% of a rate evaluation measured), tearing a loop
+  (`couple=`), a post-solve root check. Each opt-in per problem and audited; `reliability.policy`
+  names the tier each needs.
 - **A stated read keys its getter's cache**: a cached getter with `reads=` recomputed only when a
   stated read is written, checked by the audit switch.
 - **A procedure's `reads=` checked on request**: the card checks a getter's statement by nudging; a
@@ -495,7 +497,12 @@ callbacks (P4); the XDSM file export (P6). From the final integration (2026-12-1
 the time axis as an object (`Dim`, `Time`, scalar march axes) and the integrator choice; the
 state-space mixin as an opt-in; observed runs; source inspection (covered or flagged, never guessed)
 and `reads=` / `writes=` statements checked against the run; the map with its sources and stances;
-the problem card, `System.jacobian()` and `xdsm(map=)`; the cache audit switch; the profile.
+the problem card, `System.jacobian()` and `xdsm(map=)`; the cache audit switch; the profile. From
+the map's use (2026-12-14): small-int uids and the graph's addresses (`graph.gid`, `Ref.address`);
+references bound once per arrangement and kept on the system; the engine's own writes of plain
+fields; the pre-signal pass laid out per build (and, asked for, run in a settling order, tried
+before it is taken); a march's rates by position; the stop on a reverting child's input read at the answer;
+reliability tiers, probes on a stand-in self and the one table of defaults (`engforge.reliability`).
 
 **C. Shelved, with what would bring it back**
 
@@ -515,7 +522,7 @@ the problem card, `System.jacobian()` and `xdsm(map=)`; the cache audit switch; 
 | Exact derivatives: JAX, dual numbers, complex step, component-supplied partials, derivatives through a nested solve | finite-difference noise through nested solves (6e-8 floor against a 1.5e-8 step) | none built; complex step returns zero through `abs()` | a component with an expensive gradient worth supplying |
 | Dependency-keyed property caches, dirty-push evaluation, early cut-off | recompute only what changed | 35–52% fewer evaluations, wall clock 0.74–1.03× | the audit counters showing an expensive getter recomputing on unrelated writes |
 | Compiled graph engine (flat vector, plan, everything as a residual, plan cache) | the OpenMDAO / Modelica-style compile | never reached the code as a whole; its pieces are the scanner, the matrix and BlockPlan | not coming back as an engine; pieces return one at a time through the real path |
-| Value tracer, exact affine rows, equation synthesis, symbols and LaTeX, unit inference | exact structure and readable equations | a stand-in `self` matched 659 of 659 reads at 6–20× the cost per read; it breaks on helpers, collections and branches | only as a per-component opt-in |
+| Value tracer, exact affine rows, equation synthesis, symbols and LaTeX, unit inference | exact structure and readable equations | a stand-in `self` matched 659 of 659 reads at 6–20× the cost per read; it breaks on helpers, collections and branches. **Probes built 2026-12-14** (`engforge.probing`, GUIDE "The problem map"): a stand-in with dual numbers or plain copies, never the real object, giving reads, a gradient, linear and vector candidates and branches; evidence only (tiers), on request | a consumer of the affine rows (folding a block) |
 | Collections as full problem members (member unknowns and equations, indexed signals) | rocket stages, branch networks | member declarations are ignored today; a procedure fans out instead (`balanced_network`). Members' own procedures do not run either (P4 review: rows recorded their defaults, and nothing says so) | a model that needs per-member unknowns; arrives as set refs |
 | Continuum toolbox; array-backed collections | field problems solved with the system | section 7 | A2 and the sparse path |
 | Parallel points (processes, Ray), actors for heavy components, a content-addressed result cache | wall time on sweeps and on FEA / CFD | about 3 ms per task, 1.8–4.4 s warm-up per process, pays above about 300 ms per point; a pool on light points ran at 0.12–0.17× | a point costing ≥ 300 ms. `carry=False` gives the independent points it needs. |
@@ -527,7 +534,7 @@ the problem card, `System.jacobian()` and `xdsm(map=)`; the cache audit switch; 
 | Selector grammar (`@group`, `-item`), `groups=`, `Solver.group` | readable selection; the combos traps | built only inside the dropped kernel | after the verbs have been used; the XDSM export shows what a selection kept |
 | Expressions beyond I3 (Kevin's item 1, 12-04: "a pluggable strategy ... RSS(p1,p2,p3+p4,config.y)") | one language for every value the API names | I3 built the grammar, the registry (`function`, `strategy`), paths of the system, children's values by name (end value per case, rows inside INT LAST FIRST PEAK RMS AVG, masks), the functions SUM MEAN RSS SS MAX MIN ABS SQRT EXP LOG, and today's two strategies registered (WSUM, SS). Not built: a path through a collection that fans out (`SUM(legs.w)`); a bare child name as its objective (`RSS(p1, p2)` over child problems); the sample functions E STD VAR CVAR QUANTILE WMEAN, NORM, LSE; the vector strategies PARETO LEX EPS CHEB and a residual strategy chosen on the verb (RSS MAX L1); expressions in signal sources; children's values in declarations; a member's number inside an expression (`cells.0.T` works only as a whole path) | each with its first model; a strategy chosen on the verb when a second one is registered |
 | Selecting an unknown brings its equation | `slv_vars` filters every declaration kind by name | not built | the XDSM export's unknown and equation counts make the trap visible first |
-| Signals ordered by dependency | chains mis-order silently | graph-ordered updates raised on false cycles | P3's settle check firing in a real model |
+| Signals ordered by dependency | chains mis-order silently | **built 2026-12-14, opt-in** (`problem_context.SETTLE_ORDER`): the pre signals' settling order (GUIDE "Signals"), from the inspector's reads, tried on the first settle where the declared order leaves something to move and taken only where it leaves nothing; a loop keeps the declared order. Off by default: bit-identical only where the map sees every read (a loop hidden behind a module's table moved a fixed point by 23 ulp; one that woke mid-solve fooled the trial) | a map that vouches for every read (T5 sources), then on there |
 | Declarations that reach a sibling or a parent | declare a coupling where it lives | raises today; declare at the common parent | a model that cannot |
 | Dropping `data_dict` and `system.dataframe` | two result surfaces | 26 uses outside tests, 18 inside | nothing; no capability gain |
 | Black-box learning | section 9 | prior art in structures | a procedure ≥ 100 ms inside a solve |
@@ -551,7 +558,7 @@ the problem card, `System.jacobian()` and `xdsm(map=)`; the cache audit switch; 
 | `update()` / `post_update()` hooks, and the guard that refused them | per-evaluation code | procedures replace the hooks; the guard was not asked for |
 | `run` as a solver verb; run callbacks, `cb=`, `post_callback`, `Analysis.post_process`, `pre_exec` / `post_exec` | | `solve` replaces `run`; procedures with `mode=` replace the hooks |
 | Role decorators (`@objective`, `@constraint`), derived parameters | | roles are selections; rejected in the third draft |
-| Bounded Nelder-Mead and Powell | derivative-free fallbacks | reported success 7e-2 away from the optimum |
+| Bounded Nelder-Mead and Powell as fallbacks | derivative-free fallbacks | reported success 7e-2 away from the optimum. (Nelder-Mead is the solve of one unknown with no constraint, on a clipped domain: GUIDE "How a solve is solved") |
 | Rewriting CFD / FEA as engforge cells | | wrap, do not reimplement |
 | CasADi, sympy, cvxpy or mandatory JAX as the model representation | exact structure | no truth value for `if`, heavy dependencies |
 | Hand-declared dependency lists | | forty hand-kept lists would end the declaration style |
