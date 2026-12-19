@@ -1,3 +1,4 @@
+import functools
 import attrs, attr
 import uuid
 import numpy
@@ -101,17 +102,17 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     # instance attributes
 
     # TODO: move all system / property & identification to the problem_context or new system_identificaiton class (problem/base)
-    @instance_cached
+    @functools.cached_property
     def signals(self):
         """this is just a record of signals from this solvable. dont use this to get the signals, use high level signals strategy #TODO: add signals strategy"""
         return {k: getattr(self, k) for k in self.signals_attributes()}
 
-    @instance_cached
+    @functools.cached_property
     def solvers(self):
         """this is just a record of any solvable attribute. dont use this to get the attribute, use another strategy"""
         return {k: getattr(self, k) for k in self.solvers_attributes()}
 
-    @instance_cached(allow_set=True)
+    @functools.cached_property
     def transients(self):
         """this is just a record of any transient attribute. dont use this to get the transient, use another strategy"""
         return {k: getattr(self, k) for k in self.transients_attributes()}

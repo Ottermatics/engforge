@@ -92,8 +92,8 @@ _swapped = {}
 _owed = 0
 #: id(descriptor) -> it is one of the engine's own getters, while the reads are swapped
 _engine_reads = {}
-#: the reads that only call the getter (``return self.fget(obj)``): marked by calling it directly,
-#: so a marking read is no frame deeper than a plain one
+#: the reads that only call the getter (``return self.fget(obj)``; a property's without cache=True):
+#: marked by calling it directly, so a marking read is no frame deeper than a plain one
 _PLAIN = (engforge_prop.__dict__["__get__"], system_property.__dict__["__get__"])
 
 
@@ -119,7 +119,7 @@ def _marking(get):
     higher for that call."""
     from engforge.problem_graph import graph  # (problem_graph imports this module)
 
-    plain = get in _PLAIN
+    plain_read = get in _PLAIN
     new_mark = tuple.__new__
 
     @functools.wraps(get)
@@ -128,6 +128,7 @@ def _marking(get):
         if obj is None:
             return get(self, obj, objtype)
         fget = getattr(self, "fget", None)
+        plain = plain_read and not getattr(self, "cache", False)
         if plain and fget is None:
             raise AttributeError("unreadable attribute")
         engine = _engine_reads.get(id(self))
@@ -152,16 +153,11 @@ def _marking(get):
                 starts = [obs.clock for obs in observations]
                 cache = None
                 try:  # (a probe: what the read itself does is not changed by it)
-                    private = getattr(self, "private_var", None)  # (a cached getter)
-                    if private is not None:
-                        if not hasattr(obj, private):
+                    if getattr(self, "cache", False):  # (a cached getter)
+                        if not hasattr(obj, self.private_var):
                             cache = "first"
                         else:
-                            token = getattr(self, "token_var", None)
-                            stale = token is not None and (
-                                getattr(obj, token, None) != graph.version(obj)
-                                or getattr(obj, "always_save_data", False)
-                            )
+                            stale = getattr(obj, self.token_var, None) != graph.version(obj)
                             cache = "recompute" if stale else "hit"
                 except Exception:
                     cache = None

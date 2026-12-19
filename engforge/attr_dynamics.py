@@ -50,7 +50,9 @@ class IntegratorInstance(AttributeInstance):
 
     @property
     def current_rate(self):
-        return self.rate_ref.value(self.system, self.system.last_context)
+        from engforge.problem_graph import graph
+
+        return self.rate_ref.value(self.system, graph.innermost(self.system))
 
     @property
     def constraints(self):

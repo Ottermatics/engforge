@@ -1,28 +1,12 @@
-"""Tabulation Module:
+"""Tabulation: what a row records of an object -- the properties its class saves
+(``system_properties_classdef``) -- and what a copy of it leaves behind (``__getstate__``)."""
 
-Incrementally records attrs input values and system_properties per save_data() call.
-
-save_data() is called after item.eval() is called.
-"""
-
-from contextlib import contextmanager
 import attr
 
-from engforge.common import inst_vectorize, chunks
-
-# from engforge.configuration import Configuration, forge
 from engforge.solveable import SolveableMixin
 from engforge.logging import LoggingMixin
-from engforge.dataframe import DataframeMixin
 from engforge.typing import *
 from engforge.properties import *
-from typing import Callable
-
-import numpy
-import pandas
-import os
-import collections
-import uuid
 
 
 class TableLog(LoggingMixin):
@@ -32,13 +16,8 @@ class TableLog(LoggingMixin):
 log = TableLog()
 
 
-class TabulationMixin(SolveableMixin, DataframeMixin):
+class TabulationMixin(SolveableMixin):
     """In which we define a class that can enable tabulation"""
-
-    # Super Special Tabulating Index
-    # index = 0  # Not an attr on purpose, we want pandas to provide the index
-
-    _always_save_data = False
 
     def __getstate__(self):
         """remove references and storage of properties, be sure to call super if overwriting this function in your subclass"""
@@ -49,107 +28,6 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
         vs.pop("_bindings", None)  # the bindings kept for its problems: a copy binds its own
 
         return vs
-
-    @property
-    def last_context(self):
-        """Returns the last context"""
-        raise NotImplemented("this should be implemented in the solvable class")
-
-    # @solver_cached #FIXME: not caching correctly
-    @property  # FIXME: this is slow
-    def dataframe(self):
-        """
-        Returns a pandas DataFrame based on the current context.
-
-        This method checks for the presence of `last_context` and its `dataframe` attribute.
-        If they exist, it returns the `dataframe` from `last_context`.
-        If not, it checks for the `_patch_dataframe` attribute and returns it if it exists.
-        If neither condition is met, it returns an empty DataFrame.
-
-        :return: A pandas DataFrame based on the current context or an empty DataFrame if no context is available.
-        :rtype: pandas.DataFrame
-        """
-        """"""
-        if hasattr(self, "last_context") and hasattr(self.last_context, "dataframe"):
-            return self.last_context.dataframe
-        if hasattr(self, "_patch_dataframe") and self._patch_dataframe is not None:
-            return self._patch_dataframe
-        return pandas.DataFrame([])
-
-    @property
-    def last_result(self):
-        """the Result of the last run / solve / simulate / search on this system
-        (tabulation lives in engforge/results.py, not on the object).
-
-        `result.cases[i].dataframe` is one input-point's rows;
-        `result.dataframe` is the whole run. `self.dataframe` remains as the
-        combined-frame convenience view."""
-        ctx = getattr(self, "last_context", None)
-        return getattr(ctx, "result", None) if ctx is not None else None
-
-    @dataframe.setter
-    def dataframe(self, input_dataframe):
-        if hasattr(self, "last_context") and hasattr(self.last_context, "dataframe"):
-            raise Exception(f"may not set dataframe on run component")
-        self._patch_dataframe = input_dataframe
-
-    @property
-    def data_dict(self):
-        """this is what is captured and used in each row of the dataframe / table"""
-        # NOTE: Solver class overrides this with full system references
-        out = collections.OrderedDict()
-        sref = self.internal_references()
-        for k, v in sref["attributes"].items():
-            if k in self.attr_raw_keys:
-                out[k] = v.value()
-        for k, v in sref["properties"].items():
-            out[k] = v.value()
-        return out
-
-    @instance_cached
-    def attr_raw_keys(self) -> list:
-        good = set(self.table_fields())
-        return [k for k in attr.fields_dict(self.__class__).keys() if k in good]
-
-    @instance_cached
-    def always_save_data(self):
-        """Checks if any properties are stochastic (random)"""
-        return self._always_save_data
-
-    @solver_cached
-    def system_properties(self):
-        # We use __get__ to emulate the property, we could call regularly from self but this is more straightforward
-        tabulated_properties = [
-            obj.__get__(self) for k, obj in self.system_properties_def.items()
-        ]
-        return tabulated_properties
-
-    @instance_cached
-    def system_properties_labels(self) -> list:
-        """Returns the labels from table properties"""
-        class_dict = self.__class__.__dict__
-        tabulated_properties = [
-            obj.label.lower() for k, obj in self.system_properties_def.items()
-        ]
-        return tabulated_properties
-
-    @instance_cached
-    def system_properties_types(self) -> list:
-        """Returns the types from table properties"""
-        class_dict = self.__class__.__dict__
-        tabulated_properties = [
-            obj.return_type for k, obj in self.system_properties_def.items()
-        ]
-        return tabulated_properties
-
-    @instance_cached
-    def system_properties_description(self) -> list:
-        """returns system_property descriptions if they exist"""
-        class_dict = self.__class__.__dict__
-        tabulated_properties = [
-            obj.desc for k, obj in self.system_properties_def.items()
-        ]
-        return tabulated_properties
 
     @classmethod
     def cls_all_attrs_fields(cls):
@@ -162,7 +40,8 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
 
     @classmethod
     def system_properties_classdef(cls, recache=False):
-        """Combine other parent-classes table properties into this one, in the case of subclassed system_properties"""
+        """the properties a row records (``save=True``), by name: the class's own and those it
+        inherits"""
         from engforge.tabulation import TabulationMixin
 
         cls_key = f"_{cls.__name__}_system_properties"
@@ -175,7 +54,7 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
         # otherwise make the cache
         __system_properties = {}
         for k, obj in cls.__dict__.items():
-            if isinstance(obj, system_property):
+            if isinstance(obj, system_property) and obj.save:
                 __system_properties[k] = obj
 
         #
@@ -198,7 +77,7 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
                     ):  # Precedent
                         # Assumes our instance has assumed this table property
                         prop = getattr(cls, k, None)
-                        if prop and isinstance(prop, system_property):
+                        if prop and isinstance(prop, system_property) and prop.save:
                             __system_properties[k] = prop
                             if log.log_level <= 3:
                                 log.msg(f"adding system property {mrv.__name__}.{k}")
@@ -206,13 +85,6 @@ class TabulationMixin(SolveableMixin, DataframeMixin):
         setattr(cls, cls_key, __system_properties)
 
         return __system_properties
-
-    @classmethod
-    def pre_compile(cls):
-        """class compile hook (startup): force always-save if any @system_property is stochastic."""
-        if any([v.stochastic for k, v in cls.system_properties_classdef(True).items()]):
-            log.info(f"setting always save on {cls.__name__}")
-            cls._always_save_data = True
 
     @property
     def system_id(self) -> str:

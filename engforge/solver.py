@@ -11,7 +11,7 @@ opens it, runs the block once inside it and runs the points when the block is le
 - `solve(**inputs)`: per point, set the inputs, solve the selected unknowns, apply the answer, record
   a row.
 - `search(**inputs)`: as `solve`, with differential evolution over the unknowns' bounds.
-- `simulate(dt, endtime, **inputs)`: one transient per point.
+- `simulate(dt, endtime, **inputs)`: one transient per point (no `dt`: 100 equal intervals).
 
 Each takes `revert=` (put back every field the run changed when it ends) and `carry=` (each point
 starts from what the previous one left, or from the state the run started with). Defaults: eval
@@ -75,37 +75,6 @@ class SolverMixin(SolveableMixin):
     """A base class inherited by solveable items providing the ability to solve itself"""
 
     # TODO: implement constraint equality solver as root
-
-    # Configuration Information
-    @property
-    def solved(self):
-        if self.last_context is None:
-            return False
-        elif self.last_context.data:
-            return True
-        return False
-
-    # Replaces Tabulation Method
-    @solver_cached
-    def data_dict(self):
-        """the values of every recorded name of the system, as a row would hold them"""
-        from engforge.binding import bind_records
-
-        out = collections.OrderedDict()
-        sref = bind_records(self)
-        for k, v in sref["attributes"].items():
-            val = v.value()
-            if isinstance(val, TABLE_TYPES):
-                out[k] = val
-            else:
-                out[k] = numpy.nan
-        for k, v in sref["properties"].items():
-            val = v.value()
-            if isinstance(val, TABLE_TYPES):
-                out[k] = val
-            else:
-                out[k] = numpy.nan
-        return out
 
     # Verbs: eval, solve, search and simulate. Each builds a `Problem` and runs
     # nothing; the problem is called, stepped or opened. Run inside another problem (e.g. from a procedure)
@@ -206,7 +175,7 @@ class SolverMixin(SolveableMixin):
 
     def simulate(
         self,
-        dt,
+        dt=None,
         endtime=None,
         inputs=None,
         *,
@@ -223,7 +192,8 @@ class SolverMixin(SolveableMixin):
     ) -> "Problem":
         """build the problem that marches the integrated states from the time the system reads
         to ``endtime``, or for ``time`` (a duration), once per point of the input matrix, with a
-        row at every ``dt`` and at the end. Call it to run it: ``s.simulate(dt, endtime)()``
+        row at every ``dt`` and at the end (no ``dt``: the start and 100 equal intervals of the
+        march, 101 rows). Call it to run it: ``s.simulate(dt, endtime)()``
         returns a `Result`: one Case per point, its rows the time series
         (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
 
@@ -232,6 +202,11 @@ class SolverMixin(SolveableMixin):
         declarations. ``run_solver=True`` solves the problem's unknowns at every rate evaluation.
         Run inside another problem (e.g. from a procedure) it is its own problem.
 
+        :param dt: the output spacing, and the ``dt`` the rate hooks of state-space components are
+            handed. None (not given): the duration over 100 (`OUTPUT_INTERVALS`). The values a
+            transient ends with do not depend on it (the stepper's steps are bounded by
+            ``max_step_dt``) unless step code changes a field at an output time, or, within the
+            solver's tolerance, with ``run_solver=True`` (each solve starts from the last one)
         :param revert: put back every field, and the time, when the run ends (default True);
             ``revert=False`` keeps the last transient's state and the time it ended at, so a second
             simulate continues from there (and a system it holds reads that time too)
@@ -289,7 +264,9 @@ class SolverMixin(SolveableMixin):
     def solver(self, save_on_exit=True, **kw):
         """solve the problem the options select (the options of `ProblemExec`: ``combos``,
         ``slv_vars``, ``activate``, ...) from the system's state now, apply the answer and record
-        a row. A solve that fails raises (``opt_fail``), or is put back (``fail_revert``) or kept."""
+        a row. A solve that fails raises when ``opt_fail`` is set; a verb's points leave it off, so
+        a failed point records its row with ``success`` False. Unless it raises, a failed solve is
+        put back (``fail_revert``) or kept."""
 
         # to your liking sir
         opts = {}  # TODO: add defaults

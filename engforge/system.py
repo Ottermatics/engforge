@@ -33,6 +33,7 @@ from engforge.properties import *
 from engforge.logging import LoggingMixin
 from engforge.configuration import Configuration, forge
 from engforge.components import SolveableInterface
+from engforge.problem_graph import graph
 from engforge.solver import SolverMixin
 
 import copy
@@ -64,26 +65,16 @@ class System(SolverMixin, SolveableInterface):
     `engforge.dynamics.DynamicsMixin`.
     """
 
-    # Properties!
+    # Properties! (of the innermost open problem holding the system; None outside every problem)
     @system_property
     def converged(self) -> int:
-        if self.last_context is None:
-            return None
-        return self.last_context.converged
-
-    @property
-    def _converged(self):
-        return self.last_context.converged
-
-    @_converged.setter
-    def _converged(self, inpt):
-        self.last_context._converged = inpt
+        problem = graph.innermost(self)
+        return None if problem is None else problem.converged
 
     @system_property
     def run_id(self) -> int:
-        if self.last_context is None:
-            return None
-        return self.last_context.problem_id
+        problem = graph.innermost(self)
+        return None if problem is None else problem.problem_id
 
     @classmethod
     def subclasses(cls, out=None):

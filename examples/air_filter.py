@@ -64,9 +64,7 @@ if __name__ == "__main__":
     af = Airfilter(fan=fan, filt=filt)
     change_all_log_levels(20, inst=af)  # info
 
-    af.solve(throttle=list(np.arange(0.1, 1.1, 0.1)), combos="*")()
-
-    df = af.dataframe
+    df = af.solve(throttle=list(np.arange(0.1, 1.1, 0.1)), combos="*")().dataframe
 
     # the physics check: opening the throttle must raise the balanced flow,
     # and every point must actually close its pressure residual

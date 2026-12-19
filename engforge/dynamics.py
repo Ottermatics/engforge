@@ -15,7 +15,9 @@ from engforge.configuration import Configuration, forge
 from engforge.tabulation import TabulationMixin
 from engforge import properties as prop
 from engforge.attributes import ATTR_BASE
-from engforge.properties import instance_cached, solver_cached
+import functools
+
+from engforge.properties import system_property
 from engforge.system_reference import Ref
 from engforge.problem_graph import graph
 from engforge.problem_context import ProblemExec
@@ -99,21 +101,21 @@ class DynamicsMixin(Configuration, SolveableMixin):
         for p in self.dynamic_input_vars:
             assert p in fields, f"input var {p} not in attr: {fields}"
 
-    @instance_cached
+    @functools.cached_property
     def is_dynamic(self):
         if self.dynamic_state_vars:
             return True
         return False
 
-    @instance_cached
+    @functools.cached_property
     def dynamic_state_size(self):
         return len(self.dynamic_state_vars)
 
-    @instance_cached
+    @functools.cached_property
     def dynamic_input_size(self):
         return len(self.dynamic_input_vars)
 
-    @instance_cached
+    @functools.cached_property
     def dynamic_output_size(self):
         return len(self.dynamic_output_vars)
 
@@ -389,7 +391,7 @@ class DynamicsMixin(Configuration, SolveableMixin):
         d = [(var, self.ref_dXdt(var)) for var in self.dynamic_state_vars]
         return OrderedDict(d)
 
-    @solver_cached
+    @system_property(cache=True, save=False)
     def cache_dXdt(self):
         """caches the time differential of the state,
         uses current state of X and U to determine the dXdt

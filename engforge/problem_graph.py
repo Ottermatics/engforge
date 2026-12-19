@@ -12,7 +12,7 @@ their run.
 Nodes (``kind``):
   class        the class                  @forge registers it
   field / property / slot   ("attr", class, name)   the class's own attributes
-  signal / unknown / equation / limit / objective / integrator / procedure
+  signal / unknown / equation / limit / objective / integrator / procedure / plot / trace
                ("decl", class, name)      a declaration on the class
   combo        ("combo", name)            "*" is every problem (an untagged signal or procedure)
   instance     its uid: an int, counted   a forge object, when it is built (``add``); a uid is

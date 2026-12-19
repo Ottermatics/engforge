@@ -55,7 +55,7 @@ from engforge.binding import bind, bind_records, declaring, parts
 from engforge.expressions import ExpressionError, STRATEGIES, Trace, parse as parse_expression
 from engforge.expressions import split_top
 from engforge.system_reference import Ref, RefFan
-from engforge.dataframe import DataframeMixin, pandas
+import pandas
 from engforge.solver_utils import *
 from engforge.env_var import EnvVariable
 import attrs
@@ -288,9 +288,6 @@ ROOT_ACCEPT = 1e-7
 #: default tolerance of a solve that runs inside another problem (see `Problem.__enter__`); tighter
 #: (1e-12) makes SLSQP stall near the root on the residual-sum objective
 NESTED_SOLVE_TOL = 1e-10
-
-# logged so a revert puts them back, but not state a pass computes: the settle check skips them
-_BOOKKEEPING = ("_last_context",)
 
 
 def refuse_removed_options(system, options=(), mixed=()):
@@ -844,6 +841,11 @@ def _kept_time_moved(entries) -> str:
         "that keeps one marches further at every pass, so what it computes changes with the pass; "
         "let the transient put itself back, or march it outside the pre phase."
     )
+
+
+#: a transient given no output spacing (simulate without dt) records its start and this many equal
+#: intervals of its march: its dt is its duration over this
+OUTPUT_INTERVALS = 100
 
 
 def output_times(start, end, dt) -> np.ndarray:
@@ -1452,11 +1454,6 @@ class ProblemExec:
         assert isinstance(
             self.system, SolverMixin
         ), "only solveable interfaces are supported for execution context"
-        # this problem is now the system's last (its results: `last_result`, `dataframe`); an
-        # enclosing problem puts the one before back when it reverts
-        configuration.log_old(system, "_last_context", system.__dict__.get("_last_context"))
-        self.system._last_context = self
-
         held = getattr(self.system, "success_thresh", None)
         if isinstance(held, (int, float, np.integer, np.floating)) and not isinstance(held, bool):
             self.success_thresh = float(held)  # (the system's own, a numpy number too)
@@ -1517,19 +1514,6 @@ class ProblemExec:
         return getattr(sesh, "_dynamics_seen", None) != sesh._dynamics
 
     @property
-    def tree_always_save(self):
-        """True when any component in the tree has stochastic properties
-        (`always_save_data`) — rows then record regardless of change tokens.
-        Computed once per root; reset by `compile` (structural change)."""
-        sesh = self.sesh
-        tas = getattr(sesh, "_tree_always_save", None)
-        if tas is None:
-            sys = sesh.system
-            tas = any(getattr(c, "always_save_data", False) for _, c in parts(sys))
-            sesh._tree_always_save = tas
-        return tas
-
-    @property
     def sesh(self):
         """caches the property for the session"""
         if hasattr(self, "inst_sesh"):
@@ -1571,7 +1555,6 @@ class ProblemExec:
         # what the declarations name is checked against the structure as it is now
         graph.verify(sesh.system)
         seen = graph.structure  # recorded below, once the build is complete
-        sesh._tree_always_save = None  # recomputed lazily
 
         # a declaration resolves its references when its owner is built: resolve them again so
         # they follow a component that was swapped since
@@ -2346,51 +2329,33 @@ class ProblemExec:
 
         return True  # our problem will go on
 
-    def save_data(self, index=None, force=False, **add_data):
-        """record one row on the ACTIVE case (explicit recording — the case's first row, a forced
-        one, or one after a change; tabulation is owned by the Result)"""
+    def save_data(self):
+        """record one row of the state now on the ACTIVE case: the post phase of that state first
+        (it runs once per state), then every recorded field and property (tabulation is owned by
+        the Result). Every call records a row"""
 
         sesh = self.sesh
         sesh.post_execute()  # a row holds the post phase of its state (runs once per state)
 
         case = sesh._active_case
-        # anything written anywhere since the last row counts: a nested system or a component
-        # held outside a slot does not reach this system's own change token
-        changed = (
-            graph.stamp != getattr(sesh, "_last_saved_epoch", None)
-            or sesh.tree_always_save
-            # a transient row at a new time is a new row, even when no field moved
-            or (sesh._dxdt is True and sesh._now() != getattr(sesh, "_last_saved_time", None))
-        )
-        if force or not case.rows or changed:
-            # the row is read through the references of the tree as it is now
-            if not sesh.compile(sesh=sesh) and sesh._volatile_refs:
-                sesh.gather_record_refs(sesh=sesh)
-            # (observed: a row reads every property; those reads are not the model's, what a getter
-            # reads in them is)
-            mark = graph.push_mark("record", None, sesh.system) if graph.observing else None
-            try:
-                out = sesh.output_state
-            finally:
-                if mark is not None:
-                    graph.pop_mark(mark)
-            if index is None and sesh._dxdt == True:  # integration
-                index = sesh._now()
+        # the row is read through the references of the tree as it is now
+        if not sesh.compile(sesh=sesh) and sesh._volatile_refs:
+            sesh.gather_record_refs(sesh=sesh)
+        # (observed: a row reads every property; those reads are not the model's, what a getter
+        # reads in them is)
+        mark = graph.push_mark("record", None, sesh.system) if graph.observing else None
+        try:
+            out = sesh.output_state
+        finally:
+            if mark is not None:
+                graph.pop_mark(mark)
+        index = None
+        if sesh._dxdt == True:  # integration
+            index = sesh._now()
+            out["time"] = index
 
-            if add_data:
-                out.update(add_data)
-            if sesh._dxdt == True:
-                out["time"] = sesh._now()
-
-            case.record(out, index=index)
-
-            # dedup marker: the write count this row captured
-            sesh._last_saved_epoch = graph.stamp
-            sesh._last_saved_time = sesh._now()
-            self.debug(f"data saved = {index}")
-
-        elif self.log_level < 15:
-            self.warning(f"no data saved, nothing changed")
+        case.record(out, index=index)
+        self.debug(f"data saved = {index}")
 
     def _check_thread(self):
         """the active problem is process-wide: refuse one opened from a second thread, which
@@ -2447,14 +2412,6 @@ class ProblemExec:
             cc.session = prev
         elif hasattr(cc, "session"):
             del cc.session
-        # restore the system's last_context to the now-active parent root when
-        # it drives the SAME system (a nested episode — e.g. an MPC horizon —
-        # overwrote `_last_context` to itself; on exit the last_context
-        # reads must fall back to the parent, not the exited child's stale
-        # state). A top-level exit (prev is None) leaves `_last_context` on the
-        # just-finished run, preserving `system.dataframe` reads.
-        if prev is not None and getattr(prev, "system", None) is self.system:
-            self.system._last_context = prev
 
     def clean_context(self):
         cc = self.class_cache
@@ -2511,7 +2468,7 @@ class ProblemExec:
         else:
             graph.keep_time(sesh, time)
 
-    def integrate(self, endtime=None, dt=0.001, max_step_dt=0.01, X0=None, time=None, integrator=None, **kw):
+    def integrate(self, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, integrator=None, **kw):
         """march the problem's states from the time its system reads (`graph.clock`: the transient
         marching it, else where the last transient that kept it left it) to `endtime`, or for
         `time`. The engine steps scipy's RK45 (a step is at most `max_step_dt`) and records one
@@ -2522,6 +2479,8 @@ class ProblemExec:
         transient marched (`graph.keep_time`): the problem around the march keeps it or puts it
         back with the fields.
 
+        :param dt: the output spacing, handed to the rate hooks too; None: the duration over
+            `OUTPUT_INTERVALS` (100)
         :param X0: where this transient starts: values for states, and any other input of it (a
             field, a component for a slot). The inputs are written and the system is brought up
             to date before the states are read, so what is integrated is what is in the slots then.
@@ -2571,7 +2530,7 @@ class ProblemExec:
 
         # the clock: that of a transient marching the system, else the time it was left at
         start = float(graph.time(system))
-        if not (dt > 0 and math.isfinite(dt)):
+        if dt is not None and not (dt > 0 and math.isfinite(dt)):
             raise IllegalArgument(f"dt={dt}: the output spacing is a positive, finite time")
         if endtime is None and not (float(time) > 0 and math.isfinite(float(time))):
             raise IllegalArgument(
@@ -2587,6 +2546,8 @@ class ProblemExec:
                 f"of a carried sweep (carry=True) starts where the last one ended; give a duration "
                 f"(time=) to march on from there"
             )
+        if dt is None:  # no output spacing given: the duration in equal intervals
+            dt = (end - start if endtime is not None else float(time)) / OUTPUT_INTERVALS
         outputs = output_times(start, end, dt)
         sesh._time = sesh._last_time = sesh._march_start = start
         sesh._dt = 0
@@ -3586,7 +3547,7 @@ class ProblemExec:
             joined = set(itertools.islice(tree, size, None))
         changes = []
         for key, (obj, name, old) in entries.items():
-            if name in _BOOKKEEPING or key[0] in joined or key[1] == TIME_KEY:
+            if key[0] in joined or key[1] == TIME_KEY:
                 continue
             now = getattr(obj, name, None)
             was = before.get(key, old)
@@ -3627,7 +3588,6 @@ class ProblemExec:
             not (sesh.problem_objs or sesh._needs_tell) or "success_thresh" in vars(sesh)
         )
         if answer.success and (de < thresh if held else True):
-            sesh.system._converged = True  # TODO: put in context
             sesh._converged = True
             output["success"] = True
 
@@ -3636,12 +3596,10 @@ class ProblemExec:
             self.warning(
                 f"solver didnt meet threshold: {de} <? {thresh} ! {answer.x} -> residual: {answer.fun}"
             )
-            sesh.system._converged = False
             sesh._converged = False
             output["success"] = False  # only false with threshold
 
         else:
-            sesh.system._converged = False
             sesh._converged = False
             if self.opt_fail:
                 raise Exception(f"solver didnt converge: {answer}")
@@ -3858,7 +3816,7 @@ class ProblemExec:
                         ccst = ref_to_val_constraint(
                             system,
                             varref.comp,
-                            system.last_context,
+                            self,
                             Xrefs,
                             varref,
                             kind,
@@ -3894,7 +3852,7 @@ class ProblemExec:
                             ccst = ref_to_val_constraint(
                                 system,
                                 varref.comp,
-                                system.last_context,
+                                self,
                                 Xrefs,
                                 varref,
                                 kind,
@@ -3937,7 +3895,7 @@ class ProblemExec:
                             Xrefs,
                             "ineq",
                             cval,
-                            system.last_context,
+                            self,
                             **kw,
                         )
                     )
@@ -3947,7 +3905,7 @@ class ProblemExec:
             if slvr in sesh._named_zeros:  # named at the call: its path is zero
                 con_info.append(f"eq_{slvr}")
                 con_list.append(
-                    create_constraint(system, ref.comp, Xrefs, "eq", ref, system.last_context, **kw)
+                    create_constraint(system, ref.comp, Xrefs, "eq", ref, self, **kw)
                 )
             elif slvr in slv_inst and slvr in all_refz.get("solver.eq", {}):
                 slv = slv_inst[slvr]
@@ -3969,7 +3927,7 @@ class ProblemExec:
                                 Xrefs,
                                 "eq",
                                 cval,
-                                system.last_context,
+                                self,
                                 **kw,
                             )
                         )
@@ -3984,7 +3942,7 @@ class ProblemExec:
                         Xrefs,
                         "eq",
                         ref,
-                        system.last_context,
+                        self,
                         **kw,
                     )
                 )
@@ -4472,7 +4430,7 @@ class ProblemExec:
                     con_ref = ref_to_val_constraint(
                         system,
                         varref.comp,
-                        system.last_context,
+                        self,
                         Xrefs,
                         varref,
                         "min",
@@ -4554,19 +4512,6 @@ class ProblemExec:
                 raise KeyError(f"conflict with integrator name {key} and dynamic state")
             dc.update({key: intinst.var_ref})
         return dc
-
-    # Dataframe support
-
-    @property
-    def numeric_data(self):
-        """numeric rows over the WHOLE run (all cases of the Result)"""
-        return self.sesh._result.numeric_rows
-
-    @property
-    def dataframe(self) -> pd.DataFrame:
-        """the run's combined dataframe (all cases); per-case frames live on
-        `self.result.cases[i].dataframe`"""
-        return pd.DataFrame(self.numeric_data)
 
     # TODO: expose optoin for saving all or part of the system information, for now lets default to all (saftey first, then performance :)
     def get_parent_key(self, key, look_back_num=1):
@@ -4703,13 +4648,13 @@ VERB_OPTIONS = {
 
 
 def _left_changed(entries) -> bool:
-    """a field the change log `entries` holds is at another value than its old one (the time and
-    bookkeeping aside): something was written and kept. A component put in a slot is another
+    """a field the change log `entries` holds is at another value than its old one (the time
+    aside): something was written and kept. A component put in a slot is another
     value unless it is one built again from the same inputs (`_unchanged`)"""
     return any(
         not _unchanged(old, getattr(obj, name, None))
         for key, (obj, name, old) in entries.items()
-        if key[1] != TIME_KEY and name not in _BOOKKEEPING
+        if key[1] != TIME_KEY
     )
 
 
