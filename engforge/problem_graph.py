@@ -12,10 +12,15 @@ their run.
 Nodes (``kind``):
   class        the class                  @forge registers it
   field / property / slot   ("attr", class, name)   the class's own attributes
-  signal / unknown / equation / limit / objective / integrator / procedure / plot / trace
+  signal / unknown / equation / limit / objective / integrator / procedure
                ("decl", class, name)      a declaration on the class
   combo        ("combo", name)            "*" is every problem (an untagged signal or procedure)
-  instance     a uuid4 integer            a forge object, when it is built (``add``)
+  instance     its uid: an int, counted   a forge object, when it is built (``add``); a uid is
+                                          never given to another object in the process
+
+Addresses: the field, property or slot `name` of an instance is ``(uid, name)``, the key of its node
+in the problem map (``map``) and a Ref's ``address``; ``gid`` numbers each address (an int, counted)
+while its instance lives, and ``address`` gives a gid's address back.
 
 Edges (key): inherits (class -> base), has (class -> attribute), accepts (slot -> class),
 member_type (collection class -> class), declares (class -> declaration), tagged (declaration ->
@@ -58,7 +63,6 @@ import fnmatch
 import itertools
 import numbers
 import typing
-import uuid
 import weakref
 
 import attrs
@@ -275,8 +279,6 @@ class ClassSchema:
         self.solvers = typed("solvers_attributes")
         self.integrators = typed("transients_attributes")
         self.procedures = dict(get("procedures_classdef")())  # name -> (combos or None, mode)
-        self.plots = typed("plot_attributes")
-        self.traces = typed("trace_attributes")
         self._by_decl = None  # declaration class -> its paths (paths_of)
         self._inspected = None  # {name: (kind, Facts)}: the inspector's reading, once a map asks
         self._statements = None  # the reads= / writes= its getters and procedures state
@@ -409,6 +411,11 @@ class ProblemGraph:
         # the instances: {uid: weak reference}, and the uids of those collected since the last event
         self._objects = {}
         self._dead = []
+        self._uids = itertools.count(1)  # an instance's uid: counted, never given again
+        # the addresses: (uid, name) -> gid, gid -> (uid, name), and the gids of each uid (freed
+        # with their instance); a gid is counted too, never given again
+        self._gids, self._addresses, self._gids_of = {}, {}, {}
+        self._gid_count = itertools.count(1)
         # routing: the open problems in the order they opened, and the problems each instance is
         # part of (innermost last). The problems own their scope, change logs and stamps.
         self.open_problems = []
@@ -437,7 +444,7 @@ class ProblemGraph:
         """`obj` joins the map: a node under a new uid, its instance_of edge, and edges to what it
         holds. Called when it is built; a copy or an unpickled object is added on first use."""
         self._reap()
-        u = uuid.uuid4().int
+        u = next(self._uids)
         obj.__dict__["_uid"] = u
         cls = type(obj)
         if cls not in self.G:  # a class out of the registry (replaced, or a plain subclass)
@@ -467,6 +474,8 @@ class ProblemGraph:
             u = self._dead.pop()
             self._objects.pop(u, None)
             self.times.pop(u, None)
+            for g in self._gids_of.pop(u, ()):
+                self._gids.pop(self._addresses.pop(g), None)
             if u in self.G:
                 classes.update(v for _, v, k in self.G.out_edges(u, keys=True) if k == "instance_of")
                 self.G.remove_node(u)
@@ -486,6 +495,22 @@ class ProblemGraph:
         """the object of a uid, or None when it was collected"""
         ref = self._objects.get(u)
         return ref() if ref is not None else None
+
+    def gid(self, obj, name) -> int:
+        """the gid of the address ``(uid, name)`` of `obj`: the same int while `obj` lives, and an
+        int no other address is ever given"""
+        u = self.uid(obj)
+        g = self._gids.get((u, name))
+        if g is None:
+            g = self._gids[(u, name)] = next(self._gid_count)
+            self._addresses[g] = (u, name)
+            self._gids_of.setdefault(u, []).append(g)
+        return g
+
+    def address(self, gid):
+        """the address ``(uid, name)`` a gid numbers, or None once its instance was collected"""
+        self._reap()
+        return self._addresses.get(gid)
 
     def held(self, obj, members=True):
         """``(key, component)`` for what `obj` holds now: the components in its slots, in the order
@@ -886,7 +911,7 @@ class ProblemGraph:
         marks = self._marks
         mark = marks[-1] if marks else None
         if self.restoring or (mark is not None and mark.kind == "revert"):
-            if changed:  # (kept apart: the profile's caches see the value change)
+            if changed:  # (kept apart: no write of the model, but the value changed)
                 for obs in self._observations:
                     obs.clock += 1
                     obs.putbacks.append((obs.clock, instance, field))
@@ -1161,10 +1186,6 @@ class ProblemGraph:
             self._declare(cls, name, "integrator", trn.combos, mode=trn.mode, axis=axis)
         for name, (combos, mode) in sch.procedures.items():
             self._declare(cls, name, "procedure", combos or ("*",), mode=mode)
-        for name in sch.plots:
-            self._declare(cls, name, "plot", ())
-        for name in sch.traces:
-            self._declare(cls, name, "trace", ())
         self._map_facts(cls)
 
     def _axis_node(self, name):
@@ -1261,7 +1282,7 @@ class ProblemGraph:
         sch = self.schema(cls)
         if sch._inspected is None:
             from engforge import inspection
-
+            #FIXME: should read global facts storage?
             sch._inspected = inspection.inspect_class(cls)
             inspection.alert(cls, sch._inspected)
             if cls in self.G and self.G.nodes[cls].get("mapped"):
@@ -1617,8 +1638,8 @@ class ProblemGraph:
         - ``assumed``: the stance. ``pessimistic`` (default) assumes that a function the inspector
           cannot follow reads every attribute the root reaches and the clock (each of them ->
           ``<everything>`` -> the function), and, a procedure, writes every field (the procedure ->
-          ``<every field>`` -> each field); a statement does not narrow that until a run confirms
-          it. ``optimistic`` assumes nothing.
+          ``<every field>`` -> each field); a statement does not narrow that. ``optimistic``
+          assumes nothing.
 
         Nothing in it changes a solved value: it is evidence."""
         from engforge.binding import SKIPPED_NAMES
@@ -1649,7 +1670,7 @@ class ProblemGraph:
             decls.update({n: "integrator" for n in sch.integrators})
             decls.update({n: "procedure" for n in sch.procedures})
             for name, a in (attrs.fields_dict(cls) if attrs.has(cls) else {}).items():
-                if name in decls or name in skipped or name in sch.plots or name in sch.traces:
+                if name in decls or name in skipped:
                     continue
                 kind = "slot" if name in sch.slots else "field"
                 data = {"path": prefix + name, "kind": kind, "input": name in sch.fields or kind == "slot"}
@@ -1707,21 +1728,17 @@ class ProblemGraph:
         if problem is not None:
             self._map_problem(m, root, problem)
         if stance == "pessimistic":
-            # what a run's checks confirmed of a statement stands (a card's `confirmed`). "Reads
-            # everything" and "writes every field" go through one node each, so the map grows with
-            # the model, not with the model times the functions it cannot follow
-            confirmed = getattr(problem, "confirmed", None) or {}
+            # "reads everything" and "writes every field" go through one node each, so the map
+            # grows with the model, not with the model times the functions it cannot follow
             axes = [n for n, d in m.nodes(data=True) if d.get("kind") == "axis"]
             everything, every_field = (None, "<everything>"), (None, "<every field>")
             for code, kind in assumed:
-                parts = confirmed.get(code, ())
-                if "reads" not in parts:
-                    if everything not in m:
-                        m.add_node(everything, path="<everything>", kind="assumed")
-                        for node in attributes + axes:
-                            m.add_edge(node, everything, key=("read", "assumed"), kind="read", source="assumed")
-                    m.add_edge(everything, code, key=("read", "assumed"), kind="read", source="assumed")
-                if kind == "procedure" and "writes" not in parts:
+                if everything not in m:
+                    m.add_node(everything, path="<everything>", kind="assumed")
+                    for node in attributes + axes:
+                        m.add_edge(node, everything, key=("read", "assumed"), kind="read", source="assumed")
+                m.add_edge(everything, code, key=("read", "assumed"), kind="read", source="assumed")
+                if kind == "procedure":
                     if every_field not in m:
                         m.add_node(every_field, path="<every field>", kind="assumed")
                         for node in fields:
@@ -1928,7 +1945,7 @@ class ProblemGraph:
                     if not facts.flags:
                         continue
                     reads, writes = inspection.stated(cls, name, kind)
-                    status = "specified, unconfirmed" if reads or writes else "flagged"
+                    status = "specified" if reads or writes else "flagged"
                     first = facts.flags[0]
                     codes = ", ".join(dict.fromkeys(f.code for f in facts.flags))
                     lines.append(

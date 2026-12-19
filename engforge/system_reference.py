@@ -13,6 +13,7 @@ import scipy.optimize as sciopt
 from contextlib import contextmanager
 from engforge.properties import *
 import copy
+import weakref
 from difflib import get_close_matches
 
 
@@ -21,6 +22,48 @@ class RefLog(LoggingMixin):
 
 
 log = RefLog()
+
+_graph = _Configuration = None  # (imported on first use: they import this module)
+_FIELDS = weakref.WeakKeyDictionary()  # class -> its attrs fields by name (fixed once it is built)
+_NOTHING = object()
+
+
+def _address(comp, key, use_dict):
+    """where a ref's value lives, and whether that is final. On a forge object it is ``(uid, key)``:
+    the key of its node in the problem map, never another object's (an id() is given again once
+    its object is collected). A forge object being built has no uid yet (its declarations make
+    their refs before it joins the graph): by identity until it does. A dict's key, or another
+    object's attribute: by identity."""
+    global _graph, _Configuration
+    if use_dict:
+        return ("dict", id(comp), key), True
+    if _graph is None:
+        from engforge.problem_graph import graph as _graph
+        from engforge.configuration import Configuration as _Configuration
+    if isinstance(comp, _Configuration):
+        if comp.__dict__.get("_uid") is None:
+            return ("object", id(comp), key), False
+        return (_graph.uid(comp), key), True
+    return ("object", id(comp), key), True
+
+
+_cfg = None  # engforge.configuration (imported on first use: it imports this module)
+
+
+def _engine_writes(comp, key) -> bool:
+    """the engine writes `comp.key` itself, a plain field (configuration.engine_write)"""
+    global _cfg
+    if _cfg is None:
+        from engforge import configuration as _cfg
+    return key in _cfg.plain_fields(type(comp))
+
+
+def _fields_of(cls) -> dict:
+    """the attrs fields of `cls` by name"""
+    found = _FIELDS.get(cls)
+    if found is None:
+        found = _FIELDS[cls] = cls.cls_all_attrs_fields()
+    return found
 
 
 def refset_input(refs, delta_dict, chk=True, fail=True, warn=True, scope="ref"):
@@ -60,31 +103,6 @@ def refset_get(refs, *args, **kw):
     return out
 
 
-# def f_root(ResRef: collections.OrderedDict, norm: dict = None):
-#     residual = [v.value() / (norm[k] if norm else 1) for k, v in ResRef.items()]
-#     res = np.array(residual)
-#     return res
-#
-#
-# def f_min(ResRef: collections.OrderedDict, norm: dict = None):
-#     res = [v.value() / (norm[k] if norm else 1) for k, v in ResRef.items()]
-#     ans = np.linalg.norm(res, 2)
-#
-#     if ans < 1:
-#         return ans**0.5
-#     return ans
-
-
-def eval_ref(canidate, *args, **kw):
-    # print(f'eval_ref {canidate,args,kw}')
-    if isinstance(canidate, Ref):
-        return canidate.value(*args, **kw)
-    elif callable(canidate):
-        o = canidate(*args, **kw)
-        return o
-    return canidate
-
-
 def scale_val(val, mult=None, bias=None, power=None) -> float:
     if any((mult, bias, power)):
         if power is not None:
@@ -98,8 +116,6 @@ def scale_val(val, mult=None, bias=None, power=None) -> float:
 
 def maybe_ref(can, astype=None, mult=None, bias=None, power=None, *args, **kw):
     """returns the value of a ref if it is a ref, otherwise returns the value"""
-    # print(f'maybe  {can,astype}')
-    # print(can,astype,mult,bias,power,args,kw)
     if isinstance(can, Ref):
         val = can.value(*args, **kw)
         return scale_val(val, mult, bias, power)
@@ -128,12 +144,13 @@ class Ref:
 
     The key can be a callable of (*args,**kw) only in which case Ref.value(*args,**kw) will take input, and the ref will be evaluated as the result of the callable (allow_set=False), this renders the component unused, and disables the ability to set the value of the reference.
 
-    A ref is an address: where its value lives (`address`), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem_context.Layout).
+    A ref is an address: where its value lives (`address`: ``(uid, key)`` on a forge object, the key of its node in the problem map), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem_context.Layout).
     """
 
     __slots__ = [
         "comp",
         "key",
+        "_addr",
         "use_call",
         "use_dict",
         "allow_set",
@@ -141,6 +158,7 @@ class Ref:
         "key_override",
         "_value_eval",
         "_value_set",
+        "_direct",
         "_log_func",
         "hxd",
         "_name",
@@ -185,10 +203,11 @@ class Ref:
             self.eval_f = eval_f
             if not self.use_dict:
                 self._name = self.comp.classname
+        self._addr = None  # (`address`, made on first use)
 
         self.attr_type = None
         if self.allow_set and isinstance(self.comp, AttributedBaseMixin):
-            fieldz = self.comp.__class__.cls_all_attrs_fields()
+            fieldz = _fields_of(self.comp.__class__)
             atr_canidate = fieldz.get(self.key, None)
             if isinstance(atr_canidate, attrs.Attribute):
                 self.attr_type = atr_canidate.type
@@ -202,14 +221,17 @@ class Ref:
         self.setup_calls()
 
     def setup_calls(self):
-        """caches the accessors of this address: `_value_eval` reads it, `_value_set` writes it"""
+        """caches the accessors of this address: `_value_eval` reads it, `_value_set` writes it
+        (`_direct`: a plain field, which `set_value` writes as the engine's write)"""
         comp, key = self.comp, self.key
+        self._direct = False
         if self.key_override or key == "":
             self._value_set = None  # a function or the component itself: nothing to write
         elif self.use_dict:
             self._value_set = lambda val: comp.__setitem__(key, val)
         else:
             self._value_set = lambda val: setattr(comp, key, val)
+            self._direct = _engine_writes(comp, key)
 
         # (not the truth of comp: a collection's is its length, unknown before it has members)
         if isinstance(self.comp, LoggingMixin) and self.comp.log_level <= 2:
@@ -267,6 +289,23 @@ class Ref:
 
     def set_value(self, val):
         if self.allow_set:
+            if self._direct:  # a plain field: the engine writes it (configuration.engine_write)
+                comp = self.comp
+                # a plain value that is already there is not written again (a numpy int or bool
+                # equal to an int or bool field's value included: it is not stored). The value the
+                # field holds is compared, not what `value` gives (an eval_f's); an array on either
+                # side is compared by engine_write
+                if self.attr_type in (str, float, int, bool):
+                    cur = comp.__dict__.get(self.key, _NOTHING)
+                    if cur is not _NOTHING:
+                        try:
+                            if not (cur != val):
+                                return None
+                        except (ValueError, TypeError):
+                            pass
+                if comp and comp.log_level < 10:
+                    comp.msg(f"REF[set] {self} <- {val}")
+                return _cfg.engine_write(comp, self.key, val)
             # a plain value that is already there is not written again
             if self.attr_type not in (str, float, int, bool) or self.value() != val:
                 if not self.use_dict and self.comp and self.comp.log_level < 10:
@@ -278,7 +317,18 @@ class Ref:
     @property
     def address(self) -> tuple:
         """where this ref's value lives: two refs with the same address are the same target"""
-        return (id(self.comp), self.key)
+        found = self._addr
+        if found is None:
+            found, final = _address(self.comp, self.key, self.use_dict)
+            if final:
+                self._addr = found
+        return found
+
+    def __getstate__(self):
+        """a copy (deepcopy, pickle) makes its own address: its component may be a copy too"""
+        state = {s: getattr(self, s) for s in self.__slots__ if hasattr(self, s)}
+        state["_addr"] = None
+        return None, state
 
     @property
     def full_key(self):
