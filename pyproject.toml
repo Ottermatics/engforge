@@ -24,10 +24,9 @@ requires-python = ">=3.9"
 # Minimal "problem-response" core deps only. Non-core concerns (plotting, data,
 # google, distributed) live in optional extras / downstream packages. Dropped as
 # unused: arrow, jupyter, scikit-learn, tabulate, networkx-query, methodtools.
-# matplotlib + seaborn moved to the [viz] extra.
+# Plots and reports are engforge-data's.
 dependencies = [
     "attrs~=23.2.0",
-    "deepdiff>=6.3.1",
     "greenlet>=3.0",
     "networkx>=2.8",
     "numpy>=1.24.3,<2",
@@ -35,7 +34,6 @@ dependencies = [
     "pandas>=2.1,<2.2",
     "randomname~=0.2.1",
     "termcolor",
-    "pyee",
     "tomli>=1.2.0;python_version<'3.11'"
 ]
 
@@ -53,11 +51,6 @@ dev = [
     "sphinx>=3.2.1",
     "recommonmark>=0.6.0",
     "sphinx-rtd-theme>=1.0.0",
-]
-
-viz = [
-    "matplotlib~=3.8.1",
-    "seaborn",
 ]
 
 # The `eng` extra is GONE: engforge/eng/* moved to the domain toolboxes, so
@@ -81,7 +74,7 @@ docs = [
 # they depend on engforge, so naming them here makes CI's `pip install -e .[all]`
 # fail whenever they aren't published. Install those directly when you need them.
 all = [
-    "engforge[viz,docs,dev]",
+    "engforge[docs,dev]",
 ]
 
 [tool.setuptools]

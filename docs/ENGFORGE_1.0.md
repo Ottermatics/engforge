@@ -7,13 +7,17 @@
 > settle, the root solver, the gradient-free one-unknown solve and `lift=`. The ready board of Part
 > VIII is 11 of 11. The problem map is used, each use checking itself: small-int uids and addresses
 > in the graph, references bound once per arrangement and kept on the system, the engine's own writes
-> of plain fields, the pre signals laid out once per build (and, asked for, run in a settling order
-> tried before it is taken), a march's rates by position, the stop on a reverting child's input read at the answer
-> (declared reads checked before the run, assumed ones armed at run time), reliability tiers with
-> probes on a stand-in self and the one table of defaults (`engforge.reliability`). Not built:
+> of plain fields, the pre signals laid out once per build, a march's rates by position, the stop on a reverting child's input read at the answer
+> (declared reads checked before the run, assumed ones armed at run time). Not built:
 > positional undo logs and routes, a validity-bit cache, block solves, folding, coloured differences,
 > mock and batch evaluation. Not adopted: the static function scanner, state snapshots, the event
 > bus. The idea ledger is [IDEAS.md](IDEAS.md).
+>
+> **Consolidation (from 2026-12-16).** The core is being cut back to what a solve needs. Removed so
+> far: the reliability tiers, the probes on a stand-in self, the problem card, the profile, the
+> opt-in settling order of the pre signals, the engine's switches, four verb options nobody passed,
+> names nothing used, the save modes, and plots, `Analysis` and the reporters (for engforge-data)
+> (IDEAS.md, section 11).
 
 *The unified design for engforge 1.0. Parts I–IV are the drawing-board foundation: the update
 cycles our problem classes require, what the current system executes, the measured gap, and the

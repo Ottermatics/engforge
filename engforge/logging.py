@@ -2,16 +2,8 @@ import logging
 import traceback
 import sys, os
 import weakref
-from pyee import EventEmitter
 from termcolor import colored
-import requests
 import json
-
-global log_change_emitter
-log_change_emitter = EventEmitter()  # for listeners outside engforge; no object registers itself
-
-
-BASIC_LOG_FMT = "[%(name)-24s]%(message)s"
 
 global LOG_LEVEL
 LOG_LEVEL = logging.INFO
@@ -79,7 +71,6 @@ def change_all_log_levels(new_log_level: int = 20, inst=None, check_function=Non
             unit.log_level = new_log_level
             if unit._log is not None:
                 unit._log.setLevel(new_log_level)
-    log_change_emitter.emit("change_level", new_log_level, check_function)
     LoggingMixin.log_level = new_log_level
     if inst:
         inst.log_level = new_log_level
@@ -198,10 +189,6 @@ class LoggingMixin(logging.Filter):
         tb = "\n".join(traceback.format_exception(error, value=error, tb=tb))
         msgfmt = ("\n" + " " * 51 + "|").join(str(msg).split("\n"))
 
-        # tbcl = colored(tb, "red")
-        # self.logger.exception( fmt.format(msg=msgfmt,err=tbcl))
-        # self.logger.exception( msgfmt)
-
         m = colored(fmt.format(msg=msgfmt, err=tb), "red")
         self.logger.error(m)
 
@@ -230,9 +217,9 @@ class LoggingMixin(logging.Filter):
             )
         }
         self.info(f"Slack Notification : {url}:{category},{message}")
-        slack_note = requests.post(
-            url, data=json.dumps(data).encode("ascii"), headers=headers
-        )
+        import requests  # (only a slack notification needs it: not a dependency of the core)
+
+        requests.post(url, data=json.dumps(data).encode("ascii"), headers=headers)
 
     def message_with_identiy(self, message: str, color=None):
         """converts to color and string via the termcolor library
@@ -267,53 +254,3 @@ class Log(LoggingMixin):
 
 log = Log()
 
-
-# try:
-#     logging.getLogger('parso.cache').disabled=True
-#     logging.getLogger('parso.cache.pickle').disabled=True
-#     logging.getLogger('parso.python.diff').disabled=True
-#
-# except Exception as e:
-#     log.warning(f'could not diable parso {e}')
-# def installGELFLogger():
-#     '''Installs GELF Logger'''
-#     # self.gelf = graypy.GELFTLSHandler(GELF_HOST,GELF_PORT, validate=True,\
-#     #                         ca_certs=credfile('graylog-clients-ca.crt'),\
-#     #                         certfile = credfile('test-client.crt'),
-#     #                         keyfile = credfile('test-client.key')
-#     #                         )
-#     log = logging.getLogger('')
-#     gelf = graypy.GELFUDPHandler(host=GELF_HOST,port=12203, extra_fields=True)
-#     log.addHandler(gelf)
-
-
-# def installSTDLogger(fmt = BASIC_LOG_FMT):
-#     '''We only want std logging to start'''
-#     log = logging.getLogger('')
-#     sh = logging.StreamHandler(sys.stdout)
-#     peerlog = logging.Formatter()
-#     sh.setFormatter(peerlog)
-#     log.addHandler( sh )
-#
-#
-# def set_all_loggers_to(level,set_stdout=False,all_loggers=False):
-#     global LOG_LEVEL
-#     LOG_LEVEL = level
-#
-#     if set_stdout: installSTDLogger()
-#
-#     logging.basicConfig(level = LOG_LEVEL) #basic config
-#
-#     log = logging.getLogger()
-#     log.setLevel(LOG_LEVEL)# Set Root Logger
-#
-#     log.setLevel(level) #root
-#
-#     loggers = [logging.getLogger(name) for name in logging.root.manager.loggerDict]
-#     for logger in loggers:
-#         if logger.__class__.__name__.lower().startswith('engforge'):
-#             logger.log(LOG_LEVEL,'setting log level: {}'.format(LOG_LEVEL))
-#             logger.setLevel(LOG_LEVEL)
-#         elif all_loggers:
-#             logger.log(LOG_LEVEL,'setting log level: {}'.format(LOG_LEVEL))
-#             logger.setLevel(LOG_LEVEL)

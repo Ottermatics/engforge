@@ -3,7 +3,6 @@
 import unittest
 
 from engforge import *
-from engforge.attr_plotting import *
 from engforge._testing_components import SpringMass
 
 from scipy.optimize import curve_fit, least_squares

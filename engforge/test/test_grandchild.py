@@ -584,16 +584,6 @@ class TestAssumedRead(unittest.TestCase):
         self.assertFalse(ProblemExec.cls_is_active())
         self.assertNotIn("c", type(m).__dict__)
 
-    def test_forced_probes_change_no_stop(self):
-        from unittest import mock
-        from engforge import probing
-
-        with mock.patch.object(probing, "FORCED", True):
-            m = SetsItsOwn()
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
-                pb.eval(c=5.0, name="sub")
-        self.assertAlmostEqual(m.d, 12.0, places=4)
-
     def test_the_steps_own_value_put_back_is_no_trap(self):
         m = SetsItsOwn()
         with m.solve(vars="d", obj="q", combos="opt") as pb:

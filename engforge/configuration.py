@@ -8,6 +8,8 @@ from engforge.problem_graph import graph
 import randomname
 import datetime
 import copy
+import operator
+import weakref
 
 
 # make a module logger
@@ -231,6 +233,158 @@ def property_changed(instance, variable, value):
     return value
 
 
+#: kept on a class, in its own __dict__: its plain fields (`plain_fields`)
+_PLAIN = "_engforge_plain_fields"
+
+
+def plain_fields(cls) -> frozenset:
+    """the fields of a forge class that the engine writes itself (`engine_write`): attrs fields
+    whose only on_setattr is the change hook (none of their own: no validator, no converter), kept
+    in the instance's __dict__, that are no slot and decide no structure"""
+    found = cls.__dict__.get(_PLAIN)
+    if found is None:
+        found = frozenset()
+        if attrs.has(cls) and issubclass(cls, _TabulationMixin or _late_imports()):
+            other = set(graph.schema(cls).slots) | set(getattr(cls, "_structural_fields", ()) or ())
+            found = frozenset(
+                a.name
+                for a in attrs.fields(cls)
+                if a.on_setattr is None and a.name not in other and _in_dict(cls, a.name)
+            )
+        try:
+            setattr(cls, _PLAIN, found)
+        except TypeError:  # (a built-in class)
+            pass
+    return found
+
+
+def _in_dict(cls, name) -> bool:
+    """the field is kept in the instance's __dict__: no data descriptor of the class (a slot of a
+    slotted class, a property) stands in its place; a tripwire armed on it (or on a base class)
+    keeps it there"""
+    found = getattr(cls, name, None)
+    return found is None or isinstance(found, _Tripwire) or not hasattr(type(found), "__set__")
+
+
+def engine_write(instance, name, value):
+    """a write the engine makes -- an unknown scattered, a field copied by a signal, a value put
+    back -- to a plain field (`plain_fields`): what attrs' __setattr__ and the change hook do,
+    without their dispatch. While observing it goes through setattr, so the write is recorded
+    against the code running."""
+    if _observing:
+        setattr(instance, name, value)
+        return
+    d = instance.__dict__
+    cur = d.get(name, _MISSING)
+    if cur is _MISSING:
+        cur = getattr(instance, name, _MISSING)
+    if isinstance(value, _SCALARS):
+        try:
+            if value == cur or (value != value and cur != cur):  # unchanged; NaN to NaN too
+                return
+        except (ValueError, TypeError):
+            pass  # the field holds an array: not a scalar comparison
+        else:
+            if isinstance(cur, _SCALARS) and log.log_level > 6:
+                # one plain value for another: no structure moves (a plain field is no slot and
+                # decides none), so the write goes to the problems holding the object at once
+                graph.written(instance, name, cur)
+                d[name] = value
+                return
+    elif value is cur and (value is None or isinstance(value, Configuration)):
+        return
+    record_change(instance, name, cur, value)
+    d[name] = value
+
+
+# The tripwire: a field a reverting child wrote an input to, that the answer of the problem around
+# it reads (by the problem map: a read it follows, or one it assumes), stands armed from the child's
+# put-back to the end of the step (problem_context: Problem._prepare_watch,
+# ProblemExec._watch_after). Read while that problem reads its answer (its objective, equations and
+# limits: `answering`), it stops the run, unless the problem wrote the field itself since: its own
+# open logs hold it (the step's own writes, and a kept child's, are handed to them; a reverting
+# child's are put back). A write of the value the field already holds is no write (nothing is
+# logged): it does not make the value the problem's own, and the run stops (the ways out stand:
+# revert=False on the child, or read its value by name).
+_ABSENT = object()
+_wires = {}  # (class, field name) -> the _Tripwire standing in the class for the field
+_answering = None  # the problem (its context) reading its answer now
+
+
+class _Tripwire:
+    """a data descriptor that stands in a class for one of its fields while instances of it are
+    armed: it reads and writes the instance's __dict__ as the field does, and raises on a read of
+    an armed instance while the problem that armed it reads its answer, unless that problem wrote
+    the field itself (its open logs hold it)"""
+
+    __slots__ = ("name", "armed", "had")
+
+    def __init__(self, name, had):
+        self.name, self.had = name, had
+        self.armed = {}  # (id(instance), id(problem)) -> (instance, the problem that armed it, what stops)
+
+    def __get__(self, inst, owner=None):
+        if inst is None:
+            return self
+        if _answering is not None:
+            found = self.armed.get((id(inst), id(_answering)))
+            if found is not None and found[0] is inst and found[1] is _answering:
+                key = (inst.__dict__.get("_uid"), self.name)
+                if not any(key in log for log in (_answering._logs or ())):
+                    from engforge.problem_context import IllegalArgument
+
+                    raise IllegalArgument(found[2])
+                unread = getattr(_answering, "_armed_keys", None)
+                if unread:
+                    unread.discard(key)  # (read, and the problem's own: nothing to warn of)
+        try:
+            return inst.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(self.name) from None
+
+    def __set__(self, inst, value):
+        inst.__dict__[self.name] = value
+
+
+def arm(obj, name, owner, message) -> bool:
+    """arm the field `name` of `obj` for the problem `owner`, to stop with `message` if read while
+    it reads its answer and not written by it since; False where a slot or a property holds the
+    field (not armed)"""
+    cls = type(obj)
+    wire = _wires.get((cls, name))
+    if wire is None:
+        had = cls.__dict__.get(name, _ABSENT)
+        if had is not _ABSENT and hasattr(type(had), "__set__"):
+            return False
+        if not _in_dict(cls, name):
+            return False
+        wire = _wires[(cls, name)] = _Tripwire(name, had)
+        setattr(cls, name, wire)
+    wire.armed[(id(obj), id(owner))] = (obj, owner, message)
+    return True
+
+
+def disarm(owner):
+    """let go of what the problem `owner` armed; a class keeps no tripwire with nothing armed"""
+    for key, wire in list(_wires.items()):
+        for k in [k for k, v in wire.armed.items() if v[1] is owner]:
+            del wire.armed[k]
+        if not wire.armed:
+            del _wires[key]
+            cls, name = key
+            if wire.had is _ABSENT:
+                delattr(cls, name)
+            else:
+                setattr(cls, name, wire.had)
+
+
+def answering(problem):
+    """the problem (its context) that reads its answer from now on, or None; returns the one before"""
+    global _answering
+    was, _answering = _answering, problem
+    return was
+
+
 def record_change(instance, name, cur, value=_MISSING):
     """the single sink for a change of `instance.name` from `cur` to `value`: a change of what it
     holds is a structure event, the old value is logged by the innermost open problem `instance`
@@ -303,9 +457,14 @@ def _later(problem) -> list:
     return ops[at + 1 :] if at is not None else []
 
 
+_SEQ = operator.attrgetter("seq")
+
+
 def _open_logs() -> list:
     """every open change log of every open problem, in the order they opened"""
-    return sorted((s for q in graph.open_problems for s in (q._logs or ())), key=lambda s: s.seq)
+    logs = [s for q in graph.open_problems if q._logs for s in q._logs]
+    logs.sort(key=_SEQ)
+    return logs
 
 
 def _is_open(entries) -> bool:
@@ -329,7 +488,11 @@ def _put_back(todo, logged: bool):
             refused, error = [], None
             for entry in pending:
                 try:
-                    setattr(*entry)
+                    obj, name, old = entry
+                    if name in plain_fields(type(obj)):
+                        engine_write(obj, name, old)
+                    else:
+                        setattr(obj, name, old)
                 except Exception as e:
                     refused.append(entry)
                     error = error or e
@@ -404,6 +567,28 @@ def scope_close(entries, revert: bool = False):
     """end the log `entries`: put its values back (`revert`), or hand each to the nearest log opened
     before it that answers for its object (which keeps its own older value). Logs opened after it
     and left open are put back first (`scope_drop_later`)."""
+    problem, seq = entries.problem, entries.seq
+    logs = problem._logs
+    if logs and logs[-1] is entries:
+        # the usual close: its problem is open and no log opened after it is, so nothing is
+        # dropped and it comes off the top of its problem's logs
+        newest = held = False
+        for q in graph.open_problems:
+            held = held or q is problem
+            ql = q._logs
+            if ql and ql[-1].seq > seq:
+                break
+        else:
+            newest = True
+        if newest and held:
+            logs.pop()
+            if not entries:
+                return  # (nothing to put back or hand down)
+            if revert:
+                scope_restore(entries)
+            else:
+                _hand_down(entries, _open_logs()[::-1])
+            return
     if not _is_open(entries):
         return
     try:
@@ -416,7 +601,12 @@ def scope_close(entries, revert: bool = False):
     if revert:
         scope_restore(entries)
         return
-    below = [s for s in reversed(opened) if s.seq < entries.seq]
+    _hand_down(entries, [s for s in reversed(opened) if s.seq < entries.seq])
+
+
+def _hand_down(entries, below):
+    """hand each first old value of the closed log `entries` to the nearest log of `below` (newest
+    first) that answers for its object, which keeps its own older one"""
     for key, entry in entries.items():
         for log in below:
             if key[0] in log.tree:
@@ -436,7 +626,7 @@ def _chain_change_hook(attribute):
 
 # Class Definition Wrapper Methods
 def signals_slots_handler(
-    cls, fields, slots=True, signals=True, solvers=True, sys=True, plots=True
+    cls, fields, slots=True, signals=True, solvers=True, sys=True
 ):
     """
     creates attributes as per the attrs.define field_transformer use case.
@@ -446,22 +636,6 @@ def signals_slots_handler(
     from engforge.problem_context import ProblemExec
 
     log.debug(f"transforming signals and slots for {cls.__name__}")
-
-    # add attrs attributes from mro parent class
-    # TODO: work on this to allow attrs from non attrs classes
-    # fd = {f.name:f for f in fields}
-    # has_fields = set(list(fd.keys()))
-    #
-    # if cls._inherit_parent_attributres:
-    #     non_dec_attrs = {} #get all attrs variables from non-decorated mixins
-    #     for icls in cls.mro():
-    #         if attrs.has(icls):
-    #             print(icls,str(list(attrs.fields_dict(icls).keys()))[:100])
-    #         atr_dict = {k:v.evolve(icls) for k,v in icls.__dict__.items() if isinstance(v,attrs.Attribute)}
-    #         non_dec_attrs.update({k:v for k,v in atr_dict.items() if k not in non_dec_attrs and k not in has_fields})
-    #     if non_dec_attrs:
-    #         log.info(f'adding non decorated attrs: {list(non_dec_attrs.keys())}')
-    #         fields = fields + list(non_dec_attrs.values())
 
     # Fields
     for t in fields:
@@ -538,15 +712,6 @@ def signals_slots_handler(
             at = solver.make_attribute(solver_name, cls)
             out.append(at)
 
-    if plots:
-        for pltname, plot in cls.plot_attributes().items():
-            at = plot.make_attribute(pltname, cls)
-            out.append(at)
-
-        for pltname, plot in cls.trace_attributes().items():
-            at = plot.make_attribute(pltname, cls)
-            out.append(at)
-
     created_fields = set([o.name for o in out])
 
     # Merge Fields Checking if we are overriding an attribute with system_property
@@ -592,7 +757,7 @@ def signals_slots_handler(
 
 # alternate initalisers
 comp_transform = lambda c, f: signals_slots_handler(
-    c, f, slots=True, signals=True, solvers=True, sys=False, plots=False
+    c, f, slots=True, signals=True, solvers=True, sys=False
 )
 
 

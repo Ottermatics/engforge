@@ -7,10 +7,7 @@ from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "multipoint"
 PROBLEM = "class 5: one shared design evaluated at several sites, the objective summed"
-NEEDS = (
-    "an optimizer that holds d to 1e-8 (C2, or its tolerance): since I3 the three-site d is "
-    "8e-8 from the optimum, a one-site d up to 7e-7"
-)
+NEEDS = ""
 
 PRICE, C_POWER, K_COST = 0.05, 0.4, 0.0615  # the example's rotor
 SITES = [(6.0, 0.5), (8.0, 0.3), (10.0, 0.2)]  # the example's sites: (v, weight)

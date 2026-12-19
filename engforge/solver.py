@@ -124,7 +124,7 @@ class SolverMixin(SolveableMixin):
         :param observe: observe each run (every verb takes it): the `Result` holds what was written
             and read, by which code (``result.observation``), and its map (``result.map``)
         :param kwargs: inputs, the selection (``combos``, ``ign_combos``, ``only_combos``,
-            ``activate``, ``deactivate``: which signals and procedures are on), ``save_mode``.
+            ``activate``, ``deactivate``: which signals and procedures are on).
             A solver option raises: use `solve`.
         """
         given = [k for k in list(kwargs) + list(inputs or {}) if k in SOLVER_OPTIONS]
@@ -159,9 +159,9 @@ class SolverMixin(SolveableMixin):
         :param scope: selection options as a dict (``combos``, ``slv_vars``, ``activate``, ...)
         :param config: a ``RunConfig`` (or dict) of optimizer settings (``method``/``tol``/``options``)
         :param sequence: override rows crossed innermost
-        :param kwargs: inputs and selection options (``combos``, ``slv_vars``, ``add_vars``,
-            ``only_*``, ``ign_*``, ``activate``, ``deactivate``, ``weights``, ``dxdt``,
-            ``save_mode``, ``opt_fail``, ...)
+        :param kwargs: inputs and selection options (``combos``, ``ign_combos``, ``only_combos``,
+            ``slv_vars``, ``add_vars``, ``only_active``, ``activate``, ``deactivate``, ``weights``,
+            ``dxdt``, ``opt_fail``, ...)
 
         The problem can be named at the call, by path: ``vars="control.kp,control.ki"`` (the
         unknowns), ``obj="quality"`` with ``kind="min" | "max"`` (the objective), ``zeros="gap"``
@@ -271,11 +271,6 @@ class SolverMixin(SolveableMixin):
         against `wrt` at the system's state now, on an evaluation of its own. It changes nothing."""
         return self.solve(**selection).jacobian(of=of, wrt=wrt, step=step)
 
-    def card(self, stance="pessimistic", nudges=True, **selection):
-        """the card (`Problem.card`) of the problem ``solve(**selection)`` builds: ``print(
-        system.card(combos="design"))``. It changes nothing."""
-        return self.solve(**selection).card(stance=stance, nudges=nudges)
-
     def execute(self, **kw):
         """Solves the system's system of constraints and integrates transients if any exist. A point
         of a `solve` problem calls it.
@@ -292,27 +287,9 @@ class SolverMixin(SolveableMixin):
 
     # TODO: code options for transient integration
     def solver(self, save_on_exit=True, **kw):
-        """
-        runs the system solver using the current system state and modifying it. This is the default solver for the system, and it is recommended to add additional options or methods via the execute method.
-
-        :param obj: the objective function to minimize, by default will minimize the sum of the squares of the residuals. Objective function should be a function(system,Xs,Xt) where Xs is the system state and Xt is the system transient state. The objective function will be argmin(X)|(1+custom_objective)*residual_RSS when `add_obj` is True in kw otherwise argmin(X)|custom_objective with constraints on the system as balances instead of first objective being included.
-        :param cons: the constraints to be used in the solver, by default will use the system's constraints will be enabled when True. If a dictionary is passed the solver will use the dictionary as the constraints in addition to system constraints. These can be individually disabled by key=None in the dictionary.
-
-        :param X0: the initial guess for the solver, by default will use the current system state. If a dictionary is passed the solver will use the dictionary as the initial guess in addition to the system state.
-        :param dXdt: can be 0 to indicate steady-state, or None to not run the transient constraints. Otherwise a partial dictionary of vars for the dynamics rates can be given, those not given will be assumed steady state or 0.
-
-        :param kw: additional options for the solver, such as the solver_option, or the solver method options. Described below
-        :param combos: a csv str or list of combos to include, including wildcards. the default means all combos will be run unless ign_combos or only combos alters behavior. The initial selection of combos is made by matching any case with the full name of the combo, or a parial name with a wildcard(s) in the combo name Ignore and only combos will further filter the selection. Wildcards / queries per fnmatch
-        :param ign_combos: a list of combo vars to ignore.
-        :param only_combos: a list of combo vars to include exclusively.
-        :param add_var: a csv str or variables to include, including wildcards. the default means all combos will be run unless ign_combos or only combos alters behavior. The initial selection of combos is made by matching any case with the full name of the combo, or a parial name with a wildcard(s) in the combo name Ignore and only combos will further filter the selection. Wildcards / queries per fnmatch
-        :param ign_var: a list of combo vars to ignore.
-        :param only_var: a list of combo vars to include exclusively.
-        :param add_obj: a flag to add the objective to the system constraints, by default will add the objective to the system constraints. If False the objective will be the only constraint.
-        :param only_active: default True, will only look at active variables objectives and constraints
-        :param activate: default None, a list of solver vars to activate
-        :param deactivate: default None, a list of solver vars to deactivate (if not activated above)
-        """
+        """solve the problem the options select (the options of `ProblemExec`: ``combos``,
+        ``slv_vars``, ``activate``, ...) from the system's state now, apply the answer and record
+        a row. A solve that fails raises (``opt_fail``), or is put back (``fail_revert``) or kept."""
 
         # to your liking sir
         opts = {}  # TODO: add defaults

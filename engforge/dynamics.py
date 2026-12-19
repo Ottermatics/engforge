@@ -43,56 +43,6 @@ def valid_mtx(arr):
     return True
 
 
-##TODO: compile problems using index_map
-# TODO: move to problem module
-class INDEX_MAP:
-    oppo = {str: int, int: str}
-
-    def __init__(self, datas: list):
-        self.data = [data if not data.startswith(".") else data[1:] for data in datas]
-        self.index = {}
-
-    def get(self, key):
-        if key.startswith("."):
-            key = key[1:]
-        if key not in self.index:
-            self.index[key] = self.data.index(key)
-        return self.index[key]
-
-    def __getitem__(self, key):
-        if key.startswith("."):
-            key = key[1:]
-        return self.get(key)
-
-    def __call__(self, key):
-        if key.startswith("."):
-            key = key[1:]
-        return self.get(key)
-
-    @staticmethod
-    def indify(arr, *args):
-        return [arr[arg] if isinstance(arg, int) else arr.index(arg) for arg in args]
-
-    def remap_indexes_to(self, new_index, *args, invert=False, old_data=None):
-        if old_data is None:
-            old_data = self.data
-        opt1 = {arg: self.indify(old_data, arg)[0] for arg in args}
-        opt2 = {
-            arg: (self.indify(old_data, val)[0] if (not isinstance(val, str)) else val)
-            for arg, val in opt1.items()
-        }
-        oop1 = {arg: self.indify(new_index, val)[0] for arg, val in opt2.items()}
-        oop2 = {
-            arg: (
-                self.indify(new_index, val)[0]
-                if (invert != isinstance(val, self.oppo[arg.__class__]))
-                else val
-            )
-            for arg, val in oop1.items()
-        }
-        return oop2
-
-
 # Quickly create a state space model
 # TODO: How to add delay, and feedback?
 # TODO: How to add control and limits in general?
@@ -174,12 +124,6 @@ class DynamicsMixin(Configuration, SolveableMixin):
     @property
     def dynamic_input(self) -> np.array:
         return np.array([getattr(self, var, np.nan) for var in self.dynamic_input_vars])
-
-    @property
-    def dynamic_output(self) -> np.array:
-        return np.array(
-            [getattr(self, var, np.nan) for var in self.dynamic_output_vars]
-        )
 
     def create_state_matrix(self, **kwargs) -> np.ndarray:
         """creates the state matrix for the system"""
@@ -270,10 +214,6 @@ class DynamicsMixin(Configuration, SolveableMixin):
             self.info(
                 f"update_dynamics A:{self.dynamic_A} B:{self.dynamic_B} C:{self.dynamic_C} D:{self.dynamic_D} F:{self.dynamic_F} K:{self.dynamic_K}| time:{t} X:{X} U:{U}"
             )
-
-        # except Exception as e:
-        #     self.warning(f'update dynamics failed! A:{self.dynamic_A} B:{self.dynamic_B} C:{self.dynamic_C} D:{self.dynamic_D} F:{self.dynamic_F} K:{self.dynamic_K}| time:{t} X:{X} U:{U}')
-        #     raise e
 
     # linear and nonlinear system level IO
 

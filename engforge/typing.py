@@ -21,25 +21,9 @@ def NUMERIC_VALIDATOR():
     return attr.validators.instance_of(NUMERIC_TYPES)
 
 
-def NUMERIC_NAN_VALIDATOR():
-    return attr.validators.instance_of(NUMERIC_NAN_TYPES)
-
-
 def STR_VALIDATOR():
     return attr.validators.instance_of(STR_TYPES)
 
-
-ATTR_VALIDATOR_TYPES = (
-    attr.validators._AndValidator,
-    attr.validators._InstanceOfValidator,
-    attr.validators._MatchesReValidator,
-    attr.validators._ProvidesValidator,
-    attr.validators._OptionalValidator,
-    attr.validators._InValidator,
-    attr.validators._IsCallableValidator,
-    attr.validators._DeepIterable,
-    attr.validators._DeepMapping,
-)
 
 TAB_VALIDATOR_TYPE = (
     attr.validators._InstanceOfValidator

@@ -40,11 +40,17 @@ import ast
 import builtins
 import collections
 import copy as _copy
+import dataclasses
+import enum
+import functools
+import importlib
 import inspect
 import math
+import sys
 import textwrap
 import types
 import warnings
+import weakref
 
 import attrs
 import networkx as nx
@@ -117,7 +123,7 @@ _NEUTRAL = frozenset({
     "log_level", "logger", "message_with_identiy", "extract_message",
 })
 #: the engine's verbs: they run a problem, whose reads and writes are its own
-_VERBS = frozenset({"eval", "solve", "search", "simulate", "jacobian", "card"})
+_VERBS = frozenset({"eval", "solve", "search", "simulate", "jacobian"})
 #: field types whose values cannot change in place
 _IMMUTABLE = (int, float, complex, bool, str, bytes, type(None))
 #: field types that are a known data container (an attribute read off one, like ``.shape``, is a
@@ -269,7 +275,7 @@ def _classify(cls, name):
         return ("collection" if is_collection(held) else "slot"), held
     if name in sch.properties:
         return "property", sch.properties[name]
-    if name in (sch.signals.keys() | sch.solvers.keys() | sch.integrators.keys() | sch.plots.keys() | sch.traces.keys()):
+    if name in (sch.signals.keys() | sch.solvers.keys() | sch.integrators.keys()):
         return "declaration", None
     if name in fields:
         return "field", fields[name]
@@ -1215,6 +1221,7 @@ class _Reader:
 
 
 # --- a class: its getters and procedures, with what they call folded in ----------
+#TODO: - investigate inspection definition as part of a networkx graph that can be added
 def inspect_class(cls) -> dict:
     """``{name: (kind, Facts)}`` for every getter (``system_property``, cached) and procedure of
     `cls`: each function's own facts with the facts of the methods, plain properties and cached
@@ -1285,6 +1292,199 @@ def inspect_class(cls) -> dict:
         notes = sorted(set(notes), key=lambda f: (f.line, f.code, f.detail))
         out[name] = (kind, Facts(frozenset(reads), frozenset(writes), own[name].calls, tuple(notes)))
     return out
+
+
+_MODULE_STATE = weakref.WeakKeyDictionary()  # class -> {function name: the module state it reads}
+_PLAIN_GLOBALS = (types.ModuleType, types.FunctionType, types.BuiltinFunctionType, type)
+
+
+def _plain_global(value) -> bool:
+    """a module-level value no write of the model can change under a reader: a module, a function
+    (numpy's ufuncs and dispatchers too), a class, an immutable value, an enum member, a frozen
+    dataclass of plain values"""
+    if isinstance(value, _PLAIN_GLOBALS) or _immutable_value(value) or isinstance(value, enum.Enum):
+        return True
+    if dataclasses.is_dataclass(value) and value.__dataclass_params__.frozen:
+        return all(_plain_global(getattr(value, f.name, None)) for f in dataclasses.fields(value))
+    return callable(value) and not isinstance(value, np.vectorize) and (
+        isinstance(value, np.ufunc) or type(value).__module__.split(".")[0] == "numpy"
+    )
+
+
+#: builtins that look a module's namespace up by name: a read through them is a read of its state
+_LOOKUPS = frozenset(("globals", "vars", "locals", "eval", "exec", "__import__"))
+
+
+def _state_of_value(value, name, seen, scope, owner=None) -> list:
+    """what a value a function reaches (named `name`) reads or is of a module's state: a function's
+    own module state (a helper, a static or class method, the function a numpy vectorize or a
+    partial wraps: followed where it is the reader's module's own, a library's being code), the
+    object a bound method belongs to, or the value itself where it is not plain. `owner`: the class
+    a class method was read off (its ``cls``)."""
+    if isinstance(value, (types.ModuleType, type)):
+        return []  # (an attribute read off it is followed where it is read)
+    if isinstance(value, staticmethod):
+        value = value.__func__
+    elif isinstance(value, classmethod):
+        value = value.__func__
+    out = []
+    while isinstance(value, functools.partial):
+        for held in (*value.args, *value.keywords.values()):
+            out += _state_of_value(held, f"{name}'s argument", seen, scope)
+        value = value.func
+    if isinstance(value, np.vectorize):
+        value = value.pyfunc
+    if any(value is f for f in _LOOKUP_FUNCTIONS):
+        return out + [f"{name}()"]  # (a namespace looked up by name: `globals()["TABLE"]`)
+    if isinstance(value, types.FunctionType):
+        if value.__globals__ is scope:
+            out += _module_state_of(value, seen, owner)
+        return out
+    if isinstance(value, (types.MethodType, types.BuiltinMethodType)):
+        bound = getattr(value, "__self__", None)
+        if bound is not None and not isinstance(bound, (types.ModuleType, type)) and not _plain_global(bound):
+            out.append(name)  # (a method of a table or an object: `TABLE.get`)
+        func = getattr(value, "__func__", None)
+        if isinstance(func, types.FunctionType) and func.__globals__ is scope:
+            out += _module_state_of(func, seen, bound if isinstance(bound, type) else None)
+        return out
+    return out if _plain_global(value) else out + [name]
+
+
+_LOOKUP_FUNCTIONS = tuple(getattr(builtins, n) for n in _LOOKUPS) + (
+    importlib.import_module,  # (a module named at run time: `import_module(__name__).TABLE`)
+    sys._getframe,  # (a frame's namespaces: `sys._getframe(0).f_globals["TABLE"]`)
+)
+
+
+def _module_state_of(fn, seen=None, owner=None) -> list:
+    """the module-level values `fn` reads that can change outside the model (a table, a registry, an
+    object): a global name, an attribute of a module or class it names (a class method's ``cls``
+    names its class, `owner`), or of a module it imports, holding anything but a module, a
+    function, a class or a plain value; a namespace looked up by name (``globals()``, ``vars``);
+    what its closure cells and default arguments hold; through the functions nested in it, and the
+    helpers, static and class methods and vectorized functions it reaches, too"""
+    import dis
+
+    seen = set() if seen is None else seen
+    if id(fn) in seen:
+        return []
+    seen.add(id(fn))
+    found = []
+    code = getattr(fn, "__code__", None)
+    scope = getattr(fn, "__globals__", None) or {}
+    for cell, name in zip(getattr(fn, "__closure__", None) or (), getattr(code, "co_freevars", ())):
+        try:
+            found += _state_of_value(cell.cell_contents, name, seen, scope)
+        except ValueError:  # (an empty cell)
+            pass
+    for value in getattr(fn, "__defaults__", None) or ():
+        found += _state_of_value(value, f"{getattr(fn, '__name__', 'a function')}'s default", seen, scope)
+    for name, value in (getattr(fn, "__kwdefaults__", None) or {}).items():
+        found += _state_of_value(value, name, seen, scope)
+    first = code.co_varnames[0] if owner is not None and code is not None and code.co_argcount else None
+    codes = [code]
+    while codes:
+        code = codes.pop()
+        if code is None:
+            continue
+        codes += [c for c in code.co_consts if isinstance(c, types.CodeType)]
+        held = None  # (the module or class a global names, its name): an attribute read off it follows
+        imported, local = None, {}  # (a module an import inside the function binds to a local name)
+        prev = pending = None  # (`getattr(Holder, "TABLE")`: the getattr, then the holder)
+        for ins in dis.get_instructions(code):
+            op, before, prev = ins.opname, prev, ins
+            if pending is not None and op == "LOAD_CONST" and isinstance(ins.argval, str):
+                if isinstance(pending, tuple):  # (the attribute a getattr names by a constant)
+                    raw = inspect.getattr_static(pending[0], ins.argval, _MISSING)
+                    if raw is not _MISSING:
+                        found += _state_of_value(raw, f"{pending[1]}.{ins.argval}", seen, scope)
+                pending = held = None
+                continue
+            if op in ("LOAD_GLOBAL", "LOAD_NAME"):
+                name = ins.argval
+                value = scope.get(name, _MISSING) if name in scope else getattr(builtins, name, _MISSING)
+                pending = (
+                    "getattr" if value is getattr else
+                    (value, name) if pending == "getattr" and isinstance(value, (types.ModuleType, type))
+                    else None
+                )
+                held = None
+                if value is _MISSING:
+                    continue
+                if isinstance(value, (types.ModuleType, type)):
+                    held = (value, name)
+                found += _state_of_value(value, name, seen, scope)
+                continue
+            pending = None
+            if op.startswith("LOAD_FAST") or op == "LOAD_DEREF":
+                name = ins.argval
+                outer = name == first and (code is fn.__code__ or name in code.co_freevars)
+                held = (owner, owner.__name__) if outer else local.get(name)
+            elif held is not None and op in ("LOAD_ATTR", "LOAD_METHOD"):
+                name = f"{held[1]}.{ins.argval}"
+                raw = inspect.getattr_static(held[0], ins.argval, _MISSING)
+                cls_of = held[0] if isinstance(raw, classmethod) and isinstance(held[0], type) else None
+                held = None
+                if raw is _MISSING:
+                    continue
+                if isinstance(raw, (types.ModuleType, type)):
+                    held = (raw, name)  # (a chain: `holder.sub.TABLE`)
+                found += _state_of_value(raw, name, seen, scope, cls_of)
+            elif op == "IMPORT_NAME":
+                # (with no names imported from it, `import a.b` binds the package `a`)
+                listed = before is not None and before.opname == "LOAD_CONST" and before.argval
+                imported = sys.modules.get(ins.argval if listed else ins.argval.split(".")[0])
+                held = None
+            elif op == "IMPORT_FROM" and imported is not None:
+                name = f"{imported.__name__}.{ins.argval}"
+                value = inspect.getattr_static(imported, ins.argval, _MISSING)
+                imported = value if isinstance(value, types.ModuleType) else None
+                if value is not _MISSING:
+                    found += _state_of_value(value, name, seen, scope)
+            elif op in ("STORE_FAST", "STORE_DEREF") and imported is not None:
+                local[ins.argval] = (imported, ins.argval)
+                imported = held = None
+            else:
+                held = None
+    return sorted(set(found))
+
+
+def module_state(cls, name) -> tuple:
+    """the module-level values the getter or procedure `name` of `cls` reads that can change outside
+    the model, through the methods and plain properties of its object it calls: a read the problem
+    map does not see (the change hook sees no write of them). Empty where there is none."""
+    table = _MODULE_STATE.get(cls)
+    if table is None:
+        table = _MODULE_STATE[cls] = {}
+    found = table.get(name)
+    if found is None:
+        table[name] = ()  # (a cycle of calls: counted once)
+        out = set()
+        kind, info = _classify(cls, name)
+        fn = getattr(info, "fget", None) if kind in ("getter", "plain", "property") else info
+        if isinstance(fn, staticmethod):
+            fn = fn.__func__
+        seen = set()
+        while isinstance(fn, functools.partial):  # (a getter made by functools.partial)
+            for held in (*fn.args, *fn.keywords.values()):
+                out.update(_state_of_value(held, f"{name}'s argument", seen, {}))
+            fn = fn.func
+        calls = ()
+        if isinstance(fn, types.FunctionType):
+            out.update(_module_state_of(fn, seen))
+            try:  # (a decorator's wrapper: the function it wraps, in its own module)
+                inner = inspect.unwrap(fn)
+            except ValueError:
+                inner = fn
+            if inner is not fn and isinstance(inner, types.FunctionType):
+                out.update(_module_state_of(inner, seen))
+            facts = _graph().inspection(cls).get(name)
+            calls = facts[1].calls if facts else inspect_function(fn, cls).calls
+        for callee in calls:
+            out.update(module_state(cls, callee))
+        found = table[name] = tuple(sorted(out))
+    return found
 
 
 def stated(cls, name, kind):

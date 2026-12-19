@@ -213,11 +213,10 @@ class TestEngineWrites(unittest.TestCase):
 
     def test_the_answer_and_evaluations_are_the_same_through_setattr(self):
         out = []
-        for direct in (True, False):
-            with mock.patch.object(configuration, "ENGINE_WRITES", direct):
-                rig = Rig(g=Gauge(), a=0.3)  # (made after the switch: its references choose then)
-                res = rig.solve(combos="fit")()
-                out.append((rig.a, rig.g.p, res["output"][0]["ans"].nfev))
+        for observed in (False, True):  # (an observed run writes through setattr)
+            rig = Rig(g=Gauge(), a=0.3)
+            res = rig.solve(combos="fit", observe=observed)()
+            out.append((rig.a, rig.g.p, res["output"][0]["ans"].nfev))
         self.assertEqual(out[0], out[1])  # bit for bit
 
 

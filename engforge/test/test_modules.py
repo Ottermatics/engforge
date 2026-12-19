@@ -4,6 +4,8 @@ Deliberately imports nothing optional (no matplotlib/seaborn) — the point is t
 catch a core module that grew an eager import of an extra.
 """
 
+import subprocess
+import sys
 import unittest
 
 import engforge
@@ -11,9 +13,6 @@ import engforge
 
 class ImportTest(unittest.TestCase):
     """We test the compilation of all included modules"""
-
-    def test_import_analysis(self):
-        import engforge.analysis
 
     def test_import_common(self):
         import engforge.common
@@ -24,24 +23,21 @@ class ImportTest(unittest.TestCase):
     def test_import_configuration(self):
         import engforge.configuration
 
-    def test_import_locations(self):
-        import engforge.locations
-
     def test_import_logging(self):
         import engforge.logging
-
-    def test_import_plotting(self):
-        # must import without matplotlib/seaborn installed (lazy viz loader)
-        import engforge.attr_plotting
-
-    def test_import_patterns(self):
-        import engforge.patterns
 
     def test_import_tabulation(self):
         import engforge.tabulation
 
     # engforge.eng.* moved to the engforge-<domain> toolboxes (1.0 split);
     # their import-smoke tests now live in those repos' CI.
+
+    def test_import_needs_no_package_the_core_does_not_declare(self):
+        # (requests: only a slack notification posts with it; plots are engforge-data's)
+        for package in ("requests", "pyee", "deepdiff", "matplotlib", "seaborn"):
+            code = f"import sys; sys.modules[{package!r}] = None; import engforge"
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+            self.assertEqual(done.returncode, 0, f"{package}: {done.stderr[-300:]}")
 
 
 if __name__ == "__main__":

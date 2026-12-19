@@ -1,7 +1,7 @@
 # EngForge - Claude Development Guide
 
 ## Overview
-EngForge is a sophisticated engineering systems framework that provides tabulation, analysis, and solver capabilities for complex engineering problems. It's built on a component-system architecture with dynamic programming optimizations and integrated reporting.
+EngForge is a sophisticated engineering systems framework that provides tabulation, analysis, and solver capabilities for complex engineering problems. It's built on a component-system architecture with dynamic programming optimizations.
 
 ## Core Architecture
 
@@ -42,8 +42,8 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 - `DynamicsMixin`: Provides time-based integration capabilities
 
 #### System (`engforge/system.py`)
-- `System`: Orchestrates components, manages solver execution, provides plotting
-- Inherits from `SolverMixin`, `SolveableInterface`, `PlottingMixin`, `GlobalDynamics`
+- `System`: Orchestrates components and manages solver execution
+- Inherits from `SolverMixin` and `SolveableInterface`
 - Manages component slots and signal routing
 - Provides solver execution with constraint handling
 
@@ -83,7 +83,6 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 - `Time`: Time integration attributes for dynamics
 - `Signal`: Data flow attributes
 - `Slot`: Component mounting attributes  
-- `Plot`/`Trace`: Plotting and visualization attributes
 - All attributes support instance-level customization and caching
 
 ### Property and Caching System
@@ -131,7 +130,7 @@ The domains live in sibling repos, each depending on engforge:
 | Fluids / thermo | `engforge-thermo` | `FluidMaterial`, CoolProp materials, compressor/turbine/HX/pump, pipe networks |
 | Structures | `engforge-structures` | beam/FEA (PyNite), section + geometric properties, solid materials |
 | Economics | `engforge-econ` | time value of money, cost categorization/breakdown |
-| Data / reporting sinks | `engforge-data` | database, google sheets/drive, cloud, distributed |
+| Data / reporting sinks | `engforge-data` | database, google sheets/drive, cloud, distributed; plots and reports |
 
 When a task mentions domain physics, work in that sibling repo (they are separate
 working directories). Do NOT re-add domain code or its deps here.
@@ -162,29 +161,21 @@ The full test suite requires all optional dependencies. Core functionality can b
 - `attrs>=23.2.0` - Core attribute system
 - `numpy>=1.24.3` - Numerical computations  
 - `scipy` - Solver algorithms
-- `matplotlib>=3.8.1` - Plotting
 - `pandas` - Data handling
 
 ## Examples and Usage Patterns
 
-### Air Filter Analysis Example
+### Air Filter Example
 Located in `examples/air_filter.py`, demonstrates:
 - Component definition with `@forge` decorator
 - System assembly with slots and signals
 - Solver configuration for flow balancing
-- Plotting integration and data analysis
 
 ### Spring-Mass-Damper Example  
 Shows dynamic system analysis with:
 - Time integration using `Time.integrate()`
 - Solver constraints and variable handling
 - Multi-parameter studies: one `simulate()` transient per swept input
-
-### Analysis and Reporting
-The `Analysis` class provides:
-- System wrapping: `Analysis.run(verb="solve", revert=True, **inputs)` runs a verb, then plots and reports
-- Multiple reporter integration (CSV, Excel, plots)
-- Automated data collection and storage
 
 ## Development Guidelines
 
@@ -239,21 +230,18 @@ The project uses a comprehensive CI/CD pipeline that can be validated locally:
 
 #### Common Issues and Solutions
 - **tomllib ImportError**: Fixed with `tomli>=1.2.0;python_version<'3.11'` dependency
-- **matplotlib/seaborn missing**: plotting is the `[viz]` extra and is imported
-  lazily — core must import without it. Tests that need a figure skip themselves.
 - **Black formatting**: All files should pass formatting checks; use `black ./engforge` to auto-format
 
 #### Optional Dependencies
 Core deps are deliberately minimal (attrs, numpy, scipy, pandas,
-deepdiff, networkx, greenlet, randomname, termcolor, pyee). greenlet runs a problem
+networkx, greenlet, randomname, termcolor). greenlet runs a problem
 being iterated (`for step in pb:`) so it can pause at each step. There is **no auto-installation** and no
 `engforge.datastores` — storage sinks moved to `engforge-data`.
 
 **Extras in this repo:**
-- **`[viz]`**: matplotlib + seaborn (Plot/Trace, DiskPlotReporter)
 - **`[docs]`**: sphinx toolchain
 - **`[dev]`**: black, wheel, sphinx basics
-- **`[all]`**: the three above — this repo only. It intentionally does NOT name
+- **`[all]`**: the two above — this repo only. It intentionally does NOT name
   the downstream siblings (they depend on engforge; naming them breaks CI when
   they aren't published).
 

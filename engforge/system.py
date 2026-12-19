@@ -34,7 +34,6 @@ from engforge.logging import LoggingMixin
 from engforge.configuration import Configuration, forge
 from engforge.components import SolveableInterface
 from engforge.solver import SolverMixin
-from engforge.attr_plotting import PlottingMixin
 
 import copy
 import collections
@@ -52,7 +51,7 @@ log = SystemsLog()
 
 # NOTE: solver must come before solvable interface since it overrides certain methods
 @forge
-class System(SolverMixin, SolveableInterface, PlottingMixin):
+class System(SolverMixin, SolveableInterface):
     """A system defines SlotS for Components, and data flow between them using SignalS
 
     The system records all attribues to its subcomponents (binding.bind) with scoped keys to references to set or get attributes, as well as observe system properties. These are cached upon first access in an instance.

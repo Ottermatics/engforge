@@ -62,7 +62,6 @@ solver glue or MDAO boilerplate.
 | `@Solver.procedure` | a method the problem runs on every evaluation (a fan-out, a black-box call, a nested solve) |
 | **combos** | the selection lever — tag declarations and pick them at `solve(combos=...)` to **re-scope** one model (design vs. off-design, …) without rewriting it |
 | `eval` / `solve` / `search` / `simulate` → problem → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. A verb builds a problem and runs nothing; calling the problem runs it and returns a `Result` (`tank.solve()()`), `for step in tank.solve():` runs a loop body at each of its steps, and `with tank.solve() as p:` opens it around a block. Each takes `revert=` (what stays on the system afterwards) and `carry=` (where each point of a sweep starts), and each is its own problem, so they nest |
-| `Analysis` | wrap a system with derived results, plots, and reporters |
 
 **Problem types this expresses:** feed-forward design studies · balanced networks (jet engines, pipe
 nets, drivetrains) · coupled multidisciplinary fixed points (aero↔structure) · multipoint / multi-site
@@ -111,14 +110,14 @@ pip install git+https://github.com/Ottermatics/engforge.git
 ## Learn more
 
 - **[Guide](docs/GUIDE.md)** — running models: the verbs and what they leave on the system,
-  procedures, input matrices and jointly-varying groups, `save_mode`, the `Result` object, and the
-  command-line entry point.
+  procedures, input matrices and jointly-varying groups, the `Result` object, and input-set
+  files.
 - **Runnable examples** — by path:
 
   | file | shows |
   |---|---|
   | [`examples/verbs.py`](examples/verbs.py) | `eval` / `solve` / `search` / `simulate`, `revert` and `carry`, a solve inside a procedure |
-  | [`examples/air_filter.py`](examples/air_filter.py) | throttle sweep, signals, a solver balance, plotting |
+  | [`examples/air_filter.py`](examples/air_filter.py) | throttle sweep, signals, a solver balance |
   | [`examples/spring_mass.py`](examples/spring_mass.py) | dynamics via `Time.integrate`; one `simulate` per swept input |
   | [`examples/transient_control.py`](examples/transient_control.py) | a PID controller as a component; grouped inputs |
   | [`examples/field_area.py`](examples/field_area.py) | constrained optimization with objectives |

@@ -31,9 +31,6 @@ class TableLog(LoggingMixin):
 
 log = TableLog()
 
-# SKIP_REF = ["run_id", "converged", "name", "index"]
-SKIP_REF = ["name", "index"]
-
 
 class TabulationMixin(SolveableMixin, DataframeMixin):
     """In which we define a class that can enable tabulation"""

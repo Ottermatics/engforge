@@ -2,8 +2,8 @@
 
 This guide covers the mechanics of running a model: the verbs, the problems they build and what a
 run leaves on the system, expressions, procedures, the input matrix, what a run returns, how rows
-are recorded, transients and their axes, units, the problem map, responses and the card, the cache
-audit, a diagram of the problem, and the command-line entry point. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
+are recorded, transients and their axes, units, the problem map, responses, the cache
+audit, a diagram of the problem, and input-set files. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
 the [examples](../examples) folder; for the ideas designed but not built yet, [IDEAS.md](IDEAS.md).
 
 ## The verbs
@@ -79,7 +79,7 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
 - **A call replaces inputs.** A key that names part of a group the problem was built with
   (`pb(a=5)` for a built `"a,b"`) raises; a group that covers a built input replaces it.
 - **A field named like an option.** A field named like one of a verb's own keywords (`carry`,
-  `sequence`, `inputs`, `scope`, `config`, `dt`, `endtime`, `print_kw`) is given in the verb's
+  `sequence`, `inputs`, `scope`, `config`, `dt`, `endtime`) is given in the verb's
   `inputs=` dict, or at a call. A field named like an option of the solve (`kind`, `weights`,
   `combos`, ...) cannot be an input: every verb takes the name as the option, and says so.
 - **`with pb as p:`** opens the problem and runs the block once inside it. What the block writes is
@@ -151,12 +151,12 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
   last run raised), or `left` (its loop was left early).
 - While problems are open inside one another, only the innermost runs its points.
 
-`solve`, `search` and `simulate` take the selection options (`combos=`, `slv_vars=`, `add_vars=`,
-`only_*`, `ign_*`, `activate=`, `deactivate=`, `weights=`, `dxdt=`), `save_mode=`, `inputs=` and
-`sequence=`; `solve` and `search` take optimizer settings as `config=` (a `RunConfig` of `method` /
+`solve`, `search` and `simulate` take the selection options (`combos=`, `ign_combos=`,
+`only_combos=`, `slv_vars=`, `add_vars=`, `activate=`, `deactivate=`, `weights=`, `dxdt=`),
+`inputs=` and `sequence=`; `solve` and `search` take optimizer settings as `config=` (a `RunConfig` of `method` /
 `tol` / `options`).
 `eval` takes the selection of what exists (`combos=`, `ign_combos=`, `only_combos=`, `activate=`,
-`deactivate=`: which signals and procedures are on), `save_mode=`, `inputs=` and `sequence=`; a
+`deactivate=`: which signals and procedures are on), `inputs=` and `sequence=`; a
 solver option raises `IllegalArgument`.
 
 `search` needs a min and a max on every unknown (`add_var_constraint`); `config.options` go to
@@ -501,20 +501,7 @@ evaluation), the post phase, or both.
   intersected, `Xans` reports every name), and an input given for any name is written to the source.
   A chain of them needs no order.
 - **The order they run in.** The pre signals run in the order they are declared, and a chain
-  declared out of order settles over the passes that follow. Asked for
-  (`engforge.problem_context.SETTLE_ORDER = True`), they run in a settling order instead: each after
-  the signals that write what it reads (what a property it reads reads, through the components it
-  holds, as the problem map's inspector reads the source), so a chain declared in any order settles
-  in one pass. It gives the same values as the declared order, bit for bit, only where the map sees
-  every read the signals' sources make, which the engine cannot vouch for (a read in C code, or
-  through a closure or a module's table, can close a loop the map does not show): that is why it is
-  asked for. The declared order is kept where it already is one; for all of them where the reads make a loop,
-  where a read cannot be followed or reads a module's state (a getter reading a table or a
-  registry kept at module level), and where the problem runs pre procedures (a procedure runs in
-  every pass and can close the signals into a loop). A settling order is tried before it is used:
-  at the first settle where a pass in the declared order leaves something to move, a pass in the
-  settling order is tried from the same state (and put back), and it is used from then on only if it
-  leaves nothing.
+  declared out of order settles over the passes that follow.
 - **One source.** A field has at most one signal writing it, in either phase. A signal that writes
   a field the solver sets (an unknown, from a property or after the answer), an integrated state
   while a transient integrates it, or a field given as an input while it is written from a property,
@@ -590,22 +577,7 @@ res["input_sets"][0]      # -> {'x': 1}
 `output` is a legitimate variable name in real models) — reach for `res.dataframe["x"]`.
 
 A column has the name its field or property was recorded under, with its path through the slots:
-`T`, `leg.dP`.
-
-## `save_mode` — what each row holds
-
-Every verb takes `save_mode=` to choose what each recorded row captures:
-
-| mode | records |
-|---|---|
-| `vars` | the run's variable refs only |
-| `nums` | numeric attributes + properties |
-| `all` | every system reference (default) |
-| `prob` | only the solver's problem variables (objective refs excluded) |
-| `sparse` | the same refs as `all`, but each row stores only the **delta** vs the prior row |
-
-`sparse` pays off on transients. Read sparse rows back through `case.dense_rows` /
-`case.dense_dataframe`, which forward-fill the deltas.
+`T`, `leg.dP`. A row holds every field, property and component value of the system.
 
 ## Transients
 
@@ -755,65 +727,14 @@ everything `root` reaches: a node per field, slot, property, declaration (signal
 limit, objective, integrator, procedure) and axis, keyed `(uid, name)` with its dotted `path`, its
 `kind` and its `units`. Edges go the way values flow, keyed `(kind, source)`: `declared` (the
 declarations), `spec` (the statements), `static` (the source, covered or not), `observed` (from
-`problem`: an observed problem, its `Result`, or a card), and `assumed`. The stance says what a
+`problem`: an observed problem or its `Result`), and `assumed`. The stance says what a
 flagged function is assumed to touch: `pessimistic` assumes it reads every attribute and the clock
 (through a node `<everything>`) and, a procedure, writes every field (through `<every field>`),
-until a card confirms its statement; `optimistic` assumes nothing. `graph.report(root)` lists what
+whatever it states; `optimistic` assumes nothing. `graph.report(root)` lists what
 the map cannot follow. `system.xdsm(path, map=graph.map(system, stance="optimistic"), **selection)`
 draws the map's procedure edges, getter reads and integrator couplings on the diagram.
 
-**Probes.** `engforge.probing.probe(obj, name)` runs the getter `name` on a stand-in of `obj`: a
-copy of the plain values its fields hold (numbers, strings, numpy arrays of numbers up to a million
-elements, tuples, lists and dicts of those), a stand-in of each component its slots hold, the clock
-read like a float field, the class's properties, methods and constants (a copy of a container).
-Anything else it refuses -- the object's class and storage among them -- and the real object is
-never written nor its code run on it. It runs the getter with each float field a dual number (its
-value and its derivatives): `reads` (the field paths it read), `gradient` (the derivatives of the
-value), `linear` (a second point, each float field moved by a step of its own, gave the same
-gradient and the value it predicts), `branches` (it compared a value: the reads may differ
-elsewhere). Where a dual cannot go (`math.sqrt`, `float()`) it runs on plain copies
-(`mode="proxy"`); where both fail, `mode="none"` and `error` says why. `vector` says whether, given
-arrays for its number fields, it gives the array of its values; `agrees` whether `reads` are the
-fields the inspector reads in its source. A getter reading a module's state
-(`inspection.module_state(cls, name)`: a table, a registry or an object kept at module level, a
-module's random generator; through its own module's helpers, a class's methods, the function a
-decorator wraps, a module it imports, or the module's namespace looked up by name) is not run:
-`mode="none"`. Floating-point errors (an underflow aside) fail a probe, and the global random
-states are put back after it, and so are the random generators its class, its bases and their
-modules hold (a library the getter calls may draw from them); a probe keeps a plain value only. `probing.probes_of(obj)` probes every getter of the object's class,
-once per class. `graph.map(root, probe=True)` adds a `probed` edge for every read a probe saw;
-`ENGFORGE_PROBE=1` has maps and cards probe unless told not to. The engine's own checks read the
-map without probes.
-
-**Tiers.** `engforge.reliability` says how far the map's evidence can be relied on:
-
-| tier | name | the evidence |
-|---|---|---|
-| T5 | exact | declared; or a getter the inspector covers whose dual probe agrees with it, with no branch on a value |
-| T4 | covered | covered by the inspector, or stated and confirmed by a card |
-| T3 | probed | seen once: an observed run, or a probe |
-| T2 | audited | a profile served no wrong value of it under the optimistic map |
-| T1 | inferred | assumed: flagged with nothing else known, or stated and not confirmed |
-
-`reliability.reads_tier(cls, name, confirmed=, probe=, audited=)` gives a getter's or procedure's
-tier, and `edge_tier(source)` an edge's. `reliability.policy(consumer, tier)` is the one table of
-what the engine does at each tier: `ON`, `OPT_IN` or `REFUSED`:
-
-| consumer | T1 | T2 | T3 | T4 | T5 |
-|---|---|---|---|---|---|
-| `compile_cache`, `positional_writes`, `compiled_pass`, `cache_memo`, `tripwire` | on | on | on | on | on |
-| `settle_verify_skip`, `fd_colouring` | refused | refused | refused | refused | opt-in |
-| `cache_masks` | refused | refused | refused | refused | on |
-| `block_solve`, `fold` | refused | refused | opt-in | opt-in | opt-in |
-| `settle_order`, `scc_restriction`, `mock`, `batch` | opt-in | opt-in | opt-in | opt-in | opt-in |
-
-The engine's switches take their defaults from it (`reliability.default(consumer)`, the use at T1).
-Of the consumers in the table, the engine has the bindings kept per arrangement, its own writes of
-plain fields, the compiled pass of pre signals, the cached getters' memo and the tripwire, all on,
-and the settling order of the pre signals, off until asked for (`problem_context.SETTLE_ORDER`); it
-has none of the others.
-
-## Responses and the card
+## Responses
 
 `pb.jacobian(of=None, wrt=None, step=None)` (and `system.jacobian(of=, wrt=, **selection)`)
 differences `of` against `wrt` at the system's state now, by `scipy.optimize.approx_fprime` with a
@@ -826,53 +747,13 @@ the outputs that are not numbers, and under `driven` the inputs a signal or proc
 the settle, whose column is therefore zero. Taken inside the problem's own `with` block, it reads
 the open problem's unknowns.
 
-`print(pb.card())` (and `system.card(**selection)`) is one observed evaluation of the problem and
-the nudges of its unknowns, read as its structure and its findings:
-
-```
-Spool   solve(combos='offdesign')   2 unknowns, 2 equations, DOF 0, rank 2
-unknowns   N, W
-equations  continuity, shaft
-              N  W
-  continuity  x  x
-  shaft       x  x
-block 1    continuity, shaft <- N, W
-derivatives 3 evaluations taken; the response pattern needs 3
-loops      none
-...
-```
-
-The card holds the degrees of freedom, the structural rank (a maximum matching of the response
-pattern), the smallest blocks in the order they can be solved, how many evaluations the response
-pattern needs for its derivatives, the loops of the map (the strongly connected parts, an
-integrator's rate → state edge left out), who writes what, each function covered, flagged or
-specified, and findings in plain sentences: an unknown nothing responds to, an equation no unknown
-moves, more unknowns than equations, two writers of one field, an unknown a signal overwrites, a
-getter that writes, a loop. It checks statements: a getter's `reads=` by calling it alone with each
-real-number field outside them nudged, and against the source (a path the inspector provably reads,
-outside `reads=`, is a contradiction the nudge may miss); a procedure's `writes=` against what it was
-seen writing. A statement the checks found true stands in `graph.map(root, problem=card)`; a
-contradicted one does not (it stays assumed under the pessimistic stance). `card.tiers` gives each
-function its tier (`reliability.reads_tier`), printed on the `tiers` line; `pb.card(probe=True)`
-probes the getters first, so a covered getter whose probe agrees is T5 and a flagged one a probe ran
-is T3. The card changes nothing — the state a signal settles on entry is put back too.
-
-## The cache audit and the profile
+## The cache audit
 
 `ENGFORGE_CACHE_AUDIT=1` (read when engforge is imported; `engforge.audit.audit(True)` turns it on
 in a session) makes every cache hit of a `cached_system_property` or `solver_cached` getter
 recompute its value in a scope that is put back and compare: a value the cache served stale is a
 `CacheAuditError`, raised when the problem ends (at once outside a problem). NaN equals NaN; a
 getter that writes behaves the same with the audit on. Off, a hit costs what it costs.
-
-`res.profile` of an observed run lists each getter's calls and time, and replays the run under three
-caching rules, every getter treated as cached: the engine's own (a value is current while nothing
-its object reaches is written) and the map's under each stance (while nothing the getter depends on
-there is written): how many calls each would recompute, how many values it would hold, and how many
-times it would serve a value that differs from the one computed. Beside them: the settle passes run
-against the passes the dependency order needs, the cost of a cache hit measured in the run, the
-getters cheaper than a hit, and `audited`: the getters read more than once of which the optimistic
-map's rule served no wrong value (tier T2).
 
 ## A diagram of the problem (XDSM)
 
@@ -903,9 +784,8 @@ engine's part, in the order it is paid:
   its options, and kept on the system: a solve made again, a nested problem made again at every
   outer evaluation, or a slot swapped back, takes the kept one. A system keeps 8 and lets the one
   used least recently go. A component with `volatile_references = True` is walked every time.
-- **Each evaluation.** The unknowns are written to their fields, the pre signals run in one pass (in
-  their settling order where it is asked for), then the pre procedures, and a second pass checks
-  that nothing moves. In a
+- **Each evaluation.** The unknowns are written to their fields, the pre signals run in one pass,
+  then the pre procedures, and a second pass checks that nothing moves. In a
   solve the second pass is made the first time an x moves each unknown, and again at the answer; at
   a rate evaluation of a transient it is made every time. The objective and the constraints are
   read, and everything written is put back. An x seen before in the same solve is answered from
@@ -917,31 +797,14 @@ engine's part, in the order it is paid:
 - **Cached getters.** A `cached_system_property` is computed again after a write to anything its
   object reaches (or, outside every problem, after any write).
 
-`res.profile` of an observed run counts the passes made against the passes the order needs, and the
-cost of a cache hit; `pb.card()` shows the loops that keep a pass from settling at once.
+## Input-set files
 
-## Command line
-
-`Analysis.cli()` is an argparse entry point — put it at the bottom of an analysis script:
-
-```python
-if __name__ == "__main__":
-    MyAnalysis(system=MySystem()).cli()
-```
-
-`--verb` picks the verb (`eval`, `solve` (default), `search`, `simulate`; `simulate` takes
-`--set dt=.. --set endtime=..`) and `--keep` keeps what the run changed on the system (by default it
-is put back). `--input-json` accepts a flat document (`{"x": [1, 2], "kp,ki": [[2, 1], [8, 4]]}`) or
-a sectioned one (`{"inputs": {...}, "settings": {...}, "sequence": [...]}`). Precedence: file →
-`--set KEY=VALUE` (JSON-parsed, repeatable) → `sequence`. `--list-inputs` prints the system's fields
-and slots.
-
-## Reporting
-
-`Analysis` wraps a top-level system and saves data for each interval through table and plot reporters
-(CSV, Excel, and disk-stored plots). `Analysis.run(verb="solve", revert=True, **inputs)` builds the
-verb's problem and runs it, then makes the plots and hands the results to the reporters. See
-[`examples/air_filter.py`](../examples/air_filter.py) for a reporter setup.
+`engforge.inputs.load_input_sets(path)` reads a JSON file of inputs into a dict with `inputs`,
+`settings` and `sequence`. A flat document (`{"x": [1, 2], "kp,ki": [[2, 1], [8, 4]]}`) is the
+inputs; a sectioned one (`{"inputs": {...}, "settings": {...}, "sequence": [...]}`) may hold only
+those three sections. `parse_set_overrides(["x=[3]", "mode=fast"])` reads `KEY=VALUE` strings, each
+value JSON-parsed (a bare string otherwise). A verb takes them as it takes any inputs:
+`system.solve(**sets["inputs"], **sets["settings"])()`, with a `sequence` section as `sequence=`.
 
 ## Imports
 
@@ -954,7 +817,5 @@ from engforge.run_config import RunConfig
 from engforge.dims import Dim
 from engforge.problem_graph import graph          # graph.map, graph.observe, graph.inspection
 from engforge.inspection import MapWarning
-from engforge.card import Card
 from engforge.audit import audit, CacheAuditError
-from engforge import probing, reliability          # probing.probe, reliability.policy
 ```

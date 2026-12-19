@@ -29,16 +29,6 @@ class TestUnderscoreFields(unittest.TestCase):
         self.assertIsNone(k._cache)
         self.assertNotIn("_cache", attrs.fields_dict(Keeps))
 
-    def test_an_analysis_has_its_own_store_of_plots_before_it_runs(self):
-        from engforge.analysis import Analysis
-
-        @forge
-        class Empty(System):
-            x: float = field(default=1.0)
-
-        a = Analysis(system=Empty())
-        self.assertEqual(a.stored_plots, {})
-
 
 class TestProcedureSignature(unittest.TestCase):
     def test_a_procedure_that_needs_an_argument_is_refused(self):

@@ -64,7 +64,7 @@ class Observation(list):
     was innermost; its `calls`, ``(obj, name, value, seconds, start, end, cache)``: every getter
     read, what it gave and how long it took, from tick `start` to tick `end`, and for a cached
     getter whether it was the ``"first"`` compute, a ``"hit"`` or a ``"recompute"`` (None for a
-    plain one); `passes`, the passes of signals and procedures run. For the profile, `ticks` holds
+    plain one); `passes`, the passes of signals and procedures run; `ticks` holds
     the tick of each write and `putbacks` the values put back, ``(tick, obj, field)``: not writes of
     the model, but values that changed."""
 
@@ -148,7 +148,7 @@ def _marking(get):
                         obs.reads.append(record)
                 mark = new_mark(Mark, ("getter", name, obj, top))
                 marks.append(mark)
-                # the call, for the profile: when it falls among the writes, its cache state
+                # the call: when it falls among the writes, its cache state
                 starts = [obs.clock for obs in observations]
                 cache = None
                 try:  # (a probe: what the read itself does is not changed by it)

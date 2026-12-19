@@ -84,13 +84,12 @@ class Tripping(System):
 
 @forge
 class Named(System):
-    """fields named like options: carry, scope, config and print_kw (inputs) and kind (an option of
-    the solve, so never an input)"""
+    """fields named like options: carry, scope and config (inputs) and kind (an option of the
+    solve, so never an input)"""
 
     carry: float = field(default=1.0)
     scope: float = field(default=1.0)
     config: float = field(default=1.0)
-    print_kw: float = field(default=1.0)
     kind: float = field(default=1.0)
 
 
@@ -294,7 +293,7 @@ class TestCalling(unittest.TestCase):
     def test_a_call_takes_no_options(self):
         b, t = Bowl(), Tank()
         pb = b.solve(combos="pick")
-        for option in ("combos", "revert", "carry", "sequence", "config", "run_config", "print_kw"):
+        for option in ("combos", "revert", "carry", "sequence", "config", "run_config"):
             with self.subTest(option=option):
                 with self.assertRaises(IllegalArgument) as caught:
                     pb(**{option: None})  # it belongs to the problem as it was built
@@ -558,8 +557,8 @@ class TestRoundTwo(unittest.TestCase):
 
     def test_a_field_named_like_an_option_is_an_input_where_the_engine_lets_it_be(self):
         n = Named()
-        res = n.eval({"carry": 7.0, "scope": 2.0, "config": 3.0, "print_kw": 4.0})()
-        self.assertEqual(res.dataframe[["carry", "scope", "config", "print_kw"]].values.tolist(), [[7.0, 2.0, 3.0, 4.0]])
+        res = n.eval({"carry": 7.0, "scope": 2.0, "config": 3.0})()
+        self.assertEqual(res.dataframe[["carry", "scope", "config"]].values.tolist(), [[7.0, 2.0, 3.0]])
         self.assertEqual(n.eval()(carry=8.0, scope=9.0).dataframe[["carry", "scope"]].values.tolist(), [[8.0, 9.0]])
         with self.assertRaises(IllegalArgument) as caught:
             n.eval(carry=7.0)  # the verb's own keyword: a float is not what it takes

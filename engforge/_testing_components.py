@@ -7,10 +7,9 @@ from engforge.attr_slots import Slot
 from engforge.attr_dynamics import Time
 from engforge.attr_signals import Signal
 from engforge.attr_solver import Solver
-from engforge.properties import system_property
+from engforge.properties import system_property, solver_cached
 from engforge.dynamics import DynamicsMixin
 from engforge.logging import LoggingMixin
-from engforge.analysis import Analysis
 
 import unittest
 from engforge.configuration import forge
@@ -19,7 +18,6 @@ from engforge.attr_slots import Slot
 from engforge.system import System
 from engforge.components import Component
 from engforge.component_collections import ComponentIterator
-from engforge.attr_plotting import *
 
 from engforge.properties import system_property
 
@@ -371,9 +369,6 @@ class SpringMass(System):
     xtx = Time.integrate("x", "v")
     xtx.add_var_constraint(0, kind="min")
 
-    # FIXME: implement trace testing
-    pos = Trace.define(y="x", y2=["v", "a"])
-
     @system_property
     def dx(self) -> float:
         return self.x_neutral - self.x
@@ -446,8 +441,6 @@ class Airfilter(System):
 
     pr_eq = Solver.constraint_equality("sum_dP", 0, combos="flow")
 
-    flow_curve = Plot.define("throttle", "w", kind="lineplot", title="Flow Curve")
-
     @system_property
     def dP_parasitic(self) -> float:
         return self.k_parasitic * self.w**2.0
@@ -455,16 +448,6 @@ class Airfilter(System):
     @system_property
     def sum_dP(self) -> float:
         return self.fan.dP_fan - self.dP_parasitic - self.filt.dP_filter
-
-
-@forge
-class AirFilterAnalysis(Analysis):
-    efficiency: float = attrs.field(default=0.9)
-    system = Slot.define(Airfilter, default_ok=True)
-
-    @system_property
-    def cadr(self) -> float:
-        return self.system.w * self.efficiency
 
 
 #### SLIDER CRANK

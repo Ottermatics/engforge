@@ -53,23 +53,11 @@ class IntegratorInstance(AttributeInstance):
         return self.rate_ref.value(self.system, self.system.last_context)
 
     @property
-    def constraint_refs(self):
-        if self.solver.slvtype in ["eq", "ineq"]:
-            return self.const_f
-        return None
-
-    @property
     def constraints(self):
         if hasattr(self, "_constraints"):
             return self._constraints
 
         return self.solver.constraints
-
-        # return [{'type':self.slvtype,'var':self.solver.lhs,'value':self.const_f}]
-        # if self.solver.slvtype in ['var','obj']:
-        #    return self.solver.constraints
-        # else:
-        # just me
 
     @property
     def slvtype(self):
@@ -137,11 +125,6 @@ class Integrator(ATTR_BASE):
         )
         return cls._setup_cls(new_name, new_dict)
 
-    # make define the same as integrate
-    # @classmethod
-    # def subcls_compile(cls,**kwargs):
-    #     cls.define = cls.integrate
-
     @classmethod
     def class_validate(cls, instance, **kwargs):
         """the integrated var must be an int or float field and the rate a field or a numeric
@@ -205,6 +188,3 @@ class Integrator(ATTR_BASE):
 
 #: the time axis, in seconds: `Time.integrate(var, rate)` declares an integrator in time
 Time = Dim.define_axis("time", units="s")
-
-# Support Previous API
-TRANSIENT = Integrator

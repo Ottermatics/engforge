@@ -1,0 +1,102 @@
+"""A problem's pass of pre signals is laid out when it is built: in the order the signals are
+declared, each a copy of its class's root (a field copied from a field) or the signal itself (any
+other source). A pass then reads no signal table. It writes exactly what the loop over the table
+writes; while observed, or when the problem is built again in the middle of a pass, the loop runs."""
+
+import unittest
+from unittest import mock
+
+import attrs
+
+from engforge.problem_context import ProblemExec
+from engforge.problem_graph import graph
+
+import examples.design_offdesign as dod
+import examples.balanced_network as bn
+
+
+def network():
+    m = bn.Manifold(branches=bn.Branches(), pump=bn.Pump())
+    for name, K in (("coarse", 0.5), ("medium", 1.5), ("fine", 4.0)):
+        m.branches[name] = bn.Branch(K=K)
+    return m
+
+
+def fields(system) -> list:
+    """every number and text field of what `system` reaches but its name (each object is given a
+    new one), in walk order (repr: exact)"""
+    out = []
+    for prefix, c in graph.walk(system):
+        values = [(a.name, c.__dict__.get(a.name)) for a in attrs.fields(type(c)) if a.name != "name"]
+        out.append((prefix, [(n, repr(v)) for n, v in values if isinstance(v, (int, float, str, type(None)))]))
+    return out
+
+
+class Reads:
+    """count the reads of ProblemExec.signals"""
+
+    def __enter__(self):
+        self.n = 0
+        real = ProblemExec.signals
+
+        def counted(pb):
+            self.n += 1
+            return real.fget(pb)
+
+        self._patch = mock.patch.object(ProblemExec, "signals", property(counted))
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+
+
+class TestCompiledPass(unittest.TestCase):
+    def test_a_pass_reads_no_signal_table(self):
+        s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
+        with ProblemExec(s, {"combos": "design"}, root=True) as pb:
+            with Reads() as reads:
+                pb.apply_pre_signals()
+        self.assertEqual(reads.n, 0)
+
+    def test_a_pass_writes_what_the_loop_writes(self):
+        for make, combos, change in (
+            (lambda: dod.spool(theta=1.0, A_t=0.3, S_t=1.0), "design", ("A_t", 0.25)),
+            (network, "balance", ("dP", 7.5)),
+        ):
+            after = []
+            for observed in (False, True):  # (an observed pass runs the loop)
+                system = make()
+                with ProblemExec(system, {"combos": combos}, root=True) as pb:
+                    setattr(system, *change)
+                    if observed:
+                        with graph.observe():
+                            pb.apply_pre_signals()
+                    else:
+                        pb.apply_pre_signals()
+                    after.append(fields(system))
+            self.assertEqual(after[0], after[1], combos)  # bit for bit
+
+    def test_a_solve_is_the_same_through_the_loop(self):
+        for make, combos, answer in (
+            (lambda: dod.spool(theta=1.0, A_t=0.3, S_t=1.0), "design", lambda s: (s.A_t, s.S_t)),
+            (network, "balance", lambda m: (m.dP,)),
+        ):
+            out = []
+            for observed in (False, True):  # (an observed solve runs the loop)
+                system = make()
+                res = system.solve(combos=combos, observe=observed)()
+                out.append((answer(system), res["output"][0]["ans"].nfev))
+            self.assertEqual(out[0], out[1], combos)  # bit for bit
+
+    def test_an_observed_pass_runs_the_loop(self):
+        s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
+        with ProblemExec(s, {"combos": "design"}, root=True) as pb:
+            with graph.observe():
+                with Reads() as reads:
+                    pb.apply_pre_signals()
+        self.assertEqual(reads.n, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

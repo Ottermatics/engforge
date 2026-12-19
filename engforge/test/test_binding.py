@@ -165,16 +165,17 @@ class TestBind(unittest.TestCase):
         self.assertEqual(graph.membership, {})
 
     def test_problems_inside_an_open_one_share_its_references(self):
-        """the outermost problem builds its references before it opens; from then on a rebuild,
-        and every problem opened inside it, takes the one reference per attribute it holds"""
+        """a problem on the same root, arrangement and options as an open one takes its references
+        (bound once, kept on the root); a binding made inside an open problem takes the one
+        reference per attribute it holds"""
         from engforge.binding import bind
 
         t = tree()
-        with ProblemExec(t, {}, root=True):
+        with ProblemExec(t, {}, root=True) as outer:
             first = bind(t).records
             with ProblemExec(t, {}, root=True) as inner:
                 for key, ref in inner.sesh._all_refs["attributes"].items():
-                    self.assertIs(first["attributes"][key], ref, key)
+                    self.assertIs(outer.sesh._all_refs["attributes"][key], ref, key)
             self.assertIs(bind(t).records["attributes"]["trunk.k"], first["attributes"]["trunk.k"])
 
     def test_a_copy_made_in_a_problem_writes_itself_not_the_original(self):

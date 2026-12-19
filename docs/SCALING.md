@@ -56,7 +56,7 @@ point binds to a Case. It becomes an executor strategy:
   pickler would fail, §2) or loky; pool reused across runs (warmup).
 - `backend="ray"` — cluster scale-out (§4).
 
-`backend` / `max_workers` ride `dflt_parse_kw` exactly like `save_mode`/`run_config` — recognized
+`backend` / `max_workers` ride `dflt_parse_kw` exactly like `run_config` — recognized
 context options, stripped from the input matrix, settable from `run()`, the JSON `settings` section,
 or the CLI. Core gains `engforge/execution.py` (imports no backend); only `engforge/exec_ray.py`
 imports ray (optional extra). `cb`/`post_callback` are driver-side closures: rejected (or explicitly
@@ -90,8 +90,7 @@ actor** holds its compiled plan + last trajectory (warm starts) the same way. "A
 Problem" (Part X.4) gets a concrete runtime: *a node may be an actor hosting a Problem.*
 
 ## 5. The size problem (T5)
-Big sweeps → big frames. Already landed: `save_mode="sparse"` (delta rows, 58% fewer stored values on
-transients) + dense reconstruction on read. Needed at scale (P0 fixes): a global `(run_id, point_id,
+Big sweeps → big frames. Needed at scale (P0 fixes): a global `(run_id, point_id,
 row_index)` key on merged rows; converged/tag filtering before concat; out-of-core append (parquet
 per case, concat lazily). The Result/Case ownership model makes all of this a merge-layer concern —
 the solver never touches it.
@@ -195,6 +194,6 @@ the known-fatal order of operations.
 ## 8. Decisions needed before P0
 1. Bless cloudpickle as the transport (it already works; stdlib never will without renaming the
    dynamic attr classes — a bigger refactor for little gain).
-2. `backend` naming + home (proposed: `dflt_parse_kw`, like `save_mode`).
+2. `backend` naming + home (proposed: `dflt_parse_kw`, like `run_config`).
 3. Whether the stable parametric hash should become the default `input_hash` (excluding the random
    `name`) — also fixes cache identity.

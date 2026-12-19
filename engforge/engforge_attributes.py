@@ -3,12 +3,10 @@ from engforge.attr_dynamics import Integrator
 from engforge.attr_solver import Solver
 from engforge.attr_signals import Signal
 from engforge.attr_slots import Slot
-from engforge.attr_plotting import Plot, Trace
 from engforge.logging import LoggingMixin, log
 from engforge.typing import *
 
 from contextlib import contextmanager
-import deepdiff
 import typing
 import datetime
 
@@ -150,16 +148,6 @@ class AttributedBaseMixin(LoggingMixin):
         return cls._get_init_attrs_data(Integrator)
 
     @classmethod
-    def trace_attributes(cls) -> typing.Dict[str, "Attribute"]:
-        """Lists all trace attributes for class"""
-        return cls._get_init_attrs_data(Trace)
-
-    @classmethod
-    def plot_attributes(cls) -> typing.Dict[str, "Attribute"]:
-        """Lists all plot attributes for class"""
-        return cls._get_init_attrs_data(Plot)
-
-    @classmethod
     def input_attrs(cls):
         """Lists all input attributes for class"""
         return attr.fields_dict(cls)
@@ -247,54 +235,6 @@ class AttributedBaseMixin(LoggingMixin):
         return o
 
     # Hashes
-    # TODO: issue with logging sub-items
-    def hash(self, *args, **input_kw):
-        """hash by parm or by input_kw, only input can be hashed by lookup as system properties can create a recursive loop and should be deterministic from input"""
-        d = {k: v for k, v in self.input_as_dict.items() if k in args}
-        d.update(input_kw)  # override with input_kw
-        return d, deepdiff.DeepHash(
-            d, ignore_encoding_errors=True, significant_digits=6
-        )
-
-    def hash_with(self, **input_kw):
-        """
-        Generates a hash for the object's dictionary representation, updated with additional keyword arguments.
-        Args:
-            **input_kw: Arbitrary keyword arguments to update the object's dictionary representation.
-        Returns:
-            The hash value of the updated dictionary.
-        Raises:
-            Any exceptions raised by deepdiff.DeepHash if hashing fails.
-        """
-        d = self.as_dict
-        d.update(input_kw)
-        return deepdiff.DeepHash(d, ignore_encoding_errors=True)[d]
-
-    def hash_numeric_with(self, **input_kw):
-        d = self.numeric_as_dict
-        d.update(input_kw)
-        return deepdiff.DeepHash(d, ignore_encoding_errors=True)[d]
-
-    @property
-    def unique_hash(self):
-        d = self.as_dict
-        return deepdiff.DeepHash(d, ignore_encoding_errors=True)[d]
-
-    @property
-    def input_hash(self):
-        d = self.input_as_dict
-        return deepdiff.DeepHash(d, ignore_encoding_errors=True)[d]
-
-    @property
-    def table_hash(self):
-        d, hsh = self.hash(**self.table_row_dict)
-        return hsh[d]
-
-    @property
-    def numeric_hash(self):
-        d = self.numeric_as_dict
-        return deepdiff.DeepHash(d, ignore_encoding_errors=True)[d]
-
     # Configuration Push/Pop methods
     def setattrs(self, dict):
         """sets attributes from a dictionary"""

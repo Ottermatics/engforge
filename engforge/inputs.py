@@ -20,7 +20,7 @@ JSON input-set files (``load_input_sets``) come in two shapes:
   * flat        ``{"a": [1,2], "comp.y": 3.0, "kp,ki": [[2,1],[8,4]]}``
                 — the whole document is the inputs dict
   * sectioned   ``{"inputs": {...}, "settings": {...}, "sequence": [{...}]}``
-                — settings are run/solver kwargs (save_mode, combos, ...)
+                — settings are run/solver kwargs (combos, revert, ...)
                   and sequence is the innermost override-row list
 
 JSON has no tuples, so group rows arrive as lists-of-lists — exactly what

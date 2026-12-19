@@ -8,6 +8,8 @@ Like typical python properties, normal functions are embelished with additional 
 `solver_cached` a property that is recalculated any time there is an update to any attrs variable.
 """
 
+import functools
+import weakref
 import os
 import sys
 from engforge.logging import LoggingMixin
@@ -320,6 +322,28 @@ def _graph():
     return _the_graph
 
 
+_NOT_KEPT = object()  # (a cached getter's value not kept on the instance)
+#: kept on a class, in its own __dict__: the class keeps TabulationMixin's always_save_data
+_PLAIN_SAVE = "_engforge_plain_save"
+
+
+def _always_save(instance) -> bool:
+    """`instance.always_save_data`: read straight off where the class keeps TabulationMixin's own
+    (it answers `_always_save_data`) and the instance sets none, else read as it says"""
+    cls = type(instance)
+    plain = cls.__dict__.get(_PLAIN_SAVE)
+    if plain is None:
+        import inspect
+        from engforge.tabulation import TabulationMixin
+
+        own = TabulationMixin.__dict__.get("always_save_data")
+        plain = inspect.getattr_static(cls, "always_save_data", None) is own
+        setattr(cls, _PLAIN_SAVE, plain)
+    if plain and "always_save_data" not in instance.__dict__:
+        return instance._always_save_data
+    return instance.always_save_data
+
+
 class cached_system_property(system_property):
     """A system property that caches the result when nothing changes. Use for expensive functions since the checking adds some overhead"""
 
@@ -336,30 +360,31 @@ class cached_system_property(system_property):
         else:
             self.return_type = typ
 
-    @property
-    def private_var(self):
+    @functools.cached_property
+    def private_var(self):  # (named once: a cache hit reads it on every access)
         return f"_{self.gname}"
 
-    @property
+    @functools.cached_property
     def token_var(self):
         return f"_{self.gname}_tok"
 
     def __get__(self, instance: "TabulationMixin", objtype=None):
         if instance is None:
             return self
-        if not hasattr(instance, self.private_var) and not IS_BUILD:
-            from engforge.tabulation import TabulationMixin
+        d = instance.__dict__  # (a hit reads the value and its token where they are kept)
+        val = d.get(self.private_var, _NOT_KEPT)
+        if val is _NOT_KEPT:
+            if not hasattr(instance, self.private_var) and not IS_BUILD:
+                from engforge.tabulation import TabulationMixin
 
-            assert issubclass(
-                instance.__class__, TabulationMixin
-            ), f"incorrect class: {instance.__class__.__name__}"
-            return self.set_cache(instance, reason="set")
-        elif (
-            getattr(instance, self.token_var, None) != _graph().version(instance)
-            or instance.always_save_data
-        ):
+                assert issubclass(
+                    instance.__class__, TabulationMixin
+                ), f"incorrect class: {instance.__class__.__name__}"
+                return self.set_cache(instance, reason="set")
+            val = getattr(instance, self.private_var)
+        if d.get(self.token_var) != _graph().version(instance) or _always_save(instance):
             return self.set_cache(instance)
-        return getattr(instance, self.private_var)
+        return val
 
     def set_cache(self, instance, reason="update", val=None):
         if log.log_level < 5:
@@ -368,10 +393,11 @@ class cached_system_property(system_property):
             )
         if val is None:
             val = self.fget(instance)
-        setattr(instance, self.private_var, val)
+        d = instance.__dict__
+        d[self.private_var] = val
         # version AFTER fget: writes the getter itself makes are absorbed into
         # the cache rather than invalidating it forever
-        setattr(instance, self.token_var, _graph().version(instance))
+        d[self.token_var] = _graph().version(instance)
         return val
 
 
@@ -380,38 +406,37 @@ cached_sys_prop = cached_system_property
 cached_system_prop = cached_system_property
 
 
-# TODO: install solver reset / declarative instance cache+
+# TODO: install solver reset / declarative instance cache from graph events?
 class solver_cached(cache_prop):
     """
     A property that updates a first time and then anytime time the input data changed, as signaled by attrs.on_setattr callback
     """
 
-    @property
-    def private_var(self):
+    @functools.cached_property
+    def private_var(self):  # (named once: a cache hit reads it on every access)
         return f"_{self.gname}"
 
-    @property
+    @functools.cached_property
     def token_var(self):
         return f"_{self.gname}_tok"
 
     def __get__(self, instance: "TabulationMixin", objtype=None):
         if instance is None:
             return self  # class-level access returns the descriptor
-        if not hasattr(instance, self.private_var) and not IS_BUILD:
-            from engforge.tabulation import TabulationMixin
+        d = instance.__dict__  # (a hit reads the value and its token where they are kept)
+        val = d.get(self.private_var, _NOT_KEPT)
+        if val is _NOT_KEPT:
+            if not hasattr(instance, self.private_var) and not IS_BUILD:
+                from engforge.tabulation import TabulationMixin
 
-            assert issubclass(
-                instance.__class__, TabulationMixin
-            ), f"incorrect class: {instance.__class__.__name__}"
-            return self.set_cache(instance, reason="set")
-
-        elif (
-            getattr(instance, self.token_var, None) != _graph().version(instance)
-            or instance.always_save_data
-        ):
+                assert issubclass(
+                    instance.__class__, TabulationMixin
+                ), f"incorrect class: {instance.__class__.__name__}"
+                return self.set_cache(instance, reason="set")
+            val = getattr(instance, self.private_var)
+        if d.get(self.token_var) != _graph().version(instance) or _always_save(instance):
             return self.set_cache(instance)
-
-        return getattr(instance, self.private_var)
+        return val
 
     def set_cache(self, instance, reason="update", val=None):
         if log.log_level < 5:
@@ -420,10 +445,11 @@ class solver_cached(cache_prop):
             )
         if val is None:
             val = self.fget(instance)  # default!
-        setattr(instance, self.private_var, val)
+        d = instance.__dict__
+        d[self.private_var] = val
         # version AFTER fget: writes the getter itself makes are absorbed into
         # the cache rather than invalidating it forever
-        setattr(instance, self.token_var, _graph().version(instance))
+        d[self.token_var] = _graph().version(instance)
         return val
 
 
@@ -433,8 +459,8 @@ class instance_cached(cache_prop):
     A property that caches a result to an instance the first call then returns that each successive call
     """
 
-    @property
-    def private_var(self):
+    @functools.cached_property
+    def private_var(self):  # (named once: a cache hit reads it on every access)
         return f"_{self.gname}"
 
     def __get__(self, instance: "TabulationMixin", objtype=None):

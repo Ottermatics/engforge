@@ -20,8 +20,6 @@ from engforge.properties import _as_paths
 
 import itertools
 
-INTEGRATION_MODES = ["euler", "trapezoid", "implicit"]
-
 #: function attribute set by ``@Solver.procedure``: ``(combos or None, mode)``
 PROCEDURE_ATTR = "__engforge_procedure__"
 #: function attribute set by ``@Solver.procedure(reads=, writes=)``: ``(reads, writes)``, each a
@@ -379,7 +377,6 @@ class Solver(ATTR_BASE):
         cls._read(obj)
 
         new_name = f"Solver_obj_{obj}_{kind}".replace(".", "_")
-        bkw = {"var": obj, "value": None}
         new_dict = dict(
             name=new_name,
             active=active,

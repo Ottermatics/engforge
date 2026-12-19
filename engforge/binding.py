@@ -5,7 +5,7 @@ gives
 - `records`: ``{"attributes", "properties", "components"}``, by dotted key, what a row records and
   what inputs are written through (each object reports its own with `internal_references`, the hook
   a component overrides to report what it has just computed);
-- `numbers`: the same with the number fields only (``save_mode="nums"``, unknowns named by path);
+- `numbers`: the same with the number fields only (unknowns named by path);
 - `solver`: the declarations the selection takes, ``{"comps", "attrs", "type", "skipped",
   "missing", "dynamic_comps"}``, the dynamics of the tree among them, plus ``add_vars``.
 

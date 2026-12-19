@@ -11,7 +11,7 @@ import sys
 import unittest
 
 from engforge import System, Component, forge, field, Solver
-from engforge.properties import cached_system_property, solver_cached, system_property, CACHE_AUDIT
+from engforge.properties import cached_system_property, solver_cached, CACHE_AUDIT
 from engforge.audit import audit, CacheAuditError, auditing
 
 
@@ -76,48 +76,6 @@ class NotANumber(System):
     def read(self):
         _ = self.gap
         _ = self.gap
-
-
-@forge
-class Hidden(System):
-    """`odd` reads `a` by name: the optimistic map knows no read of it, the pessimistic one assumes
-    it reads everything; `plain` reads `a` in the open"""
-
-    a: float = field(default=1.0)
-    out: float = field(default=0.0)
-
-    @system_property
-    def odd(self) -> float:
-        return self.__dict__["a"] * 2.0  # opaque (flagged): optimistic sees no read of a
-
-    @system_property
-    def plain(self) -> float:
-        return self.a + 1.0
-
-    @Solver.procedure
-    def use(self):
-        self.out = self.odd + self.plain
-
-
-class TestProfile(unittest.TestCase):
-    def test_profile_rules_and_wrong_counts(self):
-        result = Hidden().eval(a=[1.0, 2.0, 3.0], observe=True)()
-        profile = result.profile
-        rules = profile.rules
-        self.assertGreater(rules.loc["optimistic", "wrong"], 0)  # it would serve odd at an old a
-        self.assertEqual(rules.loc["pessimistic", "wrong"], 0)
-        self.assertEqual(rules.loc["today", "wrong"], 0)
-        self.assertGreaterEqual(rules.loc["pessimistic", "recomputes"], rules.loc["optimistic", "recomputes"])
-        self.assertEqual(set(rules["held"]), {len(profile.getters)})  # one value per getter and object
-        self.assertTrue({"odd", "plain"} <= set(profile.getters.index))
-        self.assertTrue((profile.getters["calls"] > 0).all())
-        self.assertGreater(profile.passes, 0)
-        self.assertGreater(profile.needed, 0)  # a chain: one pass per settle
-        self.assertGreaterEqual(profile.passes, profile.needed)  # (each settle also checks itself)
-        self.assertIn("passes run", str(profile))
-
-    def test_no_profile_unobserved(self):
-        self.assertIsNone(Hidden().eval()().profile)
 
 
 class TestAudit(unittest.TestCase):

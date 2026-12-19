@@ -61,6 +61,43 @@ class CachedSys(System):
         return self.a + 1
 
 
+@forge
+class SaysAlways(System):
+    """a class that says itself that its values are saved at every read: a class attribute"""
+
+    a: float = field(default=1.0)
+    always_save_data = True
+
+    @cached_system_property
+    def tick(self) -> float:
+        SaysAlways._evals = getattr(SaysAlways, "_evals", 0) + 1
+        return self.a + SaysAlways._evals
+
+
+@forge
+class SaysAlwaysProp(System):
+    """the same, said by a property"""
+
+    a: float = field(default=1.0)
+
+    @property
+    def always_save_data(self):
+        return True
+
+    @cached_system_property
+    def tick(self) -> float:
+        SaysAlwaysProp._evals = getattr(SaysAlwaysProp, "_evals", 0) + 1
+        return self.a + SaysAlwaysProp._evals
+
+
+class TestAlwaysSaved(unittest.TestCase):
+    def test_a_class_that_says_always_save_data_recomputes_every_read(self):
+        for cls in (SaysAlways, SaysAlwaysProp):
+            s = cls()
+            reads = [s.tick for _ in range(3)]
+            self.assertEqual(len(set(reads)), 3, cls.__name__)
+
+
 class TestStochasticFlag(unittest.TestCase):
     def test_pre_compile_reaches_tabulation_hook(self):
         """a stochastic property must set class-wide always-save (the flag's

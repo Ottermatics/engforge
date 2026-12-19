@@ -42,17 +42,10 @@ class AttributeInstance:
         return path.split(".")[-1]
 
     def is_active(self, value=False) -> bool:
-        mthd = "dflt"
         if hasattr(self, "_active"):
-            mthd = "instance"
             value = self._active
-
         elif hasattr(self.class_attr, "active"):
-            mthd = "class"
             value = self.class_attr.active
-
-        # print(f'{self}| {mthd} is_active: {value}')
-        # the default
         return value
 
     @property
@@ -125,8 +118,6 @@ class ATTR_BASE(attrs.Attribute):
             mro_group = mro_group[: mro_group.index(ATTR_BASE)]
             cans = [v for v in mro_group if v not in refs]
             last = cans[-1]
-            # if not hasattr(cls,'instance_class') or not cls.instance_class:
-            #     log.info(f'no instance class! {cls}')
             cls.instance_class.backref = last
         else:
             pass
