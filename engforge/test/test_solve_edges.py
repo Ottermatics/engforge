@@ -66,30 +66,36 @@ def tearDownModule():
     graph.forget(CostHeld)
 
 
+def converged(res) -> bool:
+    """the converged flag the answer's row recorded"""
+    return bool(res.dataframe["converged"].iloc[-1])
+
+
 def solved(success_thresh=..., **kw):
+    """Cost(**kw) solved for x: the system, and whether its answer converged"""
     s = Cost(**kw)
     options = {} if success_thresh is ... else {"success_thresh": success_thresh}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        s.solve(vars="x", obj="f", combos="b", **options)()
-    return s
+        res = s.solve(vars="x", obj="f", combos="b", **options)()
+    return s, converged(res)
 
 
 class TestOneUnknown(unittest.TestCase):
     def test_an_objective_large_at_its_optimum_is_converged(self):
-        s = solved(case="offset")
+        s, ok = solved(case="offset")
         self.assertAlmostEqual(s.x, 3.0, places=6)
-        self.assertTrue(s.converged)
+        self.assertTrue(ok)
 
     def test_an_objective_of_1e18_at_its_optimum_is_converged(self):
-        s = solved(case="big")
+        s, ok = solved(case="big")
         self.assertAlmostEqual(s.x, 3.0, places=6)
-        self.assertTrue(s.converged)
+        self.assertTrue(ok)
 
     def test_a_threshold_given_admits_an_objective_below_it(self):
-        s = solved(case="big", success_thresh=1e30)
+        s, ok = solved(case="big", success_thresh=1e30)
         self.assertAlmostEqual(s.x, 3.0, places=6)
-        self.assertTrue(s.converged)
+        self.assertTrue(ok)
 
     def test_a_zero_or_no_threshold_makes_no_failure_a_success(self):
         for thresh in (0, None):
@@ -97,27 +103,27 @@ class TestOneUnknown(unittest.TestCase):
                 s = Free()
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    s.solve(vars="x", obj="f", combos="b", success_thresh=thresh, opt_fail=False)()
-                self.assertFalse(s.converged)  # (no finite optimum: Nelder-Mead runs out of budget)
+                    res = s.solve(vars="x", obj="f", combos="b", success_thresh=thresh, opt_fail=False)()
+                self.assertFalse(converged(res))  # (no finite optimum: Nelder-Mead runs out of budget)
 
     def test_a_systems_own_threshold_as_a_numpy_number_holds(self):
         s = CostHeld(case="offset")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            s.solve(vars="x", obj="f", combos="b")()
+            res = s.solve(vars="x", obj="f", combos="b")()
         self.assertAlmostEqual(s.x, 3.0, places=6)
-        self.assertFalse(s.converged)  # (2e6 at its optimum: above the 1e3 it holds)
+        self.assertFalse(converged(res))  # (2e6 at its optimum: above the 1e3 it holds)
 
     def test_a_threshold_given_holds_the_objective_to_it(self):
         s = Cost(case="offset")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            s.solve(vars="x", obj="f", combos="b", success_thresh=1e3)()
+            res = s.solve(vars="x", obj="f", combos="b", success_thresh=1e3)()
         self.assertAlmostEqual(s.x, 3.0, places=6)
-        self.assertFalse(s.converged)  # (2e6 at its optimum: above the threshold given)
+        self.assertFalse(converged(res))  # (2e6 at its optimum: above the threshold given)
 
     def test_a_candidate_the_model_cannot_evaluate_is_stepped_away_from(self):
-        t = solved(case="domain", x=5.0)  # (the simplex meets x < 2 on its way down)
+        t, _ = solved(case="domain", x=5.0)  # (the simplex meets x < 2 on its way down)
         self.assertAlmostEqual(t.x, 2.0, places=6)
 
     def test_a_start_the_model_cannot_evaluate_raises_its_error(self):

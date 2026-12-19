@@ -11,7 +11,7 @@ import sys
 import unittest
 
 from engforge import System, Component, forge, field, Solver
-from engforge.properties import cached_system_property, solver_cached, CACHE_AUDIT
+from engforge.properties import system_property, CACHE_AUDIT
 from engforge.audit import audit, CacheAuditError, auditing
 
 
@@ -28,7 +28,7 @@ class Sibling(System):
     z: float = field(default=3.0)
     out: float = field(default=0.0)
 
-    @cached_system_property
+    @system_property(cache=True)
     def through(self) -> float:
         return self.__dict__["_far"].x * 2.0
 
@@ -52,7 +52,7 @@ class Writes(System):
     x: float = field(default=2.0)
     log: float = field(default=0.0)
 
-    @cached_system_property
+    @system_property(cache=True)
     def twice(self) -> float:
         self.log = self.x  # a getter that writes
         return 2.0 * self.x
@@ -67,7 +67,7 @@ class NotANumber(System):
     x: float = field(default=1.0)
     calls = []
 
-    @cached_system_property
+    @system_property(cache=True)
     def gap(self) -> float:
         NotANumber.calls.append(1)
         return math.nan
@@ -132,8 +132,7 @@ class TestAudit(unittest.TestCase):
         NotANumber().eval()()
         self.assertGreater(len(NotANumber.calls), off)  # with the switch on, hits recompute
         audit(False)
-        for cls in (cached_system_property, solver_cached):
-            self.assertFalse(hasattr(cls.__dict__["__get__"], "__wrapped__"))
+        self.assertFalse(hasattr(system_property.__dict__["__get__"], "__wrapped__"))
 
     def test_audit_abstains_on_identity_equality_values(self):
         # a cached getter that returns a fresh object with no value equality
@@ -145,11 +144,11 @@ class TestAudit(unittest.TestCase):
         class Builds(System):
             a: float = field(default=2.0)
 
-            @solver_cached
+            @system_property(cache=True, save=False)
             def curve(self) -> object:
                 return interp1d([0.0, 1.0, 2.0], [0.0, self.a, 4.0 * self.a])
 
-            @solver_cached
+            @system_property(cache=True, save=False)
             def fn(self) -> object:
                 return lambda t: self.a * t
 
@@ -183,6 +182,21 @@ class TestAudit(unittest.TestCase):
             except CacheAuditError:
                 pass
         self.assertEqual(on.log, off.log)  # the audit changed no value
+
+    def test_the_audit_leaves_the_property_read_alone(self):
+        own = system_property.__dict__["__get__"]
+        audit(True)
+        self.assertIs(system_property.__dict__["__get__"], own)
+
+    def test_the_audit_adds_no_frame_to_a_plain_read(self):
+        # a chain of 400 plain getters reads as deep with the audit on as with it off
+        code = (
+            "from engforge.test.test_observation import chain; "
+            "C = chain(400, 'system_property'); print(getattr(C(), 'p399'))"
+        )
+        env = dict(os.environ, ENGFORGE_CACHE_AUDIT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(out.stdout.strip().splitlines()[-1], "399.0", out.stderr[-600:])
 
     def test_switch_read_at_import(self):
         code = "import engforge.audit as a; print(a.auditing())"

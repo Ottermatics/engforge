@@ -11,7 +11,7 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict, ComponentIterator
-from engforge.properties import system_property, cached_system_property
+from engforge.properties import system_property
 from engforge.problem_context import ProblemExec
 from engforge.problem_graph import graph, ProblemGraph, SchemaError, Unknown, SCHEMA_ATTR
 import engforge.problem_graph as problem_graph
@@ -348,7 +348,7 @@ class Holder(System):
     part: Part = Slot.define(Part)
     k: float = field(default=10.0)
 
-    @cached_system_property
+    @system_property(cache=True)
     def scaled(self) -> float:
         return self.k * self.part.x
 
@@ -357,7 +357,7 @@ class Holder(System):
 class Outer(System):
     inner: Holder = Slot.define(Holder)
 
-    @cached_system_property
+    @system_property(cache=True)
     def total(self) -> float:
         return 1.0 + self.inner.part.x
 
@@ -414,7 +414,7 @@ class CellList(ComponentIterator):
 class Bag(System):
     items: CellList = Slot.define_iterator(CellList, wide=True)
 
-    @cached_system_property
+    @system_property(cache=True)
     def total(self) -> float:
         return sum(c.T for c in self.items.data)
 

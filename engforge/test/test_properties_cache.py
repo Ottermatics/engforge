@@ -1,26 +1,22 @@
-"""Contract tests for the property/caching layer — pins four defects found by
-the determinism classification pass (all verified by execution before fixing):
+"""The property surface: ``@system_property`` with ``cache=`` and ``save=``.
 
-1. `stochastic=True` was dead: Configuration.pre_compile (a no-op) shadowed
-   TabulationMixin.pre_compile in the MRO, so `_always_save_data` never set.
-2. `cached_system_property` crashed on first access (`gname` never set by the
-   system_property family's __init__/__call__).
-3. The `cached_sys_prop`/`cached_system_prop` aliases pointed at the UNCACHED
-   system_property class.
-4. `solver_cached` (and friends) crashed on class-level access (no
-   `instance is None` guard).
+- ``@system_property``: computed at every read, and recorded in every row (its return annotation is
+  int, float or str).
+- ``cache=True``: the value is kept until something its object reaches is written (outside every
+  problem, until any write).
+- ``save=False``: any value, not recorded in rows, and no value of the class's table.
+- A value computed once per object is a ``functools.cached_property``.
 """
 
+import inspect
 import unittest
 
-from engforge import System, forge, field
-from engforge.properties import (
-    system_property,
-    cached_system_property,
-    cached_sys_prop,
-    cached_system_prop,
-    solver_cached,
-)
+import numpy as np
+
+import engforge
+from engforge import System, Component, Configuration, forge, field, Slot
+from engforge import properties
+from engforge.properties import system_property
 
 
 def setUpModule():
@@ -38,107 +34,170 @@ def tearDownModule():
     audit(CACHE_AUDIT)
 
 
-@forge
-class StochasticSys(System):
-    a: float = field(default=1.0)
-
-    @system_property(stochastic=True)
-    def noisy(self) -> float:
-        return self.a  # determinism is irrelevant; the FLAG is under test
+CALLS = {}
 
 
 @forge
-class CachedSys(System):
-    a: float = field(default=1.0)
+class Part(Component):
+    x: float = field(default=1.0)
 
-    @cached_system_property
+
+@forge
+class Host(System):
+    a: float = field(default=1.0)
+    b: float = field(default=1.0)
+    part: Part = Slot.define(Part)
+
+    @system_property
+    def plain(self) -> float:
+        CALLS["plain"] = CALLS.get("plain", 0) + 1
+        return self.a + 1.0
+
+    @system_property(cache=True)
     def heavy(self) -> float:
-        CachedSys._evals = getattr(CachedSys, "_evals", 0) + 1
-        return self.a * 2
+        CALLS["heavy"] = CALLS.get("heavy", 0) + 1
+        return 2.0 * self.a
 
-    @solver_cached
-    def solver_val(self) -> float:
-        return self.a + 1
+    @system_property(cache=True, save=False)
+    def table(self) -> dict:
+        CALLS["table"] = CALLS.get("table", 0) + 1
+        return {"a": self.a, "x": self.part.x}
 
-
-@forge
-class SaysAlways(System):
-    """a class that says itself that its values are saved at every read: a class attribute"""
-
-    a: float = field(default=1.0)
-    always_save_data = True
-
-    @cached_system_property
-    def tick(self) -> float:
-        SaysAlways._evals = getattr(SaysAlways, "_evals", 0) + 1
-        return self.a + SaysAlways._evals
+    @system_property(save=False)
+    def vector(self):
+        return np.array([self.a, self.b])
 
 
 @forge
-class SaysAlwaysProp(System):
-    """the same, said by a property"""
+class Settings(Configuration):
+    """a forge class that is no component: the writes to it are not followed"""
 
     a: float = field(default=1.0)
 
-    @property
-    def always_save_data(self):
-        return True
-
-    @cached_system_property
-    def tick(self) -> float:
-        SaysAlwaysProp._evals = getattr(SaysAlwaysProp, "_evals", 0) + 1
-        return self.a + SaysAlwaysProp._evals
+    @system_property(cache=True)
+    def twice(self) -> float:
+        return 2.0 * self.a
 
 
-class TestAlwaysSaved(unittest.TestCase):
-    def test_a_class_that_says_always_save_data_recomputes_every_read(self):
-        for cls in (SaysAlways, SaysAlwaysProp):
-            s = cls()
-            reads = [s.tick for _ in range(3)]
-            self.assertEqual(len(set(reads)), 3, cls.__name__)
+class Plain:
+    v = 1.0
+
+    @system_property(cache=True, save=False)
+    def w(self):
+        return self.v
 
 
-class TestStochasticFlag(unittest.TestCase):
-    def test_pre_compile_reaches_tabulation_hook(self):
-        """a stochastic property must set class-wide always-save (the flag's
-        one consumer, TabulationMixin.pre_compile, must actually run)"""
-        self.assertTrue(StochasticSys._always_save_data)
-        # and the instance surface agrees
-        s = StochasticSys()
-        self.assertTrue(s.always_save_data)
-
-    def test_non_stochastic_class_unaffected(self):
-        self.assertFalse(CachedSys._always_save_data)
+def host() -> Host:
+    CALLS.clear()
+    return Host(part=Part())
 
 
-class TestCachedSystemProperty(unittest.TestCase):
-    def test_aliases_point_at_the_cached_class(self):
-        self.assertIs(cached_sys_prop, cached_system_property)
-        self.assertIs(cached_system_prop, cached_system_property)
+class TestSurface(unittest.TestCase):
+    def test_the_old_decorators_are_gone(self):
+        for name in (
+            "cached_system_property",
+            "solver_cached",
+            "instance_cached",
+            "cache_prop",
+            "sys_prop",
+            "system_prop",
+            "cached_sys_prop",
+            "cached_system_prop",
+        ):
+            self.assertFalse(hasattr(properties, name), name)
+            self.assertFalse(hasattr(engforge, name), name)
 
-    def test_first_access_does_not_crash(self):
-        s = CachedSys()
-        self.assertEqual(s.heavy, 2.0)  # raised AttributeError: 'gname' before
+    def test_the_keywords_are_given_by_name(self):
+        params = inspect.signature(system_property.__init__).parameters
+        self.assertEqual(
+            list(params), ["self", "fget", "fset", "fdel", "doc", "desc", "label", "units", "reads", "cache", "save"]
+        )
+        named = [n for n, p in params.items() if p.kind is inspect.Parameter.KEYWORD_ONLY]
+        self.assertEqual(named, ["desc", "label", "units", "reads", "cache", "save"])
 
-    def test_cache_hits_until_input_changes(self):
-        s = CachedSys()
-        CachedSys._evals = 0
-        _ = s.heavy
-        n_first = CachedSys._evals
-        _ = s.heavy
-        _ = s.heavy
-        self.assertEqual(CachedSys._evals, n_first)  # served from cache
-        s.a = 5.0  # attrs on_setattr flags the change
+    def test_a_plain_getter_is_computed_at_every_read(self):
+        s = host()
+        s.plain, s.plain
+        self.assertEqual(CALLS["plain"], 2)
+
+    def test_a_cached_getter_is_kept_until_its_object_is_written(self):
+        s = host()
+        self.assertEqual(s.heavy, 2.0)
+        s.heavy, s.heavy
+        self.assertEqual(CALLS["heavy"], 1)
+        s.a = 5.0
         self.assertEqual(s.heavy, 10.0)
-        self.assertGreater(CachedSys._evals, n_first)  # recomputed
+        self.assertEqual(CALLS["heavy"], 2)
 
-    def test_class_level_access_returns_descriptor(self):
-        self.assertIsInstance(CachedSys.heavy, cached_system_property)
-        self.assertIsInstance(CachedSys.solver_val, solver_cached)
+    def test_a_cached_getter_follows_what_its_slots_hold(self):
+        s = host()
+        self.assertEqual(s.table["x"], 1.0)
+        s.part.x = 3.0
+        self.assertEqual(s.table["x"], 3.0)
+        self.assertEqual(CALLS["table"], 2)
 
-    def test_gname_set_by_both_decorator_forms(self):
-        self.assertEqual(CachedSys.heavy.gname, "heavy")
-        self.assertEqual(StochasticSys.noisy.gname, "noisy")
+    def test_a_value_not_saved_takes_any_type_and_is_no_column(self):
+        names = set(Host.system_properties_classdef())
+        self.assertTrue({"plain", "heavy"} <= names)
+        self.assertFalse({"table", "vector"} & names)
+        row = host().eval()().dataframe.iloc[-1]
+        self.assertIn("heavy", row.index)
+        self.assertNotIn("table", row.index)
+        self.assertNotIn("vector", row.index)
+        self.assertEqual(host().vector.tolist(), [1.0, 1.0])
+
+    def test_a_saved_value_is_a_number_or_text(self):
+        with self.assertRaises(Exception):
+
+            @system_property
+            def bad(self) -> list:
+                return [1]
+
+        with self.assertRaises(Exception):
+
+            @system_property(cache=True)
+            def worse(self) -> dict:
+                return {}
+
+    def test_a_value_is_cached_only_where_writes_are_followed(self):
+        for make, cls in ((Settings, "Settings"), (Plain, "Plain")):
+            with self.assertRaises(TypeError) as caught:
+                getattr(make(), "twice" if make is Settings else "w")
+            self.assertIn(cls, str(caught.exception))
+
+    def test_class_level_access_gives_the_descriptor(self):
+        self.assertIs(Host.heavy, Host.__dict__["heavy"])
+        self.assertTrue(Host.heavy.cache and Host.heavy.save)
+        self.assertFalse(Host.plain.cache)
+        self.assertFalse(Host.table.save)
+        self.assertEqual(Host.heavy.gname, "heavy")
+
+    def test_the_setter_chain_keeps_cache_and_save(self):
+        def g(self):
+            return 1
+
+        p = system_property(cache=True, save=False, reads=["x"])(g)
+        q = p.setter(lambda self, v: None)
+        self.assertTrue(q.cache)
+        self.assertFalse(q.save)
+        self.assertEqual(q.reads, ("x",))
+
+    def test_a_subclass_passes_its_keywords_by_name(self):
+        class Sub(system_property):
+            def __init__(self, fget=None, fset=None, fdel=None, doc=None, *, extra=None, **kw):
+                super().__init__(fget, fset, fdel, doc, **kw)
+                self.extra = extra
+
+        @forge
+        class PS(System):
+            @Sub(extra=1, units="m", cache=True)
+            def c(self) -> float:
+                return 4.0
+
+        self.assertEqual(PS().c, 4.0)
+        self.assertEqual(PS.__dict__["c"].units, "m")
+        self.assertTrue(PS.__dict__["c"].cache)
+        self.assertEqual(PS.__dict__["c"].extra, 1)
 
 
 if __name__ == "__main__":

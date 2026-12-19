@@ -8,7 +8,7 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict
-from engforge.properties import system_property, solver_cached
+from engforge.properties import system_property
 from engforge.typing import Options
 from engforge._testing_components import DynamicComponent
 
@@ -93,7 +93,7 @@ class Tree(System):
     leaf = Slot.define(Leaf)
     leaves = Slot.define_iterator(Leaves)
 
-    @solver_cached
+    @system_property(cache=True, save=False)
     def total(self):
         return self.leaf.k + sum(m.k for m in self.leaves.data.values())
 
@@ -102,7 +102,7 @@ class Tree(System):
 class Switch(System):
     mode = Options("low", "high")
 
-    @solver_cached
+    @system_property(cache=True, save=False)
     def level(self):
         return 1.0 if self.mode == "low" else 2.0
 

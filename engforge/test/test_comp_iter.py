@@ -39,7 +39,7 @@ class TestConfig(Component):
     def test_one(self) -> int:
         return 1
 
-    @system_property(stochastic=True)
+    @system_property
     def test_two(self) -> float:
         return random.random()
 
@@ -47,7 +47,7 @@ class TestConfig(Component):
     def test_three(self) -> int:
         return 2
 
-    @system_property(stochastic=True)
+    @system_property
     def test_four(self) -> float:
         return random.random()
 
@@ -89,12 +89,6 @@ class TestWide(unittest.TestCase):
         self.system = WideSystem(cdict=dc, citer=lc)
 
     def test_keys(self):
-        self.assertFalse(len(self.system.dataframe))
-
-        dat = self.system.data_dict
-
-        all_keys = set(dat.keys())
-
         comps = {
             "cdict": ["hey" * (i + 1) for i in range(5)],
             "citer": list(range(5)),
@@ -119,18 +113,12 @@ class TestWide(unittest.TestCase):
                     should_keys.add(tkn)
                     dataframe_keys.add(tkn)
 
-        sys_key = set(self.system.data_dict.keys())
-        mtch = should_keys.issubset(sys_key)
-        self.system.debug(f"keys: {should_keys} vs {sys_key}")
-        self.assertTrue(mtch, msg=f"missing keys: {should_keys - sys_key}")
-
         # save the data to table
-        self.system.eval(revert=False, save_on_exit=True)()
-
-        df = self.system.last_context.dataframe
-        # the members' stochastic properties make every save record a row, as a component's in a
-        # slot do: the point, its exit and the run's exit (save_on_exit). Until the S3 review a
-        # wide collection's members were not parts of the problem, and one row was recorded.
+        df = self.system.eval(revert=False, save_on_exit=True)().dataframe
+        self.assertTrue(should_keys.issubset(set(df.keys())), msg=f"missing keys: {should_keys - set(df.keys())}")
+        # every save records a row: the point, its exit and the run's exit (save_on_exit). Until
+        # the S3 review a wide collection's members were not parts of the problem, and one row
+        # was recorded.
         self.assertTrue(len(df) == 3, msg=f"len: {len(df)}|\n{str(df)}")
         self.assertTrue(dataframe_keys.issubset(set(df.iloc[0].keys())))
         self.assertTrue(dataframe_keys.issubset(set(df.keys())))
@@ -151,12 +139,6 @@ class TestNarrow(unittest.TestCase):
         self.system = NarrowSystem(cdict=dc, citer=lc)
 
     def test_keys(self):
-        self.assertFalse(len(self.system.dataframe) > 0)
-
-        dat = self.system.data_dict
-
-        all_keys = set(dat.keys())
-
         comps = {
             "cdict": ["hey" * (i + 1) for i in range(5)],
             "citer": list(range(5)),
@@ -181,32 +163,26 @@ class TestNarrow(unittest.TestCase):
                 should_keys.add(tkn)
                 dataframe_keys.add(tkn)
 
-        sys_key = set(self.system.data_dict.keys())
-        mtch = should_keys.issubset(sys_key)
-        self.system.info(f"keys: {should_keys} vs {sys_key}")
-        self.assertTrue(mtch, msg=f"missing keys: {should_keys - sys_key}")
-
         # save the data to table
-        self.system.eval()()
-
-        df = self.system.last_context.dataframe
+        df = self.system.eval()().dataframe
+        self.assertTrue(should_keys.issubset(set(df.keys())), msg=f"missing keys: {should_keys - set(df.keys())}")
         self.assertTrue(len(df) == 5 ** len(comps))
         self.assertTrue(dataframe_keys.issubset(set(df.iloc[0].keys())))
         self.assertTrue(dataframe_keys.issubset(set(df.keys())))
 
         # test item existence
-        v1 = set(self.system.dataframe["cdict.current_item"])
+        v1 = set(df["cdict.current_item"])
         v2 = set(comps["cdict"])
 
         self.assertEqual(v1, v2)
 
-        d1 = set(self.system.dataframe["citer.current_item"])
+        d1 = set(df["citer.current_item"])
         d2 = set(comps["citer"])
 
         self.assertEqual(d1, d2)
 
-        dvs = self.system.dataframe["cdict.current_item"]
-        cvs = self.system.dataframe["citer.current_item"]
+        dvs = df["cdict.current_item"]
+        cvs = df["citer.current_item"]
 
         al = set(zip(dvs, cvs))
         sh = set(itertools.product(v2, d2))

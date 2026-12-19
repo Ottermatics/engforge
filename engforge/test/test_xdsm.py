@@ -141,12 +141,7 @@ class TestXDSM(unittest.TestCase):
         f = Field()
         f.xdsm()
         self.assertEqual(RAN, [])  # no getter, no procedure
-        self.assertNotIn("_last_context", f.__dict__)  # it never had a problem
         self.assertFalse(ProblemExec.cls_is_active())
-        f.eval()()
-        last = f.last_context
-        f.xdsm()
-        self.assertIs(f.last_context, last)  # the problem it had is still its last
 
     def test_nothing_runs_where_references_are_built_by_computing(self):
         # round 3 of the P4 review: drawing built a problem, whose references made econ compute

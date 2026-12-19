@@ -36,13 +36,13 @@ when we tried to make it complete.
 
 | cache | where | valid while |
 |---|---|---|
-| `cached_system_property`, `solver_cached` | `engforge/properties.py:258,319` | the instance's subtree token has not moved |
-| `instance_cached` | `engforge/properties.py:366` | forever (never invalidated) |
+| `@system_property(cache=True)` (the 2026-12-16 surface; before it `cached_system_property` and `solver_cached`) | `engforge/properties.py`, `system_property.__get__` | nothing its object reaches has been written (`graph.version`) |
+| a value computed once per object: `functools.cached_property` (before 12-16 `instance_cached`) | the class | forever (never invalidated) |
 | component and ref tables `_prv_*` | `engforge/solveable.py:136-192,566-615` | until asked with `recache=True` |
 | the problem's refs, constraints, procedures | `engforge/problem_context.py:810-915` | rebuilt at every context entry |
 | refs inside declarations | `engforge/attr_signals.py:31`, `engforge/attr_solver.py:61` | forever |
 | dynamics matrices | `engforge/dynamics.py:228-275` | the session flag |
-| row de-duplication | `engforge/problem_context.py:1205` | the system's subtree token |
+| row de-duplication | removed 2026-12-16: every `save_data` records a row | — |
 | model-level, hand-rolled | thermo `fluid_material.py:103` (CoolProp state), structures `quad_info` | their own rule |
 
 **Exceptions: where the write site does not tell the truth**
@@ -218,8 +218,7 @@ Spool  combos='design,offdesign'    DOF +2  (4 unknowns, 2 equations: the case S
 **Today, measured.** An ndarray field constructs, is a settable ref, and lands in rows as an object.
 An in-place write is invisible. `run(u=np.ones(3))` raises. `declare_var` on an array is accepted and
 scipy then raises `'x0' must only have one dimension`. `@system_property -> np.ndarray` is refused at
-class creation. `Time.integrate` refuses an array. `split_dataframe` crashes on
-arrays. Under the class-level hook, attrs converters and validators do not run on assignment.
+class creation. `Time.integrate` refuses an array. Under the class-level hook, attrs converters and validators do not run on assignment.
 
 **A1. Array-safe writes:**
 - Assigning to a plain array field stores a float copy marked read-only. An in-place write then
@@ -532,7 +531,6 @@ fields; the pre-signal pass laid out per build; a march's rates by position; the
 | Selecting an unknown brings its equation | `slv_vars` filters every declaration kind by name | not built | the XDSM export's unknown and equation counts make the trap visible first |
 | Signals ordered by dependency | chains mis-order silently | built 2026-12-14 as an opt-in (a settling order from the inspector's reads, tried on the first settle that needed it), removed 2026-12-16: it was bit-identical only where the map saw every read (a loop hidden behind a module's table moved a fixed point by 23 ulp; one that woke mid-solve fooled the trial) | blocks from the access map, with a full pass in the declared order as the check |
 | Declarations that reach a sibling or a parent | declare a coupling where it lives | raises today; declare at the common parent | a model that cannot |
-| Dropping `data_dict` and `system.dataframe` | two result surfaces | 26 uses outside tests, 18 inside | nothing; no capability gain |
 | Black-box learning | section 9 | prior art in structures | a procedure ≥ 100 ms inside a solve |
 | Continuing an inner solve from the last accepted iterate | cheaper nested solves | 56 ms against 49 ms restarting and 41 ms today on the nested test | an inner solve expensive enough that restarts dominate |
 | Rows recorded at Runge-Kutta stages | (how transients record today) | unchanged | a complaint |
@@ -556,7 +554,9 @@ fields; the pre-signal pass laid out per build; a march's rates by position; the
 | Role decorators (`@objective`, `@constraint`), derived parameters | | roles are selections; rejected in the third draft |
 | The problem card (`pb.card()`) and the profile (`res.profile`) | one page of a problem's structure and findings; what each caching rule would have recomputed | built 2026-12-12, removed 2026-12-16: reports that nothing in the engine consumed and no example used. `System.jacobian()` stays |
 | Reliability tiers and the table of defaults (`engforge.reliability`) | defaults tied to how far the map can be trusted | built 2026-12-14, removed 2026-12-16: the tests decide what is on by default, not a coded confidence; the switches it fed are plain constants |
+| The property family (`cached_system_property`, `solver_cached`, `instance_cached`, `cache_prop`, four aliases), `stochastic=` and `always_save_data` | a cached kind per use; rows recorded for values that change with no write | removed 2026-12-16: `@system_property(cache=, save=)` is the one property, `functools.cached_property` the compute-once value. A random draw is a value like any other; every `save_data` records a row |
 | Save modes (`vars`, `nums`, `prob`, `sparse`) | a row holding less: the unknowns only, the numbers only, deltas (58% fewer stored values on a 2,012-row transient) | removed 2026-12-16 (decision 4): a row holds every value of the system; `save_mode=` is refused by name |
+| The system's second result surface (`system.dataframe`, `data_dict`, `last_result`, `last_context`, `solved`, the constants / variants split) | results read off the system after a run | removed 2026-12-17 (decision 4): the Result a verb's problem returns is the one record of a run; `converged` and `run_id` read the open problem |
 | Plots, `Analysis` and the reporters in the core (`Plot.define`, `Trace.define`, `Analysis`, the CSV / Excel / plot reporters, `patterns`, `locations`) | figures and reports declared on a model and run with it | taken out of the core 2026-12-17 (decision 4) for engforge-data, as functions over a Result; the core keeps no plot declaration |
 | Verb options `print_kw`, `ign_vars`, `only_vars`, `add_obj` | printing after each point; filters of the unknowns; an objective flag | removed 2026-12-16: no caller in the core, its examples, its tests or the four domain repos passed them, and `add_obj` had no reader. Each is refused by name |
 | Engine switches (`ENGINE_WRITES`, `COMPILED_PASS`, `SETTLE_ORDER`) | a second code path kept beside each new one | removed 2026-12-16: one path each. `ENGFORGE_VERIFY=jit` stays: it is a check of the kept bindings, not a path |

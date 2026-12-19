@@ -12,7 +12,7 @@ import engforge
 from engforge import System, forge, field, Solver, Dim, Time
 from engforge.attr_dynamics import Integrator
 from engforge.attr_solver import PROCEDURE_ATTR, PROCEDURE_IO_ATTR
-from engforge.properties import system_property, solver_cached, instance_cached
+from engforge.properties import system_property
 
 X = Dim.define_axis("x_surface_test", units="m")
 
@@ -208,38 +208,16 @@ class TestPropertyKeywords(unittest.TestCase):
         class PC(System):
             k: float = field(default=3.0)
 
-            @solver_cached(reads="k")
+            @system_property(cache=True, save=False, reads="k")
             def twice(self):
                 calls.append(1)
                 return 2 * self.k
 
-            @instance_cached(reads=["k"])
-            def once(self):
-                return self.k
-
         self.assertEqual(PC.__dict__["twice"].reads, ("k",))
-        self.assertEqual(PC.__dict__["once"].reads, ("k",))
         s = PC()
         self.assertEqual(s.twice, 6.0)
         self.assertEqual(s.twice, 6.0)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(s.once, 3.0)
-
-    def test_positional_subclass_still_works(self):
-        class Sub(system_property):
-            def __init__(self, fget=None, fset=None, fdel=None, doc=None, desc=None, label=None,
-                         stochastic=False, extra=None):
-                super().__init__(fget, fset, fdel, doc, desc, label, stochastic)
-                self.extra = extra
-
-        @forge
-        class PS(System):
-            @Sub(extra=1)
-            def c(self) -> float:
-                return 4.0
-
-        self.assertEqual(PS().c, 4.0)
-        self.assertIsNone(PS.__dict__["c"].units)
 
     def test_return_gate_unchanged(self):
         with self.assertRaises(Exception):

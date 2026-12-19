@@ -31,13 +31,12 @@ def mk():
 class TestResultCases(unittest.TestCase):
     def test_run_returns_cases_with_disjoint_rows(self):
         s = mk()
-        s.eval(a=[1, 2, 3], revert=False)()
-        res = s.last_context.result
+        res = s.eval(a=[1, 2, 3], revert=False)()
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 3)
         for c in cases:
             self.assertEqual(len(c.rows), 1)  # one row per point, owned
-        self.assertEqual(len(s.dataframe), 3)  # combined frame unchanged
+        self.assertEqual(len(res.dataframe), 3)  # the cases together
 
     def test_mapping_compat(self):
         s = mk()
@@ -64,7 +63,7 @@ class TestResultCases(unittest.TestCase):
 
         n = Net(leg=Leg())
         res = n.eval(T=[300.0, 310.0])()
-        for frame in (res.dataframe, res.cases[0].dataframe, n.dataframe):
+        for frame in (res.dataframe, res.cases[0].dataframe):
             self.assertTrue({"T", "Q", "leg.dP"} <= set(frame.columns), list(frame.columns))
         self.assertEqual(res.dataframe["Q"].tolist(), [600.0, 620.0])
 
@@ -81,12 +80,11 @@ class TestSimulateResult(unittest.TestCase):
     """simulate() evaluates on a COPY, so its context never attaches to the
     original system — the Result is handed back explicitly instead"""
 
-    def test_last_result_reaches_episode_cases(self):
+    def test_a_simulate_gives_one_case_per_episode(self):
         from engforge._testing_components import SpringMass
 
         s = SpringMass()
         res = s.simulate(dt=0.01, endtime=0.2)()
-        self.assertIs(s.last_result, res)
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 1)  # one episode, one case
         self.assertEqual(len(cases[0].rows), len(res.dataframe))

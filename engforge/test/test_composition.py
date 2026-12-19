@@ -119,21 +119,7 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, sysend)  # output should change
 
     def test_input_and_run(self):
-        self.system.solve(**{"comp.aux": 5, "comp.comp.aux": 6}, revert=True)()
-        self.assertEqual(len(self.system.dataframe), 1, f"wrong run config")
-        self.assertEqual(set(self.system.dataframe["comp.aux"]), set([5]))
-        self.assertEqual(set(self.system.dataframe["comp.comp.aux"]), set([6]))
-
-        # internal storage
-        # self.assertEqual(set(self.system.comp.dataframe["aux"]), set([5]))
-        # self.assertEqual(set(self.system.comp.comp.dataframe["aux"]), set([6]))
-
-
-#         # solver constraints checking
-#         input = self.system.dataframe["input"][0]
-#         self.assertGreaterEqual(input, -1e3)  # min protection
-#         self.assertLessEqual(input, 1)  # max protection
-#
-#         in2 = self.system.dataframe["in2"][0]
-#         self.assertGreaterEqual(in2, -1e3)  # min protection
-#         self.assertLessEqual(in2, 4 - input)  # max protection
+        df = self.system.solve(**{"comp.aux": 5, "comp.comp.aux": 6}, revert=True)().dataframe
+        self.assertEqual(len(df), 1, f"wrong run config")
+        self.assertEqual(set(df["comp.aux"]), set([5]))
+        self.assertEqual(set(df["comp.comp.aux"]), set([6]))

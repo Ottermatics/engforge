@@ -3,7 +3,7 @@
 This guide covers the mechanics of running a model: the verbs, the problems they build and what a
 run leaves on the system, expressions, procedures, the input matrix, what a run returns, how rows
 are recorded, transients and their axes, units, the problem map, responses, the cache
-audit, a diagram of the problem, and input-set files. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
+audit, a diagram of the problem, and the command-line entry point. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
 the [examples](../examples) folder; for the ideas designed but not built yet, [IDEAS.md](IDEAS.md).
 
 ## The verbs
@@ -29,7 +29,7 @@ the defaults.
 | `eval(**inputs)` | set the inputs, run the signals and procedures, record a row. No solver. | carries | fields put back |
 | `solve(**inputs)` | set the inputs, solve the selected unknowns, apply the answer, record a row | carries (warm start) | **answer stays** |
 | `search(**inputs)` | as `solve`, with differential evolution over the unknowns' bounds | carries | **answer stays** |
-| `simulate(dt, endtime, **inputs)` | one transient per point, a row every `dt` and at the end | each transient starts from the state and the time the run started with | fields and time put back |
+| `simulate(dt, endtime, **inputs)` | one transient per point, a row every `dt` (no `dt`: 100 equal intervals) and at the end | each transient starts from the state and the time the run started with | fields and time put back |
 
 - **`revert=True`**: every field written during the run goes back to its value before the run:
   inputs, unknowns, signal targets, fields a procedure wrote, swapped slots, the time. The system is
@@ -587,7 +587,14 @@ and returns a `Result`: one `Case` per point whose rows are the time series
 (`res.cases[i].dataframe`; `res.dataframe` combines them). A row is recorded at every `dt` from the
 start and at the end, each at exactly that time: the engine steps scipy's RK45 (a step is at most
 `max_step_dt`, 0.01 by default) and reads the states at the output times off each step's
-interpolant, as `solve_ivp(t_eval=...)` does. Scalar inputs set the starting state; lists sweep.
+interpolant, as `solve_ivp(t_eval=...)` does. Without `dt` (`simulate(time=10.0)`) the rows are the
+start and 100 equal intervals of the march (101 rows): `dt` is the duration over 100, and it is the
+`dt` the rate hooks of state-space components are handed. The values a transient ends with (what
+`runs.x` reads of a child) do not depend on `dt`, since the stepper's steps are its own, unless
+step code changes a field at an output time (or with `run_solver=True`, whose solves start from the
+last one: within the solver's tolerance); a row function (`INT`, `AVG`, `RMS`, `PEAK`) reads the
+rows, so how finely it sees the series does. Give `dt` when the output times matter.
+Scalar inputs set the starting state; lists sweep.
 By default the system is put back (fields and time) when the run ends; `revert=False` keeps the
 last transient's state and the time it ended at. `run_solver=True` solves the problem's unknowns at
 every rate evaluation, and at every output time for its row: an output spacing well below the step
@@ -750,8 +757,7 @@ the open problem's unknowns.
 ## The cache audit
 
 `ENGFORGE_CACHE_AUDIT=1` (read when engforge is imported; `engforge.audit.audit(True)` turns it on
-in a session) makes every cache hit of a `cached_system_property` or `solver_cached` getter
-recompute its value in a scope that is put back and compare: a value the cache served stale is a
+in a session) makes every cache hit of a `@system_property(cache=True)` getter recompute its value in a scope that is put back and compare: a value the cache served stale is a
 `CacheAuditError`, raised when the problem ends (at once outside a problem). NaN equals NaN; a
 getter that writes behaves the same with the audit on. Off, a hit costs what it costs.
 
@@ -794,8 +800,9 @@ engine's part, in the order it is paid:
   structure) is written by the engine straight to the object, with the bookkeeping a write has
   anywhere: an unchanged value is no write, the first old value is kept for the put-back, and every
   open problem holding the object is told.
-- **Cached getters.** A `cached_system_property` is computed again after a write to anything its
-  object reaches (or, outside every problem, after any write).
+- **Cached getters.** A `@system_property(cache=True)` getter is computed again after a write to
+  anything its object reaches (or, outside every problem, after any write). Any other getter is
+  computed at every read.
 
 ## Input-set files
 

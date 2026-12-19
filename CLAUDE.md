@@ -18,10 +18,11 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
    - Signal and slot management
    - Automatic name generation
 
-3. **Cached Property System**: Implements dynamic programming through cached properties:
-   - `@system_property`: Basic cached properties
-   - `@cached_system_property`: Only recalculates when dependencies change
-   - Properties automatically track dependencies and invalidate when inputs change
+3. **Properties**: `@system_property` makes a method a value of its object:
+   - computed at every read and recorded in every row (return annotation int, float or str);
+   - `cache=True`: kept until something its object reaches is written;
+   - `save=False`: any value, kept out of rows. A value computed once per object is a
+     `functools.cached_property`.
 
 4. **Signal-Slot Pattern**: Data flow between components is managed via:
    - `Signal.define(target, source, mode)`: Defines data flow connections
@@ -85,37 +86,37 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 - `Slot`: Component mounting attributes  
 - All attributes support instance-level customization and caching
 
-### Property and Caching System
-
-The framework implements sophisticated caching through several property decorators:
+### Properties
 
 ```python
 @system_property
 def calculated_value(self) -> float:
-    """Basic cached property"""
-    return expensive_calculation()
-
-@cached_system_property  
-def dynamic_value(self) -> float:
-    """Only recalculates when dependencies change"""
+    """computed at every read, recorded in every row"""
     return self.input_a * self.input_b
+
+@system_property(cache=True)
+def expensive_value(self) -> float:
+    """kept until something this object reaches is written"""
+    return expensive_calculation(self.input_a)
+
+@system_property(cache=True, save=False)
+def table(self) -> dict:
+    """any value, kept out of rows"""
+    return build_table(self.input_a)
 ```
 
-Properties automatically:
-- Cache results until dependencies change
-- Track inter-property dependencies
-- Support type validation and conversion
-- Integrate with the solver system for constraint handling
+The keywords (`cache`, `save`, `units`, `reads`, `label`, `desc`) are given by name.
 
 ### Data Flow and Tabulation
 
 The framework provides comprehensive data capture through:
 
 1. **System References** (`engforge/system_reference.py`): Lightweight references to nested attributes
-2. **DataframeMixin** (`engforge/dataframe.py`): Automatic pandas DataFrame generation
-3. **TabulationMixin** (`engforge/tabulation.py`): Data collection and organization
+2. **TabulationMixin** (`engforge/tabulation.py`): the properties a row records of an object
+3. **Result** (`engforge/results.py`): what a verb's problem returns, one case per input point, each
+   with its rows (`result.dataframe`, `result.cases[i].dataframe`) -- the one record of a run
 
-All component attributes and system properties are automatically captured into structured DataFrames suitable for analysis and reporting.
+All component attributes and saved system properties are recorded in every row.
 
 ## Engineering Domain Libraries — NOT IN THIS REPO
 

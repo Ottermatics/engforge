@@ -17,9 +17,6 @@ from engforge.problem_context import IllegalArgument, ProblemExec
 from engforge.properties import (
     engforge_prop,
     system_property,
-    cached_system_property,
-    solver_cached,
-    instance_cached,
 )
 from engforge._testing_components import DynamicSystem
 from engforge.test.test_lift import Mini
@@ -71,7 +68,7 @@ class Reader(System):
     def total(self) -> float:
         return self.part + 1.0  # a getter reading a getter
 
-    @cached_system_property
+    @system_property(cache=True)
     def kept(self) -> float:
         return self.total * 2.0  # a cached getter reading a getter
 
@@ -162,7 +159,7 @@ def _chain(mark):
 
 
 #: the property descriptor classes the engine defines (their reads are swapped while observing)
-DESCRIPTORS = (engforge_prop, system_property, cached_system_property, solver_cached, instance_cached)
+DESCRIPTORS = (engforge_prop, system_property)
 
 
 class Clean:
@@ -548,7 +545,7 @@ def chain(n, decorator):
              f"    @{decorator}", "    def p0(self) -> float:", "        return self.x"]
     for i in range(1, n):
         lines += [f"    @{decorator}", f"    def p{i}(self) -> float:", f"        return self.p{i - 1} + 1.0"]
-    ns = {"System": System, "field": field, decorator: globals()[decorator]}
+    ns = {"System": System, "field": field, "system_property": system_property}
     exec("\n".join(lines), ns)
     return forge(ns["Chain"])
 
@@ -619,7 +616,7 @@ class TestObservationEdgeCases(unittest.TestCase, Clean):
         self.assertIn("<Bag>", {d["path"] for n, d in m.nodes(data=True) if d["kind"] == "object"})
 
     def test_observing_keeps_the_getter_depth(self):
-        for decorator, depth in (("system_property", 400), ("cached_system_property", 250)):
+        for decorator, depth in (("system_property", 400), ("system_property(cache=True)", 250)):
             with self.subTest(decorator):
                 Chain = chain(depth, decorator)
                 try:

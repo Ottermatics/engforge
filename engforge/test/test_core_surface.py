@@ -25,7 +25,6 @@ MODULES = {
     "component_collections",
     "components",
     "configuration",
-    "dataframe",
     "dims",
     "dynamics",
     "engforge_attributes",
@@ -83,7 +82,7 @@ class TestCoreSurface(unittest.TestCase):
     def test_a_system_runs_problems_through_these_names(self):
         self.assertEqual(
             public(SolverMixin),
-            {"data_dict", "eval", "execute", "jacobian", "search", "simulate", "solve", "solved", "solver"},
+            {"eval", "execute", "jacobian", "search", "simulate", "solve", "solver"},
         )
 
     def test_a_result_has_these_public_names(self):
@@ -105,9 +104,38 @@ class TestCoreSurface(unittest.TestCase):
         def switches(module) -> set:
             return {n for n, v in vars(module).items() if n.isupper() and isinstance(v, bool)}
 
-        # (CACHE_AUDIT: the cache audit; VERIFY_JIT: a kept binding compared with one bound again;
-        # IS_BUILD: a documentation build)
-        self.assertEqual(switches(problem_context) | switches(configuration), {"CACHE_AUDIT", "IS_BUILD", "VERIFY_JIT"})
+        # (CACHE_AUDIT: the cache audit; VERIFY_JIT: a kept binding compared with one bound again)
+        self.assertEqual(switches(problem_context) | switches(configuration), {"CACHE_AUDIT", "VERIFY_JIT"})
+
+    def test_a_component_keeps_no_table_of_its_values_and_no_save_flag(self):
+        from engforge.problem_context import ProblemExec
+        from engforge.tabulation import TabulationMixin
+
+        for name in (
+            "always_save_data",
+            "_always_save_data",
+            "system_properties",
+            "system_properties_labels",
+            "system_properties_types",
+            "system_properties_description",
+            "pre_compile",
+        ):
+            self.assertNotIn(name, vars(TabulationMixin), name)
+        self.assertFalse(hasattr(ProblemExec, "tree_always_save"))
+
+    def test_the_result_a_problem_returns_is_the_one_record_of_a_run(self):
+        from engforge.components import SolveableInterface
+        from engforge.problem_context import ProblemExec
+        from engforge.tabulation import TabulationMixin
+
+        for name in ("dataframe", "data_dict", "last_result", "last_context", "attr_raw_keys"):
+            self.assertNotIn(name, vars(TabulationMixin), name)
+        for name in ("last_context", "_last_context"):
+            self.assertFalse(hasattr(SolveableInterface, name), name)
+        for name in ("dataframe", "numeric_data"):
+            self.assertFalse(hasattr(ProblemExec, name), name)
+        self.assertFalse(hasattr(problem_context, "_BOOKKEEPING"))
+        self.assertNotIn("dataframe", configuration.PROTECTED_NAMES)
 
     def test_a_verb_takes_these_options(self):
         self.assertEqual(set(problem_context.VERB_OPTIONS["eval"]), {"carry", "sequence", "inputs", "observe"})
@@ -125,7 +153,6 @@ class TestCoreSurface(unittest.TestCase):
 
     def test_a_row_holds_every_value(self):
         self.assertNotIn("save_mode", problem_context.ROOT_OPTIONS)
-        self.assertIn("save_mode", problem_context.REMOVED_OPTIONS)  # refused by name
         self.assertFalse(hasattr(problem_context, "save_modes"))
         for name in ("record_sparse", "dense_rows", "dense_dataframe"):
             self.assertFalse(hasattr(Case, name), name)

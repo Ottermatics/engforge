@@ -68,7 +68,6 @@ def name_generator(instance):
 
 PROTECTED_NAMES = [
     "solver",
-    "dataframe",
     "time",
     "run_id",
     "converged",

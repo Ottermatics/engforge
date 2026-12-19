@@ -7,7 +7,7 @@ from engforge.attr_slots import Slot
 from engforge.attr_dynamics import Time
 from engforge.attr_signals import Signal
 from engforge.attr_solver import Solver
-from engforge.properties import system_property, solver_cached
+from engforge.properties import system_property
 from engforge.dynamics import DynamicsMixin
 from engforge.logging import LoggingMixin
 
@@ -598,7 +598,7 @@ class SliderCrank(System, DynamicsMixin):
         """angle between the rod and the horizontal axis"""
         return np.arcsin(np.sin(self.alpha) * (self.Rc / self.Lo))
 
-    @solver_cached
+    @system_property(cache=True, save=False)
     def motion_curve(self) -> np.ndarray:
         x = (
             self.Rc * np.cos(theta)

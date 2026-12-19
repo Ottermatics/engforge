@@ -14,7 +14,7 @@ from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge.inspection import MapWarning
 from engforge.problem_context import IllegalArgument, ProblemExec
 from engforge.problem_graph import graph
-from engforge.properties import cached_system_property, system_property
+from engforge.properties import system_property
 
 
 @forge
@@ -400,7 +400,7 @@ class Reads(System):
     def quad(self):
         self.e2 = 4.0 * self.c
 
-    @cached_system_property
+    @system_property(cache=True)
     def cc(self) -> float:
         return 4.0 * self.c
 

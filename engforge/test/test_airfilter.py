@@ -25,20 +25,11 @@ class TestFilterSystem(unittest.TestCase):
 
     def test_a_throttle_sweep_records_a_row_per_point(self):
         N = 10
-        self.af.solve(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*", revert=True)()
+        df = self.af.solve(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*", revert=True)().dataframe
 
-        df = self.af.dataframe
         self.assertEqual(df.shape[0], N)
-
-        dfv = self.af.dataframe_variants
-        self.assertEqual(dfv.shape[0], N)
-        self.assertIn("w", dfv.columns)
-        self.assertIn("throttle", dfv.columns)
-
-        dfc = self.af.dataframe_constants
-        self.assertIsInstance(dfc, dict)
-
-        self.assertEqual(df.shape[1], len(dfc) + dfv.shape[1])
+        self.assertEqual(df["throttle"].tolist(), np.linspace(0, 1, N).tolist())
+        self.assertEqual(df["w"].nunique(), N)  # the flow moves with the throttle
 
 
 # A runnable version of this model lives in examples/air_filter.py

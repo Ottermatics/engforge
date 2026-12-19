@@ -16,8 +16,11 @@
 > **Consolidation (from 2026-12-16).** The core is being cut back to what a solve needs. Removed so
 > far: the reliability tiers, the probes on a stand-in self, the problem card, the profile, the
 > opt-in settling order of the pre signals, the engine's switches, four verb options nobody passed,
-> names nothing used, the save modes, and plots, `Analysis` and the reporters (for engforge-data)
-> (IDEAS.md, section 11).
+> names nothing used, the cached-property family, `stochastic=`, `always_save_data` and the row
+> dedup, the save modes, the system's second result surface (`system.dataframe`, `data_dict`,
+> `last_result`, `last_context`, `solved`), and plots, `Analysis` and the reporters (for
+> engforge-data) (IDEAS.md, section 11). The property is `@system_property(cache=, save=)`; the
+> Result a verb's problem returns is the one record of a run.
 
 *The unified design for engforge 1.0. Parts I–IV are the drawing-board foundation: the update
 cycles our problem classes require, what the current system executes, the measured gap, and the

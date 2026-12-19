@@ -40,13 +40,13 @@ class TestDefaults(unittest.TestCase):
         r = t.eval(**RUNKW)()
         self.assertEqual(list(r["output"].keys()), [0])
         self.assertEqual(r["input_sets"][0], {})
-        self.assertEqual(len(t.dataframe), 1)
+        self.assertEqual(len(r.dataframe), 1)
 
     def test_custom_scalar_and_dotted(self):
         t = mk()
         r = t.eval(a=2, **{"comp.y": 3}, **RUNKW)()
         self.assertEqual(len(r["input_sets"]), 1)
-        df = t.dataframe
+        df = r.dataframe
         self.assertEqual(len(df), 1)
         self.assertEqual(float(df["s"].iloc[0]), 2 + 3000)
 
@@ -54,7 +54,7 @@ class TestDefaults(unittest.TestCase):
         t = mk()
         r = t.eval(a=[1, 2], b=[1, 2, 3], **RUNKW)()
         self.assertEqual(len(r["input_sets"]), 6)
-        self.assertEqual(len(t.dataframe), 6)
+        self.assertEqual(len(r.dataframe), 6)
         pts = {(p["a"], p["b"]) for p in r["input_sets"].values()}
         self.assertEqual(pts, {(i, j) for i in (1, 2) for j in (1, 2, 3)})
 
@@ -88,7 +88,7 @@ class TestGroups(unittest.TestCase):
     def test_group_dotted_subkeys(self):
         t = mk()
         r = t.eval(**{"a,comp.y": [(1, 5), (2, 6)]}, **RUNKW)()
-        df = t.dataframe
+        df = r.dataframe
         self.assertEqual(sorted(df["comp.y"].tolist()), [5, 6])
         self.assertEqual(sorted(df["a"].tolist()), [1, 2])
 
@@ -139,7 +139,7 @@ class TestComponentValues(unittest.TestCase):
         t = mk()
         r = t.eval(**{"comp,a": [(Inner(y=1.0), 10.0), (Inner(y=2.0), 20.0)]}, **RUNKW)()
         self.assertEqual(len(r["input_sets"]), 2)
-        df = t.dataframe
+        df = r.dataframe
         self.assertEqual(sorted(df["comp.y"].tolist()), [1.0, 2.0])
         self.assertEqual(sorted(df["a"].tolist()), [10.0, 20.0])
 

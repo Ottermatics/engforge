@@ -15,7 +15,7 @@ import warnings
 
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.component_collections import ComponentDict
-from engforge.properties import system_property, solver_cached
+from engforge.properties import system_property
 from engforge.problem_graph import graph
 from engforge.inspection import inspect_class, MapWarning, FLAGS, alert
 
@@ -131,7 +131,7 @@ class Shapes(System):
     def clocked(self) -> float:
         return self.time * self.a  # the time axis
 
-    @solver_cached
+    @system_property(cache=True, save=False)
     def cached(self):
         return self.b
 

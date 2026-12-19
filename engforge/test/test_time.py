@@ -293,7 +293,7 @@ class TestTimeAsAField(unittest.TestCase):
             with ProblemExec(b, {}, level_name="sub") as sub:
                 sub.set_time(7.0, 0.1)
             self.assertEqual(b.time, 5.0)
-            pb.save_data(force=True)
+            pb.save_data()
             self.assertEqual(pb.result.dataframe["time"].iloc[-1], 5.0)
 
     def test_a_step_or_a_duration_that_cannot_march_is_named(self):

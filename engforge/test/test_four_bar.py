@@ -43,39 +43,39 @@ class FourBar(System):
     goal_slv = Solver.objective("gamma_goal", kind="max", combos="goal,gamma")
     l3_max = Solver.objective("l3_zero", kind="max", combos="goal,l3max")
 
-    @system_prop
+    @system_property
     def gamma_goal(self) -> float:
         return self.gamma
 
-    @system_prop
+    @system_property
     def r3_x_zero(self) -> float:
         """length defined by closed condition"""
         return self.x2 + self.ra - self.r1 * numpy.cos(self.gamma_zero)
 
-    @system_prop
+    @system_property
     def r3_x(self) -> float:
         """length defined by gamma/theta"""
         return (
             self.x2 + self.ra * numpy.cos(self.theta) - self.r1 * numpy.cos(self.gamma)
         )
 
-    @system_prop
+    @system_property
     def y_zero(self) -> float:
         """length defined by closed condition"""
         return self.h2 - self.r1 * numpy.sin(self.gamma_zero)
 
-    @system_prop
+    @system_property
     def y(self) -> float:
         """length defined by gamma/theta"""
         return (
             self.x2 + self.ra * numpy.sin(self.theta) - self.r1 * numpy.sin(self.gamma)
         )
 
-    @system_prop
+    @system_property
     def l3_zero(self) -> float:
         return self.r3_x_zero**2 + self.y_zero**2
 
-    @system_prop
+    @system_property
     def l3_gamma(self) -> float:
         return self.r3_x**2 + self.y**2
 
@@ -85,8 +85,6 @@ if __name__ == "__main__":
     import numpy as np
 
     fb = FourBar()
-    fb.solve(combos="*")()
-
-    df = fb.last_context.dataframe
+    df = fb.solve(combos="*")().dataframe
 
     fb.solve(combos="goal,gamma,theta,lim", theta=np.linspace(0, 3.14159))()

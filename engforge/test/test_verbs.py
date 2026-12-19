@@ -627,7 +627,6 @@ class TestSimulate(unittest.TestCase):
             q = case.inputs["q"]
             h_T = case.dataframe["h"].iloc[-1]
             self.assertAlmostEqual(h_T, q * (1 - math.exp(-1.0)), places=3)
-        self.assertIs(tk.last_result, res)
 
     def test_the_system_is_put_back(self):
         tk = Tank()

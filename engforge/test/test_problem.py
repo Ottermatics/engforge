@@ -1,5 +1,6 @@
 import unittest
 from engforge.problem_context import *
+from engforge.problem_graph import graph
 from engforge.system import System, forge
 from engforge._testing_components import *
 import random
@@ -24,20 +25,23 @@ chk = lambda d, k: set(d.get(k)) if k in d else set()
 class TestSession(unittest.TestCase):
     """Test lifecycle of a problem and IO of the context"""
 
-    def test_system_last_context(self):
+    def test_each_run_opens_a_session_of_its_own(self):
         sm = SpringMass(Fa=0, u=5)
-        sm.solve(dxdt=0, combos="time", revert=True)()
-        ssid = sm.last_context.session_id
-        sm.solve(dxdt=0, combos="time", revert=True)()
-        trid = sm.last_context.session_id
+        pb = sm.solve(dxdt=0, combos="time", revert=True)
+        with pb:
+            ssid = graph.innermost(sm).session_id
+        with pb:
+            trid = graph.innermost(sm).session_id
         self.assertNotEqual(ssid, trid, "Session ID should change after a run")
+        self.assertIsNone(graph.innermost(sm))
+        self.assertNotIn("_last_context", sm.__dict__)  # the system keeps no last problem
 
-    def test_system_change_context(self):
+    def test_a_transient_opens_a_session_of_its_own(self):
         sm = SpringMass(Fa=0, u=5)
-        sm.solve(dxdt=0, combos="time", revert=True)()
-        ssid = sm.last_context.session_id
-        sm.simulate(dt=0.01, endtime=0.1)()
-        trid = sm.last_context.session_id
+        with sm.solve(dxdt=0, combos="time", revert=True):
+            ssid = graph.innermost(sm).session_id
+        with sm.simulate(dt=0.01, endtime=0.1):
+            trid = graph.innermost(sm).session_id
         self.assertNotEqual(ssid, trid, "Session ID should change after a run")
 
     def test_slide_crank_empty(self):
@@ -274,7 +278,7 @@ class TestContextExits(unittest.TestCase):
         tst = SimpleContext()
 
         with ProblemExec(tst) as pb1:
-            self.assertEqual(pb1, tst.last_context)
+            self.assertIs(pb1, graph.innermost(tst))
             self.assertTrue(pb1.entered)
             self.assertFalse(pb1.exited)
             with ProblemExec(tst, level_name="2") as pb2:
@@ -289,7 +293,7 @@ class TestContextExits(unittest.TestCase):
                     raise Exception("Wrong Level")
                 raise Exception("Wrong Level")
             raise Exception("Wrong Level")
-        self.assertEqual(pb1, tst.last_context)
+        self.assertIsNone(graph.innermost(tst))
         self.assertTrue(pb1.entered)
         self.assertTrue(pb1.exited)
 

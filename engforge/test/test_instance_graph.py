@@ -11,7 +11,7 @@ from engforge import System, Component, forge, field, Slot, Solver, Time
 from engforge.component_collections import ComponentDict, ComponentIterator
 from engforge.problem_context import ProblemExec
 from engforge.problem_graph import graph
-from engforge.properties import system_property, cached_system_property
+from engforge.properties import system_property
 
 
 def setUpModule():
@@ -46,7 +46,7 @@ class Root(System):
     z: float = field(default=0.0)
     reads = 0  # how many times `total` was computed (class-level, reset per test)
 
-    @cached_system_property
+    @system_property(cache=True)
     def total(self) -> float:
         Root.reads += 1
         return self.z + self.sub.part.x
@@ -62,7 +62,7 @@ class Cell(Node):
     left: Node = Slot.define(Node)
     right: Node = Slot.define(Node)
 
-    @cached_system_property
+    @system_property(cache=True)
     def mean(self) -> float:
         """a cached value that reads two other components"""
         return (self.left.T + self.T + self.right.T) / 3.0

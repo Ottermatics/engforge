@@ -8,7 +8,7 @@ import pandas as pd
 
 from engforge import System, Component, forge, field, Slot, Time, Dim
 from engforge.problem_context import IllegalArgument
-from engforge.properties import system_property, cached_system_property
+from engforge.properties import system_property
 from engforge._testing_components import DynamicComponent, DynamicSystem
 
 YEARS = Dim.define_axis("years_integrator_test", units="yr")
@@ -48,7 +48,7 @@ class Clocked(Component):
 
     gain: float = field(default=2.0)
 
-    @cached_system_property
+    @system_property(cache=True)
     def scaled_time(self) -> float:
         return self.gain * self.time
 

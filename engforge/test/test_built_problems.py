@@ -132,8 +132,8 @@ class TestBuilding(unittest.TestCase):
                 self.assertIn("not run", repr(pb))
         self.assertEqual(graph.stamp, written)  # nothing was written anywhere
         self.assertEqual((b.x, b.w, t.h), (0.0, 5.0, 0.0))
-        self.assertIsNone(b.last_context)
-        self.assertIsNone(t.last_context)
+        self.assertIsNone(graph.innermost(b))
+        self.assertIsNone(graph.innermost(t))
         self.assertFalse(ProblemExec.cls_is_active())
         for verb, pb in built.items():
             with self.subTest(ran=verb):
@@ -149,7 +149,7 @@ class TestBuilding(unittest.TestCase):
         self.assertTrue(os.path.samefile(caught.filename, __file__), caught.filename)
         self.assertEqual(caught.lineno, line)
         self.assertEqual(b.x, 0.0)
-        self.assertIsNone(b.last_context)
+        self.assertIsNone(graph.innermost(b))
 
     def test_every_verb_warns_by_its_name(self):
         b, t = Bowl(), Tank()
@@ -265,7 +265,6 @@ class TestCalling(unittest.TestCase):
         res = pb()
         self.assertIsInstance(res, Result)
         self.assertIs(pb.result, res)
-        self.assertIs(b.last_result, res)
         self.assertEqual(res.dataframe["w"].tolist(), [1.0, 2.0])
         self.assertAlmostEqual(b.x, 2.0, places=5)  # solve keeps its answer
         self.assertIn("ran", repr(pb))
@@ -363,11 +362,11 @@ class TestCalling(unittest.TestCase):
     def test_a_solve_is_nested_when_it_runs_inside_another_problem(self):
         r, b = Root(), Bowl()
         pb = r.solve()  # built outside any problem
-        pb()
-        self.assertIsNone(r.last_context._run_config.tol)
+        with pb:
+            self.assertIsNone(graph.innermost(r)._run_config.tol)
         with b.eval():
-            pb()
-            self.assertEqual(r.last_context._run_config.tol, NESTED_SOLVE_TOL)
+            with pb:
+                self.assertEqual(graph.innermost(r)._run_config.tol, NESTED_SOLVE_TOL)
         self.assertAlmostEqual(r.x, 2.0, places=6)
 
     def test_a_transient(self):
@@ -392,7 +391,6 @@ class TestOpening(unittest.TestCase):
         self.assertAlmostEqual(b.x, 2.0, places=5)
         self.assertFalse(ProblemExec.cls_is_active())
         self.assertEqual(len(p.result.dataframe), 1)
-        self.assertIs(b.last_result, p.result)
 
     def test_what_the_block_writes_is_part_of_the_problem(self):
         b = Bowl()

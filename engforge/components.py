@@ -5,7 +5,6 @@ import typing
 # from engforge.logging import LoggingMixin, log
 from engforge.tabulation import TabulationMixin, system_property
 from engforge.configuration import forge, Configuration
-from engforge.problem_graph import graph
 from engforge.solver import SolveableMixin
 
 
@@ -19,17 +18,6 @@ import random
 @forge
 class SolveableInterface(Configuration, TabulationMixin, SolveableMixin):
     """common base betwewn solvable and system"""
-
-    _last_context: "ProblemExec"
-
-    @property
-    def last_context(self):
-        """the last problem this object was the system of, else the innermost open problem it is
-        part of (None outside problems)"""
-        own = self.__dict__.get("_last_context")
-        if own is not None:
-            return own
-        return graph.innermost(self)
 
 
 # NOTE: components / systems not interchangable, systems are like components but are have solver capabilities

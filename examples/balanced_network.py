@@ -211,14 +211,15 @@ def solve_balance(man):
     would put it back), which is what you want when the solve is the
     deliverable rather than one point of a sweep.
 
-    Returns the output dict: ``["Xans"]`` is the solved unknowns, ``["ans"]``
-    is the raw scipy OptimizeResult (nfev / nit / success).
+    Returns the run's Result: ``res["output"][0]["Xans"]`` is the solved unknowns,
+    ``res["output"][0]["ans"]`` the raw scipy OptimizeResult (nfev / nit / success), and
+    ``res.dataframe`` the row it recorded.
     """
     # engforge writes one progress "." to stdout per run; give it a label
     print("  solving            ", end="", flush=True)
     res = man.solve(combos="balance", slv_vars="*")()
     print()
-    return res["output"][0]
+    return res
 
 
 def balance_table(man, truth_dP):
@@ -261,7 +262,8 @@ if __name__ == "__main__":
     print(f"  initial guess      dP = {man.dP:.4f}  w_total = {man.w_total:.4f}")
     print(f"  residual norm      {r0:.6e}   <- nothing balances yet")
 
-    out = solve_balance(man)
+    res = solve_balance(man)
+    out = res["output"][0]
     ans = out["ans"]
 
     r1 = residual_norm(man)
@@ -285,8 +287,8 @@ if __name__ == "__main__":
     # ----------------------------------------------------------------------
     print("\n=== ACT 2 - conservation in the dataframe, not just in the solver ===")
 
-    row = man.dataframe.iloc[0]
-    wcols = sorted(c for c in man.dataframe.columns if c.startswith("branches."))
+    row = res.dataframe.iloc[0]
+    wcols = sorted(c for c in res.dataframe.columns if c.startswith("branches."))
     print(f"  collection columns {[c for c in wcols if c.endswith('.w')]}")
     frame_sum = sum(float(row[c]) for c in wcols if c.endswith(".w"))
     print(f"  sum of branch w    {frame_sum:.9f}")
@@ -319,7 +321,7 @@ if __name__ == "__main__":
     print(f"  closed form        dP = {truth4[0]:.10f}  w_total = {truth4[1]:.10f}")
 
     # Same call. Same combo. Same two declarations.
-    out = solve_balance(man)
+    out = solve_balance(man)["output"][0]
     ans = out["ans"]
     xans4 = out["Xans"]
     r2 = residual_norm(man)
@@ -350,7 +352,7 @@ if __name__ == "__main__":
     print(f"  wrongness          {guess_hi:.1f}x too high, {guess_lo:.0f}x too low")
     r3_0 = residual_norm(man)
     print(f"  residual norm      {r3_0:.6e}")
-    out = solve_balance(man)
+    out = solve_balance(man)["output"][0]
     ans = out["ans"]
     r3 = residual_norm(man)
     print(f"  Xans               {out['Xans']}")
