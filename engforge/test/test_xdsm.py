@@ -9,7 +9,8 @@ import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec, IllegalArgument
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph
 from engforge.test.test_verbs import Plant, Sizer
 
 import engforge.logging as _elog
@@ -141,7 +142,7 @@ class TestXDSM(unittest.TestCase):
         f = Field()
         f.xdsm()
         self.assertEqual(RAN, [])  # no getter, no procedure
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_nothing_runs_where_references_are_built_by_computing(self):
         # round 3 of the P4 review: drawing built a problem, whose references made econ compute

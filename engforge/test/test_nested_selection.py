@@ -6,8 +6,9 @@ import math
 import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
-from engforge import problem_context
-from engforge.problem_context import ProblemExec
+from engforge.problem import options
+from engforge.problem import Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 EXACT_Q = 1 / (1 - 1 / math.e)  # h(1) = q (1 - 1/e) = 1
@@ -104,7 +105,7 @@ class TestNestedSelection(unittest.TestCase):
     def test_nothing_is_left_open(self):
         r = Shared()
         r.solve(combos="fit")()
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 class TestParentProblem(unittest.TestCase):
@@ -147,7 +148,7 @@ class TestParentProblem(unittest.TestCase):
         with r.solve(combos="fit"):
             with r.solve():  # its unknown is a: q is the outer problem's
                 before = (r.q, r.a)
-                with self.assertLogs(problem_context.log.logger, "WARNING") as said:
+                with self.assertLogs(options.log.logger, "WARNING") as said:
                     res = r.solve()()  # q and a are both taken
                 self.assertEqual(set(res["output"][0]["Xans"] or {}), set())
                 self.assertEqual(len(res.dataframe), 1)
@@ -189,7 +190,7 @@ class TestParentProblem(unittest.TestCase):
         b = Both()
         for _ in range(2):  # two solves around it: once each
             runs.clear()
-            with self.assertLogs(problem_context.log.logger, "WARNING") as said:
+            with self.assertLogs(options.log.logger, "WARNING") as said:
                 out = b.solve(combos="fit")()["output"][0]
             self.assertTrue(out["success"])
             self.assertGreater(len(runs), 1)
@@ -359,7 +360,7 @@ class Top(System):
 class TestLeftOutSaidOnce(unittest.TestCase):
     def test_three_levels_say_it_once_for_the_outermost_problem(self):
         # the verification round: said once per middle problem, a new one at each evaluation
-        with self.assertLogs(problem_context.log.logger, "WARNING") as said:
+        with self.assertLogs(options.log.logger, "WARNING") as said:
             out = Top().solve(combos="fit")()["output"][0]
         self.assertTrue(out["success"])
         lines = [s for s in said.output if "solved by a problem around it" in s]

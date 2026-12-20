@@ -2,15 +2,20 @@
 
 import logging
 import math
+import sys
 import unittest
+import warnings
 
 import attrs
 import numpy as np
 import pandas as pd
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
-from engforge import problem_context
-from engforge.problem_context import ProblemExec, Layout, IllegalArgument
+from engforge.problem import options
+from engforge.problem import kernel
+from engforge.problem.compiled import Layout
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 from engforge.system_reference import Ref
 from engforge.test.test_pins import Follower
@@ -270,6 +275,45 @@ class Booked(Branchy):
 
 
 @forge
+class ChainDeclared(Chain):
+    """Chain, where the parent reads the child by a name the rule cannot follow: its pass keeps the
+    declared order (parents first), so the parent reads ahead"""
+
+    @Solver.procedure
+    def add(self):
+        self.total = getattr(self, "stage").out + 1.0
+
+
+@forge
+class DeepDeclared(Deep):
+    @Solver.procedure
+    def add(self):
+        self.total = 3.0 * getattr(self, "mid").out
+
+
+@forge
+class BranchyDeclared(Branchy):
+    """Branchy on a pass in the declared order: the read-ahead shows only above x = 2"""
+
+    @Solver.procedure
+    def add(self):
+        if self.x > 2.0:
+            self.total = getattr(self, "stage").out + 1.0
+        else:
+            self.total = 2.0 * self.x + 1.0
+
+
+@forge
+class BookedDeclared(Booked):
+    @Solver.procedure
+    def add(self):
+        if self.x > 2.0:
+            self.total = getattr(self, "stage").out + self.x - 1.0
+        else:
+            self.total = 3.0 * self.x - 1.0
+
+
+@forge
 class Tabled(System):
     """a procedure writes a table and a profile, the same ones every time it runs"""
 
@@ -336,6 +380,17 @@ class StuckChain(System):
         return self.q**2 + 1.0
 
 
+@forge
+class Bowl(System):
+    """(x - 3)^2: one unknown and an objective, solved gradient-free"""
+
+    x: float = field(default=0.0)
+
+    @system_property
+    def cost(self) -> float:
+        return (self.x - 3.0) ** 2
+
+
 class Recorder:
     """records every x written to the model, and the state it was written onto"""
 
@@ -366,20 +421,46 @@ class Said:
         self.records = []
         self.handler = logging.Handler(level=logging.WARNING)
         self.handler.emit = self.records.append
-        logger = problem_context.log.logger
+        logger = options.log.logger
         self.level = logger.level
         logger.setLevel(min(logger.level, logging.WARNING))
         logger.addHandler(self.handler)
         return self
 
     def __exit__(self, *exc):
-        logger = problem_context.log.logger
+        logger = options.log.logger
         logger.removeHandler(self.handler)
         logger.setLevel(self.level)
 
     @property
     def text(self) -> str:
         return "\n".join(r.getMessage() for r in self.records)
+
+
+class Brought:
+    """records, in order, each time the system is brought to an x (`kernel.bring_to`, with the
+    function that asks) and each time an x is written to the model (`Layout.scatter`)"""
+
+    def __enter__(self):
+        self.events, self.askers = [], set()
+        self.originals = kernel.bring_to, Layout.scatter
+        bring_to, scatter = self.originals
+        me = self
+
+        def counted_bring_to(pbx, *args, **kw):
+            me.events.append("bring_to")
+            me.askers.add(sys._getframe(1).f_code.co_name)
+            return bring_to(pbx, *args, **kw)
+
+        def counted_scatter(layout, x):
+            me.events.append("scatter")
+            return scatter(layout, x)
+
+        kernel.bring_to, Layout.scatter = counted_bring_to, counted_scatter
+        return self
+
+    def __exit__(self, *exc):
+        kernel.bring_to, Layout.scatter = self.originals
 
 
 class TestLayout(unittest.TestCase):
@@ -469,9 +550,20 @@ class TestSettling(unittest.TestCase):
             s.solve()()
         self.assertEqual(said.text, "")
 
+    def test_a_parent_reading_what_its_child_writes_runs_after_it(self):
+        # the rows put the child's procedure first: one pass settles, nothing is said
+        for s, total in ((Chain(stage=Stage()), 7.0), (Deep(mid=Mid(low=Low())), 21.0)):
+            with Said() as said:
+                s.solve()()
+            self.assertEqual(said.text, "")
+            self.assertAlmostEqual(s.x, 3.0, places=5)
+            self.assertAlmostEqual(s.total, total, places=5)
+
     def test_reading_ahead_is_reported_and_still_solved(self):
-        s = Chain(stage=Stage())
-        with Said() as said:
+        # (on a pass in the declared order: a row the rule cannot follow)
+        s = ChainDeclared(stage=Stage())
+        with Said() as said, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             res = s.solve()()
         self.assertIn("unsettled", said.text)
         self.assertIn("total", said.text)
@@ -480,8 +572,9 @@ class TestSettling(unittest.TestCase):
         self.assertAlmostEqual(res.dataframe["total"].iloc[-1], 7.0, places=5)
 
     def test_three_levels_reading_ahead(self):
-        s = Deep(mid=Mid(low=Low()))
-        with Said() as said:
+        s = DeepDeclared(mid=Mid(low=Low()))
+        with Said() as said, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             s.solve()()
         self.assertIn("unsettled", said.text)
         self.assertAlmostEqual(s.x, 3.0, places=5)
@@ -500,7 +593,7 @@ class TestSettling(unittest.TestCase):
             with self.assertRaises(IllegalArgument) as caught:
                 s.solve()()
         self.assertIn("ticks", str(caught.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_nan_inside_an_array_a_list_or_a_dict_is_the_same_value_twice(self):
         # found in the P4 review: NaN in a container compared unequal to itself, so a procedure
@@ -525,19 +618,28 @@ class TestSettling(unittest.TestCase):
     def test_a_read_ahead_that_shows_only_at_some_x_is_found(self):
         # found in the P4 review: the check made once per unknown passes near the start, where
         # nothing reads ahead; above x = 2 one pass is stale and the solve failed. A failed attempt
-        # made with single passes is made again checking every evaluation
-        s = Branchy(stage=Stage())
-        with Said() as said:
+        # made with single passes is made again checking every evaluation (on a pass in the
+        # declared order; with the rows known, the pass is in their order at every x and the first
+        # attempt succeeds)
+        s = BranchyDeclared(stage=Stage())
+        with Said() as said, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             res = s.solve()()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(s.x, 3.0, places=5)
         self.assertIn("unsettled", said.text)
+        s = Branchy(stage=Stage())
+        with Said() as said:
+            res = s.solve()()
+        self.assertEqual((res["output"][0]["success"], said.text), (True, ""))
+        self.assertAlmostEqual(s.x, 3.0, places=5)
 
     def test_the_post_phase_runs_once_when_the_solve_goes_again(self):
         # found in the P4 review: the post phase ran at the first attempt's answer (x = 6) too, so
-        # the ledger read 17 + 7 = 24
-        s = Booked(stage=Stage())
-        with Said():
+        # the ledger read 17 + 7 = 24 (a pass in the declared order: the solve goes again)
+        s = BookedDeclared(stage=Stage())
+        with Said(), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             res = s.solve()()
         self.assertAlmostEqual(s.x, 8.0 / 3.0, places=5)
         row = res.dataframe.iloc[-1]
@@ -579,7 +681,7 @@ class TestTransientSolves(unittest.TestCase):
         with self.assertRaises(Exception):
             s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=True)()
         self.assertEqual((s.h, s.q), (1.0, 0.5))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_failed_step_runs_its_post_phase_once_and_records_a_settled_row(self):
         # found in the P4 review: the post phase ran at the rejected answer too, and the step went
@@ -593,6 +695,78 @@ class TestTransientSolves(unittest.TestCase):
         self.assertEqual(len(POSTED), len(df) + 1)
         self.assertEqual(set(POSTED), {0.5})  # never at a rejected answer
         np.testing.assert_allclose(df["total"], 2.0 * df["q"] + 1.0)
+
+
+class TestBringTo(unittest.TestCase):
+    """an x reaches the model one way: `bring_to` writes it in a log of its own and settles the
+    system there; the block reads and steps, then keeps what the log holds or puts it back"""
+
+    def assertOnlyBroughtTo(self, rec):
+        self.assertGreater(len(rec.events), 0)
+        self.assertEqual(rec.events, ["bring_to", "scatter"] * (len(rec.events) // 2))
+
+    def test_a_solve_brings_the_system_to_each_x_and_to_its_answer(self):
+        with Brought() as rec:
+            Pushed(leaf=Leaf()).solve()()
+        self.assertOnlyBroughtTo(rec)
+        self.assertEqual(rec.askers, {"evaluate", "solve_min"})
+
+    def test_so_do_a_root_solve_a_gradient_free_one_and_the_check_of_a_failed_attempt(self):
+        with Said(), Brought() as rec, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ChainDeclared(stage=Stage()).solve()()  # a root, unsettled at one pass
+            BranchyDeclared(stage=Stage()).solve()()  # its first attempt fails: the last x is checked
+            Bowl().solve(vars="x", obj="cost")()  # one unknown and an objective: Nelder-Mead
+        self.assertOnlyBroughtTo(rec)
+        self.assertEqual(rec.askers, {"evaluate", "solve_min", "_read_ahead_at"})
+
+    def test_a_march_brings_the_system_to_each_state_and_back_after_a_failed_step(self):
+        with Said(), Brought() as rec:
+            StuckChain(stage=Stage()).simulate(dt=0.01, endtime=0.02, run_solver=True)()
+        self.assertOnlyBroughtTo(rec)
+        # (its step solve has no root: the rows settle its read-ahead in one pass, so a failed
+        # attempt made with one pass trusted is checked at its last x)
+        self.assertEqual(rec.askers, {"_at_time", "evaluate", "solve_min", "_read_ahead_at"})
+
+    def test_a_jacobian_brings_the_system_to_each_column(self):
+        with Brought() as rec:
+            Pushed(leaf=Leaf()).jacobian()
+        self.assertOnlyBroughtTo(rec)
+        self.assertEqual(rec.askers, {"_jacobian_on", "evaluate"})
+
+    def test_the_block_keeps_what_its_log_holds_or_puts_it_back(self):
+        s = Pushed(leaf=Leaf())
+        with Scope(s, {}, root=True) as pb:
+            layout = Layout({"x": Ref(s, "x", False, True)})
+            with kernel.bring_to(pb, [2.5], layout, revert=True):
+                self.assertEqual((s.x, s.leaf.y), (2.5, 2.5))  # written and settled
+            self.assertEqual((s.x, s.leaf.y), (1.0, 1.0))  # put back
+            with kernel.bring_to(pb, [3.0], layout):
+                pass
+            self.assertEqual((s.x, s.leaf.y), (3.0, 3.0))  # kept, by the problem around it
+        self.assertEqual(s.x, 1.0)  # (the root puts back what it held)
+
+    def test_a_write_that_fails_or_a_body_that_raises_closes_the_log_as_the_block_would(self):
+        class Refuses:
+            def set_value(self, value):
+                raise ValueError("refused")
+
+        s = Pushed(leaf=Leaf())
+        with Scope(s, {}, root=True) as pb:
+            open_logs = len(pb._logs)
+            x = Ref(s, "x", False, True)
+            for revert, after in ((True, 1.0), (False, 4.0)):
+                with self.assertRaises(ValueError):
+                    with kernel.bring_to(pb, [4.0, 0.0], Layout({"x": x, "bad": Refuses()}), revert=revert):
+                        self.fail("the block runs once the system is there")
+                self.assertEqual(len(pb._logs), open_logs)  # closed
+                self.assertEqual(s.x, after)  # put back, or kept
+            with self.assertRaises(KeyError):
+                with kernel.bring_to(pb, [7.0], Layout({"x": x}), revert=True):
+                    raise KeyError("the body")
+            self.assertEqual(len(pb._logs), open_logs)
+            self.assertEqual(s.x, 4.0)  # (put back to what the block found)
+        self.assertEqual(s.x, 1.0)
 
 
 if __name__ == "__main__":

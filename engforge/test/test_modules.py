@@ -29,6 +29,12 @@ class ImportTest(unittest.TestCase):
     def test_import_tabulation(self):
         import engforge.tabulation
 
+    def test_the_problem_package_is_the_iteration_control(self):
+        from engforge.problem import IllegalArgument, Problem, Scope  # noqa: F401
+
+        with self.assertRaises(ModuleNotFoundError):
+            import engforge.problem_context  # noqa: F401
+
     # engforge.eng.* moved to the engforge-<domain> toolboxes (1.0 split);
     # their import-smoke tests now live in those repos' CI.
 

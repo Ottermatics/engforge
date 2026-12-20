@@ -8,7 +8,7 @@ import gc
 import unittest
 
 from engforge import System, Component, forge, field, Slot
-from engforge.problem_graph import graph
+from engforge.problem.graph import graph
 from engforge.system_reference import Ref
 
 

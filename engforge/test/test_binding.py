@@ -1,13 +1,13 @@
 """Binding (S3): a dotted key resolved through the graph's edges (`graph.resolve_key`), and one
-Ref per (object, attribute) kept on the object only while an open problem holds it
-(`graph.ref`, `_problem_refs`)."""
+Ref per (object, attribute) kept by the graph only while an open problem holds the object
+(`graph.ref`, `graph._refs`)."""
 
 import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge.component_collections import ComponentDict, ComponentIterator
-from engforge.problem_context import ProblemExec, IllegalArgument
-from engforge.problem_graph import graph, split_targets, SchemaError
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph, split_targets, SchemaError
 from engforge.properties import system_property
 
 
@@ -75,8 +75,8 @@ class TestResolveKey(unittest.TestCase):
     def test_the_same_names_as_a_row(self):
         """every key the problem's rows use resolves to the object and name its Ref points at"""
         t = tree()
-        with ProblemExec(t, {}, root=True) as pb:
-            refs = pb.all_system_references
+        with Scope(t, {}, root=True) as pb:
+            refs = pb.plan.all_system_references
         self.assertTrue(refs)
         for key, ref in refs.items():
             with self.subTest(key=key):
@@ -95,32 +95,32 @@ class TestResolveKey(unittest.TestCase):
 class TestRefs(unittest.TestCase):
     def test_one_ref_per_attribute_while_a_problem_holds_the_object(self):
         t = tree()
-        with ProblemExec(t, {}, root=True):
+        with Scope(t, {}, root=True):
             r1 = graph.ref(t.trunk, "k")
             self.assertIs(graph.ref(t.trunk, "k"), r1)
-            self.assertIs(t.trunk.__dict__["_problem_refs"]["k"], r1)
+            self.assertIs(graph._refs[graph.uid(t.trunk)]["k"], r1)
             r1.set_value(5.0)
             self.assertEqual(t.trunk.k, 5.0)
             prop = graph.ref(t.trunk.leaf, "double")
             self.assertFalse(prop.allow_set)
             self.assertEqual(prop.value(), 2.0)
-        self.assertNotIn("_problem_refs", t.trunk.__dict__)  # gone with the last problem
+        self.assertNotIn(graph.uid(t.trunk), graph._refs)  # gone with the last problem
         self.assertEqual(t.trunk.k, 2.0)  # (and the write was put back)
 
     def test_outside_a_problem_a_ref_is_kept_nowhere(self):
         t = tree()
         r1, r2 = graph.ref(t.trunk, "k"), graph.ref(t.trunk, "k")
         self.assertIsNot(r1, r2)
-        self.assertNotIn("_problem_refs", t.trunk.__dict__)
+        self.assertNotIn(graph.uid(t.trunk), graph._refs)
 
     def test_nested_problems_share_the_refs_until_the_last_closes(self):
         t = tree()
-        with ProblemExec(t, {}, root=True):
+        with Scope(t, {}, root=True):
             outer = graph.ref(t.trunk, "k")
-            with ProblemExec(t, {}, root=True):  # a problem inside it on the same system
+            with Scope(t, {}, root=True):  # a problem inside it on the same system
                 self.assertIs(graph.ref(t.trunk, "k"), outer)
-            self.assertIs(t.trunk.__dict__["_problem_refs"]["k"], outer)
-        self.assertNotIn("_problem_refs", t.trunk.__dict__)
+            self.assertIs(graph._refs[graph.uid(t.trunk)]["k"], outer)
+        self.assertNotIn(graph.uid(t.trunk), graph._refs)
 
     def test_a_name_that_is_nothing_raises(self):
         t = tree()
@@ -131,23 +131,26 @@ class TestRefs(unittest.TestCase):
         import copy
 
         t = tree()
-        with ProblemExec(t, {}, root=True):
-            graph.ref(t, "x")
+        with Scope(t, {}, root=True):
+            mine = graph.ref(t, "x")
             twin = copy.copy(t)
-        self.assertNotIn("_problem_refs", twin.__dict__)
+            theirs = graph.ref(twin, "x")
+            self.assertIsNot(theirs, mine)
+            self.assertIs(theirs.comp, twin)
+        self.assertNotIn(graph.uid(twin), graph._refs)
 
     def test_refs_for_the_objects_a_problem_holds_only(self):
         """10,000 objects, a problem on a system of a few: references on those few only"""
         crowd = [Leaf(heat=float(i)) for i in range(10_000)]
         t = tree()
-        with ProblemExec(t, {}, root=True) as pb:
+        with Scope(t, {}, root=True) as pb:
             for u, obj in pb._scope.items():
                 for name in graph.schema(type(obj)).fields:
                     graph.ref(obj, name)
-            holding = [o for o in crowd if "_problem_refs" in o.__dict__]
+            holding = [o for o in crowd if o.__dict__.get("_uid") in graph._refs]
             self.assertEqual(holding, [])
-            self.assertTrue(all("_problem_refs" in o.__dict__ for o in pb._scope.values()))
-        self.assertTrue(all("_problem_refs" not in o.__dict__ for o in [t, t.trunk, t.trunk.leaf]))
+            self.assertTrue(all(u in graph._refs for u in pb._scope))
+        self.assertTrue(all(graph.uid(o) not in graph._refs for o in [t, t.trunk, t.trunk.leaf]))
 
 
 
@@ -161,7 +164,7 @@ class TestBind(unittest.TestCase):
         p.eval(d=[1.0, 2.0])()
         for root in (p, t):
             for _, obj in graph.walk(root):
-                self.assertNotIn("_problem_refs", obj.__dict__, obj)
+                self.assertNotIn(graph.uid(obj), graph._refs, obj)
         self.assertEqual(graph.membership, {})
 
     def test_problems_inside_an_open_one_share_its_references(self):
@@ -171,11 +174,11 @@ class TestBind(unittest.TestCase):
         from engforge.binding import bind
 
         t = tree()
-        with ProblemExec(t, {}, root=True) as outer:
+        with Scope(t, {}, root=True) as outer:
             first = bind(t).records
-            with ProblemExec(t, {}, root=True) as inner:
-                for key, ref in inner.sesh._all_refs["attributes"].items():
-                    self.assertIs(outer.sesh._all_refs["attributes"][key], ref, key)
+            with Scope(t, {}, root=True) as inner:
+                for key, ref in inner.root.plan._all_refs["attributes"].items():
+                    self.assertIs(outer.root.plan._all_refs["attributes"][key], ref, key)
             self.assertIs(bind(t).records["attributes"]["trunk.k"], first["attributes"]["trunk.k"])
 
     def test_a_copy_made_in_a_problem_writes_itself_not_the_original(self):
@@ -183,7 +186,7 @@ class TestBind(unittest.TestCase):
         from engforge.binding import bind_records
 
         t = tree()
-        with ProblemExec(t, {}, root=True):
+        with Scope(t, {}, root=True):
             graph.ref(t.trunk, "k")
             twin = copy.deepcopy(t)
         bind_records(twin)["attributes"]["trunk.k"].set_value(9.0)
@@ -274,8 +277,8 @@ class TestMembersDeclare(unittest.TestCase):
     def test_a_one_at_a_time_collection_keeps_its_members_out(self):
         h = header(a=1.0, b=4.0)
         h.pipes.wide = False  # (until a problem's own iter= replaces this mode, step I4)
-        with ProblemExec(h, {}, root=True) as pb:
-            self.assertEqual(sorted(pb.Xref), [])
+        with Scope(h, {}, root=True) as pb:
+            self.assertEqual(sorted(pb.plan.Xref), [])
 
 
 
@@ -351,29 +354,6 @@ class TestMembersAreComponents(unittest.TestCase):
         df = self.hose().eval()().dataframe
         for col in ("segs.s.x", "segs.s.valve.x", "segs.s.valve.xres", "lone.valve.x"):
             self.assertIn(col, df.columns)
-
-    def test_a_member_s_dynamics_integrate(self):
-        from engforge._testing_components import DynamicComponent
-
-        @forge
-        class Bank(ComponentDict):
-            component_type: type = field(default=DynamicComponent)
-
-        @forge
-        class Springs(System):
-            lone: DynamicComponent = Slot.define(DynamicComponent)
-            bank: Bank = Slot.define_iterator(Bank, wide=True)
-
-        try:
-            bank = Bank()
-            bank["m"] = DynamicComponent()
-            df = Springs(lone=DynamicComponent(), bank=bank).simulate(dt=0.5, endtime=5.0)().dataframe
-            for name in ("x", "v"):
-                self.assertEqual(df[f"bank.m.{name}"].tolist(), df[f"lone.{name}"].tolist())
-            self.assertNotEqual(df["bank.m.x"].iloc[-1], df["bank.m.x"].iloc[0])
-        finally:
-            graph.forget(Bank)
-            graph.forget(Springs)
 
     def test_an_input_by_a_member_s_key_is_written_to_that_member(self):
         # the S3 review: the key was a column and a vars= path, but refused as an input
@@ -716,6 +696,30 @@ class Shaft(System):
     pass_flow = Signal.define("comp.W, turb.W", "W")
     flow = Solver.declare_var("W")
     balance = Solver.con_eq("turb.work", "need")
+
+
+class TestKindsOfDeclaration(unittest.TestCase):
+    def test_an_objects_declarations_are_read_from_one_list_of_kinds(self):
+        """a kind of declaration a forgotten class made can be collected while a problem reads an
+        object's declarations: both of its tables are read from one list of the kinds (read twice,
+        a kind gone between the two raised KeyError)"""
+        from unittest import mock
+
+        from engforge.attributes import ATTR_BASE
+
+        s = Shaft(W=3.0)
+        kinds = ATTR_BASE.subclasses()
+        parts = [c for _, c in graph.walk(s)]
+        gone = next(k for k in kinds if not any(k.collect_attr_inst(c) for c in parts))
+        reads = [0]
+
+        def collected(cls, out=None):  # (the kind is gone from every second read of the list)
+            reads[0] += 1
+            return set(kinds) - ({gone} if reads[0] % 2 == 0 else set())
+
+        with mock.patch.object(ATTR_BASE, "subclasses", classmethod(collected)):
+            s.eval()()
+        self.assertEqual((s.comp.W, s.turb.W), (3.0, 3.0))
 
 
 class TestSeveralTargets(unittest.TestCase):

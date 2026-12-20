@@ -11,7 +11,8 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec
+from engforge.problem import Scope
+from engforge.problem.graph import graph
 
 
 @forge
@@ -69,7 +70,7 @@ class TestLift(unittest.TestCase):
         gs = sorted(k.result.dataframe["g"].iloc[-1] for k in kids)
         self.assertAlmostEqual(gs[0], 2.0, places=4)
         self.assertAlmostEqual(gs[1], 6.0, places=4)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_the_lift_matches_a_nested_solve_per_child(self):
         # by hand: for each condition solve g, then pick a; the lifted answer must agree
@@ -77,12 +78,10 @@ class TestLift(unittest.TestCase):
         with lifted.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
             [pb.eval(c=cval, name="runs", lift="g") for cval in (1.0, 3.0)]
         nested = Mini()
-        for step in nested.solve(vars="a", combos="opt"):
-            worst = 0.0
-            for cval in (1.0, 3.0):
-                r = nested.solve(vars="g", obj="q", c=cval, combos="opt")()
-                worst += r.dataframe["q"].iloc[-1]
-            step.tell(worst)
+        with nested.solve(vars="a", obj="SUM(runs.q)", combos="opt") as proc:
+            while proc.next():  # (a solve of g per condition, at each step: the results named runs)
+                for cval in (1.0, 3.0):
+                    nested.solve(vars="g", obj="q", c=cval, combos="opt", name="runs")()
         self.assertAlmostEqual(lifted.a, nested.a, places=4)
 
     def test_two_lifted_fields_with_the_same_leaf_name_are_both_solved(self):

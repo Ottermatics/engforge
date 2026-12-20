@@ -5,9 +5,9 @@ import unittest
 from unittest import mock
 
 from engforge import System, forge, field, Solver, Signal
-from engforge.problem_context import ProblemExec
-from engforge.problem_graph import graph
-import engforge.problem_graph as problem_graph
+from engforge.problem import Scope
+from engforge.problem.graph import graph
+import engforge.problem.graph as problem_graph
 from engforge.properties import system_property
 from engforge.solver_utils import filter_combos
 
@@ -74,8 +74,8 @@ class TestComboIndex(unittest.TestCase):
         self.assertEqual(taken({"combos": {"b", "p"}}), taken({"combos": "b,p"}))
         ignored = {"combos": "*", "ign_combos": {"a", "b"}}
         self.assertEqual(taken(ignored), taken({"combos": "*", "ign_combos": "a,b"}))
-        with ProblemExec(Tagged(), {"combos": {"a", "p"}}, root=True) as pb:
-            self.assertEqual(sorted(pb.sesh._procedures), ["every_proc", "tagged_proc"])
+        with Scope(Tagged(), {"combos": {"a", "p"}}, root=True) as pb:
+            self.assertEqual(sorted(pb.root.plan._procedures), ["every_proc", "tagged_proc"])
 
     def test_the_graph_agrees_with_each_declaration_s_own_combos(self):
         t = Tagged()
@@ -92,9 +92,9 @@ class TestComboIndex(unittest.TestCase):
         t = Tagged()
         want = ["every_proc", "tagged_proc"]
         for combos in ({"a": 1, "p": 2}.keys(), np.array(["a", "p"]), (c for c in ("a", "p"))):
-            with ProblemExec(t, {"combos": combos}, root=True) as pb:
-                self.assertEqual(sorted(pb.sesh._procedures), want, type(combos))
-                self.assertEqual(sorted(pb.Xref), ["x"], type(combos))
+            with Scope(t, {"combos": combos}, root=True) as pb:
+                self.assertEqual(sorted(pb.root.plan._procedures), want, type(combos))
+                self.assertEqual(sorted(pb.plan.Xref), ["x"], type(combos))
 
     def test_each_combo_is_matched_once_per_selection(self):
         sel = {"combos": "a*,b", "ign_combos": "zz"}
@@ -107,11 +107,11 @@ class TestComboIndex(unittest.TestCase):
 
     def test_a_problem_runs_the_procedures_the_graph_takes(self):
         t = Tagged()
-        with ProblemExec(t, {"combos": "a"}, root=True) as pb:
-            self.assertEqual(sorted(pb.sesh._procedures), ["every_proc"])
-        with ProblemExec(t, {"combos": "a,p"}, root=True) as pb:
-            self.assertEqual(sorted(pb.sesh._procedures), ["every_proc", "tagged_proc"])
-            self.assertEqual(sorted(pb.Xref), ["x"])
+        with Scope(t, {"combos": "a"}, root=True) as pb:
+            self.assertEqual(sorted(pb.root.plan._procedures), ["every_proc"])
+        with Scope(t, {"combos": "a,p"}, root=True) as pb:
+            self.assertEqual(sorted(pb.root.plan._procedures), ["every_proc", "tagged_proc"])
+            self.assertEqual(sorted(pb.plan.Xref), ["x"])
 
     def test_a_class_the_graph_does_not_map_is_asked_itself(self):
         class Unmapped:  # not a forge class: no declaration nodes

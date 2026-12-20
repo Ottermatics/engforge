@@ -14,8 +14,9 @@ import unittest
 import warnings
 
 from engforge import System, Component, forge, field, Slot, Solver, Time
-from engforge.problem_context import ProblemExec, Problem, IllegalArgument, NESTED_SOLVE_TOL
-from engforge.problem_graph import graph
+from engforge.problem.drivers import NESTED_SOLVE_TOL
+from engforge.problem import Scope, Problem, IllegalArgument
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 from engforge.results import Result
 
@@ -134,7 +135,7 @@ class TestBuilding(unittest.TestCase):
         self.assertEqual((b.x, b.w, t.h), (0.0, 5.0, 0.0))
         self.assertIsNone(graph.innermost(b))
         self.assertIsNone(graph.innermost(t))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         for verb, pb in built.items():
             with self.subTest(ran=verb):
                 self.assertIsInstance(pb(), Result)
@@ -192,7 +193,7 @@ class TestBuilding(unittest.TestCase):
                     1 / 0
             gc.collect()
         self.assertEqual(never_run(caught), [])
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_problem_never_run_warns_when_the_script_ends(self):
         script = textwrap.dedent(
@@ -268,7 +269,7 @@ class TestCalling(unittest.TestCase):
         self.assertEqual(res.dataframe["w"].tolist(), [1.0, 2.0])
         self.assertAlmostEqual(b.x, 2.0, places=5)  # solve keeps its answer
         self.assertIn("ran", repr(pb))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_second_call_runs_again(self):
         b = Bowl()
@@ -301,7 +302,7 @@ class TestCalling(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             t.simulate(dt=0.01, endtime=1.0)(endtime=2.0)
         self.assertEqual(b.x, 0.0)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         pb()
         self.assertAlmostEqual(b.x, 2.0, places=5)
 
@@ -315,7 +316,7 @@ class TestCalling(unittest.TestCase):
         with self.assertRaises(AssertionError):
             pb(lod=3.0)  # and at a call, before the problem opens
         self.assertIsNone(pb.result)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_call_cannot_replace_what_a_sequence_row_sets(self):
         b = Bowl()
@@ -342,7 +343,7 @@ class TestCalling(unittest.TestCase):
         self.assertEqual(res.dataframe["trip"].tolist(), [0.0, 0.0])
         self.assertEqual(res.dataframe["y"].tolist(), [6.0, 6.0])
         self.assertEqual((s.trip, s.x), (0.0, 1.0))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         with self.assertRaises(ValueError):
             s.eval(trip=[0.0, 1.0, 0.0])()  # by default the first failure ends the run
 
@@ -369,6 +370,18 @@ class TestCalling(unittest.TestCase):
                 self.assertEqual(graph.innermost(r)._run_config.tol, NESTED_SOLVE_TOL)
         self.assertAlmostEqual(r.x, 2.0, places=6)
 
+    def test_the_nested_tolerance_is_read_where_it_is_kept(self):
+        """the drivers module keeps it: set there, a nested solve takes it"""
+        from unittest import mock
+
+        from engforge.problem import drivers
+
+        r, b = Root(), Bowl()
+        with mock.patch.object(drivers, "NESTED_SOLVE_TOL", 1e-6):
+            with b.eval():
+                with r.solve():
+                    self.assertEqual(graph.innermost(r)._run_config.tol, 1e-6)
+
     def test_a_transient(self):
         t = Tank()
         pb = t.simulate(dt=0.01, endtime=1.0)
@@ -386,10 +399,10 @@ class TestOpening(unittest.TestCase):
         with b.solve(combos="pick") as p:
             self.assertIsInstance(p, Problem)
             self.assertIn("open", repr(p))
-            self.assertTrue(ProblemExec.cls_is_active())
+            self.assertTrue(bool(graph.active))
             self.assertEqual(b.x, 0.0)  # no point has run
         self.assertAlmostEqual(b.x, 2.0, places=5)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertEqual(len(p.result.dataframe), 1)
 
     def test_what_the_block_writes_is_part_of_the_problem(self):
@@ -408,7 +421,7 @@ class TestOpening(unittest.TestCase):
         with b.eval(w=[1.0, 2.0]) as p:
             res = p()
             self.assertEqual(res.dataframe["w"].tolist(), [1.0, 2.0])
-            self.assertTrue(ProblemExec.cls_is_active())  # still open
+            self.assertTrue(bool(graph.active))  # still open
         self.assertIs(p.result, res)
         self.assertEqual(res.dataframe["w"].tolist(), [1.0, 2.0])
 
@@ -430,7 +443,7 @@ class TestOpening(unittest.TestCase):
                 b.w = 9.0
                 1 / 0
         self.assertEqual((b.x, b.w), (0.0, 5.0))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         pb()  # and it runs afterwards
         self.assertAlmostEqual(b.x, 2.0, places=5)
 
@@ -440,7 +453,7 @@ class TestOpening(unittest.TestCase):
             with b.eval(nothing_of_that_name=1.0):
                 b.w = 9.0
         self.assertEqual(b.w, 5.0)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_problem_opens_again_after_it_closed(self):
         b = Bowl()
@@ -460,20 +473,21 @@ class TestOpening(unittest.TestCase):
             with self.assertRaises(IllegalArgument):
                 with pb:
                     pass
-            self.assertTrue(ProblemExec.cls_is_active())  # the first is still open
-        self.assertFalse(ProblemExec.cls_is_active())
+            self.assertTrue(bool(graph.active))  # the first is still open
+        self.assertFalse(bool(graph.active))
         self.assertEqual(len(pb.result.dataframe), 1)
 
     def test_only_the_innermost_open_problem_runs_its_points(self):
         b = Bowl()
         with b.eval(w=1.0) as outer:
-            with b.eval(w=2.0) as inner:
+            # (kept: one that puts back what it does, opened before the outer's steps, is refused)
+            with b.eval(w=2.0, revert=False) as inner:
                 with self.assertRaises(IllegalArgument):
                     outer()
             self.assertEqual(inner.result.dataframe["w"].tolist(), [2.0])
         self.assertEqual(outer.result.dataframe["w"].tolist(), [1.0])
         self.assertEqual(b.w, 5.0)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_refused_call_in_the_block_leaves_the_points_to_the_exit(self):
         b = Bowl()
@@ -501,7 +515,7 @@ class TestOpening(unittest.TestCase):
         self.assertEqual(len(refused), 1)
         self.assertIn("thread", str(refused[0]))
         self.assertEqual(p.result.dataframe["w"].tolist(), [1.0, 2.0])
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_block_whose_problem_was_closed_under_it_says_so(self):
         b, r = Bowl(), Root()
@@ -519,17 +533,18 @@ class TestOpening(unittest.TestCase):
         self.assertIn("closed by a problem around it", str(caught.exception))
         self.assertIn("failed", repr(inner))
         self.assertEqual(r.x, 1.0)  # its points did not run
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         r.load = 4.0
         self.assertAlmostEqual(inner().dataframe["x"].iloc[-1], 2.0, places=5)
 
     def test_a_problem_closed_by_the_problem_around_it_is_not_left_open(self):
         b = Bowl()
-        inner = b.eval(w=2.0)
-        with self.assertRaises(IllegalArgument):
+        inner = b.eval(w=2.0, revert=False)  # (kept: a reverting one would be refused as it opens)
+        with self.assertRaises(IllegalArgument) as said:
             with b.eval(w=1.0):
                 inner.__enter__()  # opened by hand and never left: the outer block refuses
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertIn("another problem open inside it", str(said.exception))
+        self.assertFalse(bool(graph.active))
         self.assertEqual(b.w, 5.0)
         self.assertNotIn("open", repr(inner))
         self.assertEqual(inner().dataframe["w"].tolist(), [2.0])
@@ -655,7 +670,7 @@ class TestRoundTwo(unittest.TestCase):
                 inner.__exit__(None, None, None)
             self.assertIn("closed by a problem around it", str(caught.exception))
         self.assertEqual((a.x, b.x, c.x), (1.0, 1.0, 1.0))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertEqual(C().dataframe["x"].tolist(), [4.0])
 
 

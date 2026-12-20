@@ -7,7 +7,7 @@ from engforge.tabulation import system_property
 from engforge.components import Component
 from engforge.system import System
 from engforge.component_collections import ComponentIterator, ComponentDict
-from engforge.problem_context import ProblemExec
+from engforge.problem import Scope
 import attr
 import os
 import numpy
@@ -78,7 +78,7 @@ class Test(unittest.TestCase):
             self.assertIn(val, [v for v in values if type(v) is int])
 
     def test_each_save_records_a_row_changed_or_not(self):
-        with ProblemExec(self.test_config, {}) as px:
+        with Scope(self.test_config, {}) as px:
             px.save_data()
             self.assertEqual(px.result.dataframe.shape[0], 1)
             px.save_data()  # nothing changed: a row all the same
@@ -91,16 +91,14 @@ class Test(unittest.TestCase):
 
     def test_dataframe(self, iter=5):
         attr_in = {}
-        with ProblemExec(self.test_config, {}) as root:
+        with Scope(self.test_config, {}, revert=False) as root:
             for i in range(iter):
-                with ProblemExec(self.test_config, {}) as px:
+                with Scope(self.test_config, {}, revert=False) as px:
                     cur_val = self.test_config.attrs_prop
                     attr_in[i] = val = cur_val + i**2.0
                     self.test_config.attrs_prop = val
                     px.save_data()
-                    px.exit_with_state()
                 self.assertEqual(self.test_config.attrs_prop, val)  # kept
-            root.exit_with_state()
 
         df = root.result.dataframe
         self.assertEqual(len(df.index), iter)
@@ -133,9 +131,9 @@ class TestStatic(unittest.TestCase):
         self.test_config = Static()
 
     def test_static(self, num=10):
-        with ProblemExec(self.test_config, {}) as root:
+        with Scope(self.test_config, {}) as root:
             for i in range(num):
-                with ProblemExec(self.test_config, {}) as px:
+                with Scope(self.test_config, {}) as px:
                     px.save_data()
         df = root.result.dataframe
         self.assertEqual(len(df), num)  # a row at each save
@@ -143,9 +141,9 @@ class TestStatic(unittest.TestCase):
         self.assertEqual(set(df["test_two"]), {2})
 
     def test_input(self, num=10):
-        with ProblemExec(self.test_config, {}) as root:
+        with Scope(self.test_config, {}) as root:
             for i in range(num):
-                with ProblemExec(self.test_config, {}) as px:
+                with Scope(self.test_config, {}) as px:
                     self.test_config.attrs_prop = i + self.test_config.attrs_prop
                     px.save_data()
                 self.assertEqual(self.test_config.attrs_prop, 1.0)  # put back with the block

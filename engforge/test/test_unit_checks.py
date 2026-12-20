@@ -5,7 +5,7 @@ touched (inert). Units compare after the SI derived units are expanded, and noth
 import unittest
 
 from engforge import System, forge, field, Solver, Signal, Time, Dim
-from engforge.problem_graph import SchemaError
+from engforge.problem.graph import SchemaError
 
 YR = Dim.define_axis("years_unitcheck", units="yr")
 

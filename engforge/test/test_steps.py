@@ -11,8 +11,8 @@ import unittest
 import warnings
 
 from engforge import Component, System, forge, field, Signal, Slot, Solver, Time
-from engforge.problem_context import IllegalArgument, ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import IllegalArgument, Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -354,7 +354,10 @@ class TestStepReview(unittest.TestCase):
         self.assertEqual(len(NoVar.RUNS), 2)  # its own step, and the step of its child's point
         self.assertIsNotNone(kid.result)
         self.assertEqual(nv.out, 3.0)
-        finals = [step.final for step in NoVar().solve()]
+        finals = []
+        with NoVar().solve() as proc:
+            while proc.next():
+                finals.append(proc.final)
         self.assertEqual(finals, [True])
 
     def test_the_start_is_read_within_the_bounds(self):
@@ -388,13 +391,14 @@ class TestStepReviewOfI3(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             RackE(cell=Cell()).simulate(dt=0.25, endtime=1.5, revert=False, combos="preswap")()
         self.assertIn("step code", str(said.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_the_loop_body_sees_the_step_settled(self):
         d = Doubler()
         seen = []
-        for step in d.eval(q=[1.0, 2.0], combos="bump"):
-            seen.append((d.q, d.y, d.z))
+        with d.eval(q=[1.0, 2.0], combos="bump") as proc:
+            while proc.next():
+                seen.append((d.q, d.y, d.z))
         self.assertEqual(seen, [(11.0, 22.0, 11.0), (12.0, 24.0, 12.0)])
 
     def test_a_child_that_puts_back_what_it_wrote_costs_no_pass(self):
@@ -471,7 +475,7 @@ class TestChildConditions(unittest.TestCase):
                 pb.eval(c=3.0, name="sub")  # eval reverts: c would be 1 again when q is read
         self.assertIn("revert=False", str(caught.exception))
         self.assertIn("sub.<value>", str(caught.exception))
-        self.assertFalse(ProblemExec.cls_is_active())  # nothing is left open
+        self.assertFalse(bool(graph.active))  # nothing is left open
 
     def test_a_kept_childs_input_is_the_steps(self):
         m = Conditioned()

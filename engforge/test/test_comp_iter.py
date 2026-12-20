@@ -114,12 +114,10 @@ class TestWide(unittest.TestCase):
                     dataframe_keys.add(tkn)
 
         # save the data to table
-        df = self.system.eval(revert=False, save_on_exit=True)().dataframe
+        df = self.system.eval(revert=False)().dataframe
         self.assertTrue(should_keys.issubset(set(df.keys())), msg=f"missing keys: {should_keys - set(df.keys())}")
-        # every save records a row: the point, its exit and the run's exit (save_on_exit). Until
-        # the S3 review a wide collection's members were not parts of the problem, and one row
-        # was recorded.
-        self.assertTrue(len(df) == 3, msg=f"len: {len(df)}|\n{str(df)}")
+        # one point, one row (with a wide collection's members in it, as parts of the problem)
+        self.assertTrue(len(df) == 1, msg=f"len: {len(df)}|\n{str(df)}")
         self.assertTrue(dataframe_keys.issubset(set(df.iloc[0].keys())))
         self.assertTrue(dataframe_keys.issubset(set(df.keys())))
 

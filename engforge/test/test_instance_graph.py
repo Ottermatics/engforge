@@ -4,13 +4,14 @@ problems that contain the object; each problem owns its change logs, scope and s
 import copy
 import gc
 import pickle
+import threading
 import time
 import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Time
 from engforge.component_collections import ComponentDict, ComponentIterator
-from engforge.problem_context import ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -23,10 +24,15 @@ def setUpModule():
 
 
 def tearDownModule():
+    """the audit as it was before this module, and the classes of this module out of the registry:
+    later tests see only their own (one function: a second `tearDownModule` replaces the first)"""
     from engforge.audit import audit
+    from engforge.problem.graph import graph
     from engforge.properties import CACHE_AUDIT
 
     audit(CACHE_AUDIT)
+    for cls in [c for c in graph.registry if c.__module__ == __name__]:
+        graph.forget(cls)
 
 
 @forge
@@ -122,6 +128,14 @@ class Solved(System):
         return self.a - 3.0
 
 
+@forge
+class SolvedPart(Component):
+    """a component that declares an unknown (a component has no clone())"""
+
+    a: float = field(default=1.0)
+    av = Solver.declare_var("a")
+
+
 def rod(n=3):
     hot, cold = Node(T=100.0), Node(T=0.0)
     cells = Cells()
@@ -180,6 +194,87 @@ class TestInstances(unittest.TestCase):
             self.assertNotEqual(graph.uid(twin), graph.uid(p))
             self.assertEqual(twin.x, 2.0)
 
+    def test_a_shallow_copy_of_an_object_that_declares_is_refused(self):
+        """its declarations are bound to it: a shallow copy would solve the original's parts (the
+        copy's unknown stayed where it was and the original's moved, reported a success); clone()
+        makes them anew"""
+        s = Solved(a=1.0)
+        with self.assertRaises(TypeError) as caught:
+            copy.copy(s)
+        self.assertIn("clone()", str(caught.exception))
+        twin = s.clone()
+        self.assertIs(twin.av.system, twin)
+        twin.solve()()
+        self.assertAlmostEqual(twin.a, 3.0, places=6)
+        self.assertEqual(s.a, 1.0)
+        copy.copy(Part())  # (nothing declared: a shallow copy as before)
+
+    def test_a_class_value_that_overrides_a_field_is_each_instances_own(self):
+        """a subclass may give an inherited field a component as a class value: each instance gets a
+        deep copy of it, its declarations bound to that copy (every instance had shared one shallow
+        copy, whose declarations stayed bound to the class value)"""
+
+        @forge
+        class Holds(System):
+            part: Component = field(default=None)
+
+        @forge
+        class HoldsSolved(Holds):
+            part = Solved(a=1.0)
+
+        one, two = HoldsSolved(), HoldsSolved()
+        self.assertIsNot(one.part, two.part)
+        self.assertIs(one.part.av.system, one.part)
+        one.part.solve()()
+        self.assertAlmostEqual(one.part.a, 3.0, places=6)
+        self.assertEqual(two.part.a, 1.0)
+
+    def test_a_class_value_that_cannot_be_copied_fails_at_the_class(self):
+        """a class value overriding an inherited field is copied for each instance: one that cannot
+        be (a lock, a module) fails where the class is defined, naming it, not at every instance"""
+
+        @forge
+        class Opts(Component):
+            opts: dict = field(factory=dict)
+
+        with self.assertRaises(TypeError) as caught:
+
+            @forge
+            class LockedOpts(Opts):
+                opts = {"lock": threading.Lock()}
+
+        self.assertIn("LockedOpts.opts", str(caught.exception))
+        self.assertIn("factory", str(caught.exception))
+
+    def test_a_class_value_made_uncopyable_later_is_refused_by_name(self):
+        """the class holds the value each instance gets a copy of: changed after the class so that it
+        cannot be copied, an instance is refused naming it, as the class would have been"""
+
+        @forge
+        class Opts(Component):
+            opts: dict = field(factory=dict)
+
+        @forge
+        class LaterOpts(Opts):
+            opts = {"k": 1}
+
+        LaterOpts.__dict__["opts"]["lock"] = threading.Lock()
+        with self.assertRaises(TypeError) as caught:
+            LaterOpts()
+        self.assertIn("LaterOpts.opts", str(caught.exception))
+        self.assertIn("factory", str(caught.exception))
+
+    def test_the_way_out_a_refused_copy_names_exists(self):
+        """a component or a collection that declares has no clone(): the refusal names
+        copy.deepcopy, which works; a system's names clone()"""
+        with self.assertRaises(TypeError) as caught:
+            copy.copy(SolvedPart())
+        self.assertNotIn("clone()", str(caught.exception))
+        self.assertIn("copy.deepcopy", str(caught.exception))
+        self.assertFalse(callable(getattr(SolvedPart(), "clone", None)))
+        twin = copy.deepcopy(SolvedPart(a=2.0))
+        self.assertEqual(twin.a, 2.0)
+
     def test_an_unreferenced_instance_leaves_the_graph(self):
         p = Part()
         u = graph.uid(p)
@@ -232,7 +327,7 @@ class TestInstances(unittest.TestCase):
                 self.assertEqual(out_edges(coll), held_now(coll))
         s = Shelf(bag=bag, part=Part())
         before = out_edges(bag)
-        with ProblemExec(s, {}, revert=True):
+        with Scope(s, {}, revert=True):
             bag["s"] = Part()
             del bag.data["r"]
         self.assertEqual(out_edges(bag), before)
@@ -277,13 +372,13 @@ class TestProblems(unittest.TestCase):
     def test_a_nested_problem_that_swaps_a_slot(self):
         old = Part(x=1.0)
         r = Root(sub=Sub(part=old))
-        with ProblemExec(r, {}, revert=True) as p1:
-            with ProblemExec(r.sub, {}, revert=True, root=True) as p2:
+        with Scope(r, {}, revert=True) as p1:
+            with Scope(r.sub, {}, revert=True, root=True) as p2:
                 new = Part(x=5.0)
                 r.sub.part = new
                 self.assertEqual(graph.membership[graph.uid(new)], [p1, p2])  # innermost last
             self.assertIs(r.sub.part, old)  # the inner problem put the old part back
-            with ProblemExec(r.sub, {}, revert=False, root=True):
+            with Scope(r.sub, {}, revert=False, root=True):
                 r.sub.part = new
             self.assertIs(r.sub.part, new)  # kept: the outer problem answers for it now
         self.assertIs(r.sub.part, old)  # and puts it back
@@ -292,8 +387,8 @@ class TestProblems(unittest.TestCase):
         shared = Part(x=1.0)
         r1, r2 = Sub(part=shared), Sub(part=shared)
         u = graph.uid(shared)
-        with ProblemExec(r1, {}, revert=True) as p1:
-            with ProblemExec(r2, {}, revert=False, root=True) as p2:
+        with Scope(r1, {}, revert=True) as p1:
+            with Scope(r2, {}, revert=False, root=True) as p2:
                 shared.x = 5.0
                 self.assertIn((u, "x"), p2._logs[-1])
                 self.assertNotIn((u, "x"), p1._logs[-1])
@@ -311,7 +406,7 @@ class TestProblems(unittest.TestCase):
     def test_a_cached_property_follows_writes_below_it(self):
         r = Root(sub=Sub(part=Part(x=1.0)))
         elsewhere = Part()
-        with ProblemExec(r, {}, revert=True):
+        with Scope(r, {}, revert=True):
             self.assertEqual(r.total, 1.0)
             r.total
             self.assertEqual(Root.reads, 1)
@@ -326,7 +421,7 @@ class TestProblems(unittest.TestCase):
 
     def test_a_mesh_row_builds_evaluates_and_reverts(self):
         r = rod(4)
-        with ProblemExec(r, {}, revert=True) as p:
+        with Scope(r, {}, revert=True) as p:
             for c in r.cells:
                 self.assertIn(graph.uid(c), p._scope)
                 c.T = 99.0
@@ -338,7 +433,7 @@ class TestProblems(unittest.TestCase):
         # its two neighbours'
         r = rod(6)
         cells = list(r.cells)
-        with ProblemExec(r, {}, revert=True):
+        with Scope(r, {}, revert=True):
             first = cells[1].mean
             cells[4].T = 70.0  # not one it reads
             self.assertIsNotNone(graph.kept(cells[1], "mean"))
@@ -349,7 +444,7 @@ class TestProblems(unittest.TestCase):
     def test_every_cell_s_cached_value_follows_its_neighbours(self):
         r = rod(5)
         cells = list(r.cells)
-        with ProblemExec(r, {}, revert=True):
+        with Scope(r, {}, revert=True):
             for c in cells:
                 c.mean
             cells[2].T = 80.0
@@ -360,10 +455,10 @@ class TestProblems(unittest.TestCase):
     def test_a_cached_value_follows_a_holder_change_made_behind_the_hook(self):
         part = Part(x=1.0)
         pair = Pair(a=Root(sub=Sub(part=part)), b=Root(sub=Sub(part=Part(x=5.0))))
-        with ProblemExec(pair, {}, revert=False):
+        with Scope(pair, {}, revert=False):
             part.x = 2.0
         pair.b.sub.__dict__["part"] = part  # past the change hook: a problem finds it when it opens
-        with ProblemExec(pair, {}, revert=False):
+        with Scope(pair, {}, revert=False):
             self.assertEqual(pair.b.total, 2.0)
             part.x = 9.0
             self.assertEqual(pair.b.total, 9.0)
@@ -372,7 +467,7 @@ class TestProblems(unittest.TestCase):
         s = Shelf(bag=Bag(), part=Part())
         s.bag["p"] = Part()
         members = s.bag.data
-        with ProblemExec(s, {}, revert=True):
+        with Scope(s, {}, revert=True):
             s.bag["q"] = Part()
         self.assertIs(s.bag.data, members)
         members["r"] = Part()  # still the collection's: the graph sees it
@@ -381,12 +476,12 @@ class TestProblems(unittest.TestCase):
     def test_a_problem_puts_back_whether_a_collection_is_seen_one_member_at_a_time(self):
         s = Shelf(bag=Bag(), part=Part())
         s.bag["p"], s.bag["q"] = Part(), Part()
-        with ProblemExec(s, {}, revert=True):
+        with Scope(s, {}, revert=True):
             s.bag.wide = False
         self.assertTrue(s.bag.wide)
         s.bag.wide = False
         s.bag.current_item = "q"
-        with ProblemExec(s, {}, revert=True):
+        with Scope(s, {}, revert=True):
             s.bag.wide = True  # the member it is on stays
         self.assertEqual((s.bag.wide, s.bag.current_item), (False, "q"))
 
@@ -395,14 +490,14 @@ class TestProblems(unittest.TestCase):
         s.bag["p"], s.bag["q"] = Part(), Part()
         s.bag.wide = False
         s.bag.current_item = "q"
-        with ProblemExec(s, {}, revert=True):
+        with Scope(s, {}, revert=True):
             del s.bag.data["q"]  # the member it is on goes
         self.assertEqual((list(s.bag.data), s.bag.current_item), (["p", "q"], "q"))
 
     def test_a_copy_does_not_carry_the_validity_of_a_cached_value(self):
         r = rod(3)
         cell = r.cells[1]
-        with ProblemExec(r, {}, revert=True):
+        with Scope(r, {}, revert=True):
             first = cell.mean
             twin = copy.copy(cell)  # it carries the value cached on the original
             twin.T = 80.0  # before it joins the problem
@@ -413,21 +508,12 @@ class TestProblems(unittest.TestCase):
     def test_a_holder_change_found_when_a_problem_opens_reaches_what_is_cached_above_it(self):
         sub = Sub(part=Part(x=1.0))
         a, b = Root(sub=sub), Root(sub=sub)
-        with ProblemExec(a, {}, revert=False):
+        with Scope(a, {}, revert=False):
             self.assertEqual(a.total, 1.0)
             sub.__dict__["part"] = Part(x=10.0)  # past the change hook
-            with ProblemExec(b, {}, revert=False, root=True):  # its opening finds the new part
+            with Scope(b, {}, revert=False, root=True):  # its opening finds the new part
                 self.assertEqual(b.total, 10.0)
             self.assertEqual(a.total, 10.0)
-
-
-
-def tearDownModule():
-    """the classes of this module leave the registry: later tests see only their own"""
-    from engforge.problem_graph import graph
-
-    for cls in [c for c in graph.registry if c.__module__ == __name__]:
-        graph.forget(cls)
 
 
 if __name__ == "__main__":

@@ -75,7 +75,7 @@ class TestLogging(unittest.TestCase):
 
 def tearDownModule():
     """the classes of this module leave the registry: later tests see only their own"""
-    from engforge.problem_graph import graph
+    from engforge.problem.graph import graph
 
     for cls in [c for c in graph.registry if c.__module__ == __name__]:
         graph.forget(cls)

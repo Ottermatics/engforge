@@ -5,7 +5,7 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec
+from engforge.problem import Scope
 from engforge.results import Result, Case
 
 

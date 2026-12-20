@@ -1,16 +1,19 @@
-"""Per-root Problem scaffolding: a context carries an explicit parent chain
-(parent / is_root / root), and session resolution for the shared root_possible
-names follows that chain to the context's own root rather than the process
-global. This is the structural step toward multi-root coexistence.
+"""Per-root problems: a context names its root (`root`; a root names itself), and a context opened
+inside an open problem is a `Scope` of it: it holds its change log and how it closes, and the
+problem's state is its root's. A root of its own (``root=True``) may open inside another.
 """
 
 import threading
 import unittest
 
-from engforge import System, forge, field
+from engforge import System, forge, field, Time
 from engforge.attr_solver import Solver
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec, IllegalArgument
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph
+
+#: what each output time of a march saw of the problem around it (`Marcher.look`)
+HANDLES = []
 
 
 @forge
@@ -22,32 +25,85 @@ class RootSys(System):
         return 2 * self.x
 
 
+@forge
+class Marcher(System):
+    x: float = field(default=0.0)
+    move = Time.integrate("x", "one")
+
+    @system_property
+    def one(self) -> float:
+        return 1.0
+
+    @Solver.procedure(mode="each")
+    def look(self):
+        HANDLES.append(getattr(graph.innermost(self), "_tr_ctx", "absent"))
+
+
+class TestScopes(unittest.TestCase):
+    def test_a_context_opened_inside_a_problem_is_a_scope_that_gives_the_root(self):
+        s = RootSys()
+        with Scope(s, {}) as root:
+            self.assertTrue(root.is_root)
+            inner = Scope(s, {})
+            self.assertFalse(inner.is_root)
+            self.assertIs(inner.root, root)
+            with inner as got:
+                self.assertIs(got, root)
+            with Scope(s, {}, root=True) as other:  # a root of its own
+                self.assertTrue(other.is_root)
+                self.assertIs(other.root, other)
+            self.assertNotIn("_prob_levels", vars(root))  # (a root keeps no registry of its blocks)
+
+    def test_a_march_runs_on_its_problems_root(self):
+        HANDLES.clear()
+        Marcher().simulate(dt=0.5, endtime=1.0)()
+        self.assertTrue(HANDLES)
+        self.assertEqual(set(HANDLES), {"absent"})
+
+    def test_a_block_keeps_no_copy_of_its_runs_options(self):
+        """a block takes its system and how it closes on an error from its run, unless given (and
+        puts back what it changed unless told to keep it); every other option is the run's, read on
+        the run"""
+        s = RootSys()
+        given = dict(run_solver=True, opt_fail=False, settle_tol=1e-9, success_thresh=5.0)
+        # (asserted after the run: a run told to go on past an error would go on past a failed one)
+        with Scope(s, {}, fail_revert=False, exit_on_failure=False, revert=False, **given) as run:
+            block = Scope(s, {})
+            told = Scope(s, {}, fail_revert=True, exit_on_failure=True, revert=False)
+            read = {name: getattr(run, name) for name in given}
+        for name in list(given) + ["_dxdt", "min_kw", "run_config"]:
+            self.assertNotIn(name, vars(block), name)
+        self.assertIs(block.system, s)
+        self.assertEqual((block.fail_revert, block.exit_on_failure, block.revert), (False, False, True))
+        self.assertEqual((told.fail_revert, told.exit_on_failure, told.revert), (True, True, False))
+        self.assertEqual(read, given)
+
+
 class TestPerRootResolution(unittest.TestCase):
     def test_root_identity(self):
         s = RootSys()
-        with ProblemExec(s, {}) as px:
+        with Scope(s, {}) as px:
             self.assertTrue(px.is_root)
             self.assertIsNone(px.parent)
             self.assertIs(px.root, px)
 
     def test_interior_parent_chain(self):
         s = RootSys()
-        with ProblemExec(s, {}) as root:
-            interior = ProblemExec(s, {}, level_name="inner")
+        with Scope(s, {}) as root:
+            interior = Scope(s, {})
             self.assertFalse(interior.is_root)
             self.assertIs(interior.parent, root)
             self.assertIs(interior.root, root)
 
-    def test_interior_resolves_shared_state_from_its_root(self):
-        """an interior context resolves the shared root_possible names (e.g.
-        _slv_kw) through its OWN root via the parent chain, not a global."""
+    def test_an_interior_context_reads_the_problems_state_from_its_root(self):
+        """an interior context holds its log and how it closes; the problem's state is its root's,
+        read through `root`: the interior serves none of it"""
         s = RootSys()
-        with ProblemExec(s, {}) as root:
-            interior = ProblemExec(s, {}, level_name="inner")
-            # sesh resolves to the owning root
-            self.assertIs(interior.sesh, root.sesh)
-            # a shared private name routes to the root's value
-            self.assertIs(interior._slv_kw, root._slv_kw)
+        with Scope(s, {}) as root:
+            interior = Scope(s, {})
+            self.assertIs(interior.root, root)
+            self.assertFalse(hasattr(interior, "_slv_kw"))
+            self.assertIsNotNone(root._slv_kw)
 
 
 class TestMultiRoot(unittest.TestCase):
@@ -55,26 +111,25 @@ class TestMultiRoot(unittest.TestCase):
         """root=True starts an independent root even while another is active;
         they nest LIFO and each resolves to itself."""
         a, b = RootSys(name="A", x=1.0), RootSys(name="B", x=5.0)
-        with ProblemExec(a, {}, root=True) as pa:
+        with Scope(a, {}, root=True) as pa:
             self.assertTrue(pa.is_root)
             self.assertIs(pa.system, a)
-            with ProblemExec(b, {}, root=True) as pb:
+            with Scope(b, {}, root=True) as pb:
                 self.assertTrue(pb.is_root)
                 self.assertIs(pb.system, b)  # different system allowed
                 self.assertIsNot(pa, pb)
                 self.assertIs(pa.root, pa)
                 self.assertIs(pb.root, pb)
-                self.assertIn(pa, ProblemExec._root_stack)  # A suspended under B
-                self.assertIs(ProblemExec.session, pb)  # B is active
+                self.assertEqual(graph.active, [pa, pb])  # B is active, A under it
             # B released -> A restored (LIFO)
-            self.assertIs(ProblemExec.session, pa)
-        self.assertFalse(hasattr(ProblemExec, "session"))  # all released
+            self.assertEqual(graph.active, [pa])
+        self.assertEqual(graph.active, [])  # all released
 
     def test_root_problems_dict_no_eviction(self):
-        """two roots register under distinct ids (no problems_dict[True] clobber)."""
+        """two roots have distinct ids"""
         a, b = RootSys(name="A"), RootSys(name="B")
-        with ProblemExec(a, {}, root=True) as pa:
-            with ProblemExec(b, {}, root=True) as pb:
+        with Scope(a, {}, root=True) as pa:
+            with Scope(b, {}, root=True) as pb:
                 self.assertNotEqual(pa._problem_id, pb._problem_id)
 
     def test_a_second_thread_is_refused(self):
@@ -89,13 +144,13 @@ class TestMultiRoot(unittest.TestCase):
             except IllegalArgument as e:
                 errors.append(str(e))
 
-        with ProblemExec(a, {}):
+        with Scope(a, {}):
             t = threading.Thread(target=other_thread)
             t.start()
             t.join()
         self.assertEqual(len(errors), 1)
         self.assertIn("thread", errors[0])
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 @forge
@@ -118,12 +173,12 @@ class TestChildRescope(unittest.TestCase):
         its OWN scope (per-child re-scoping), and the outer scope is restored
         when it exits."""
         s = DualScope()
-        with ProblemExec(s, {"combos": "design"}) as outer:
-            self.assertEqual(set(outer.sesh.Xref), {"A"})
-            with ProblemExec(s, {"combos": "offdesign"}, root=True) as inner:
+        with Scope(s, {"combos": "design"}) as outer:
+            self.assertEqual(set(outer.root.plan.Xref), {"A"})
+            with Scope(s, {"combos": "offdesign"}, root=True) as inner:
                 self.assertTrue(inner.is_root)
-                self.assertEqual(set(inner.sesh.Xref), {"N"})  # different unknown
-            self.assertEqual(set(outer.sesh.Xref), {"A"})  # restored
+                self.assertEqual(set(inner.root.plan.Xref), {"N"})  # different unknown
+            self.assertEqual(set(outer.root.plan.Xref), {"A"})  # restored
 
 
 class TestClockIsolation(unittest.TestCase):
@@ -132,14 +187,14 @@ class TestClockIsolation(unittest.TestCase):
 
     def test_nested_root_clock_is_independent(self):
         s = RootSys()
-        with ProblemExec(s, {}, level_name="plant") as plant:
+        with Scope(s, {}) as plant:
             plant.set_time(5.0, 0.1)
-            with ProblemExec(s, {}, level_name="horizon", root=True) as hz:
-                self.assertEqual(hz.sesh._time, 5.0)  # the clock is the system's: it starts there
+            with Scope(s, {}, root=True) as hz:
+                self.assertEqual(hz.root._time, 5.0)  # the clock is the system's: it starts there
                 hz.set_time(99.0, 0.1)
-                self.assertEqual(hz.sesh._time, 99.0)
-                self.assertIsNot(plant.sesh, hz.sesh)  # independent roots
-            self.assertEqual(plant.sesh._time, 5.0)
+                self.assertEqual(hz.root._time, 99.0)
+                self.assertIsNot(plant.root, hz.root)  # independent roots
+            self.assertEqual(plant.root._time, 5.0)
             self.assertEqual(s.time, 5.0)
 
 

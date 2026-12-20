@@ -9,12 +9,12 @@ import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver, Time
 from engforge import configuration
-from engforge.problem_graph import graph
+from engforge.problem import compiled
+from engforge.problem.graph import graph
 from engforge.component_collections import ComponentDict, ComponentIterator
-from engforge.problem_context import ProblemExec, IllegalArgument
+from engforge.problem import Scope, IllegalArgument
 from engforge.properties import system_property
 from engforge.typing import Options
-from engforge._testing_components import DynamicComponent
 
 
 @forge
@@ -61,11 +61,6 @@ class Holder(System):
 @forge
 class Outer(System):
     inner = Slot.define(Holder)
-
-
-@forge
-class SpinRig(System):
-    comp = Slot.define(DynamicComponent)
 
 
 @forge
@@ -200,7 +195,7 @@ class Fill(System):
 class TestChangeLog(unittest.TestCase):
     def test_a_refused_write_back_is_tried_again(self):
         s = Span()
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.lo = 8.0
             s.hi = 20.0
             s.lo = 15.0  # newest first, hi=10 is refused while lo is still 15
@@ -211,7 +206,7 @@ class TestChangeLog(unittest.TestCase):
         before = graph.stamp
         h.part.v = 1.0  # unchanged
         self.assertEqual(graph.stamp, before)
-        with ProblemExec(h, {}):
+        with Scope(h, {}):
             h.part.v = 9.0
         self.assertEqual(h.part.v, 1.0)
 
@@ -224,7 +219,7 @@ class TestChangeLog(unittest.TestCase):
 
     def test_an_open_context_cannot_be_entered_again(self):
         s = board()
-        ctx = ProblemExec(s, {})
+        ctx = Scope(s, {})
         with self.assertRaises(IllegalArgument):
             with ctx:
                 s.a = 5.0
@@ -232,14 +227,14 @@ class TestChangeLog(unittest.TestCase):
                     pass
         self.assertEqual(s.a, 1.0)
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         with ctx:  # one after the other is fine
             s.a = 6.0
         self.assertEqual(s.a, 1.0)
 
     def test_the_first_old_value_is_the_one_restored(self):
         s = board()
-        with ProblemExec(s, {}):  # reverts by default
+        with Scope(s, {}):  # reverts by default
             s.a = 5.0
             s.a = 6.0
             s.cell.v = 9.0
@@ -247,28 +242,26 @@ class TestChangeLog(unittest.TestCase):
 
     def test_kept_changes_stay(self):
         s = board()
-        with ProblemExec(s, {}, revert=False):
+        with Scope(s, {}, revert=False):
             s.a = 5.0
         self.assertEqual(s.a, 5.0)
 
     def test_inner_keeps_and_outer_reverts(self):
         s = board()
-        with ProblemExec(s, {}) as px:
+        with Scope(s, {}) as px:
             s.a = 5.0
-            with ProblemExec(s, {}, level_name="inner") as inner:
+            with Scope(s, {}, revert=False):
                 s.b = 9.0
-                inner.exit_with_state()
             self.assertEqual(s.b, 9.0)  # the inner block kept it
         self.assertEqual((s.a, s.b), (1.0, 2.0))  # and the outer one put both back
 
     def test_inner_reverts_and_outer_keeps(self):
         s = board()
-        with ProblemExec(s, {}, revert=False) as px:
+        with Scope(s, {}, revert=False) as px:
             s.a = 5.0
-            with ProblemExec(s, {}, level_name="inner") as inner:
+            with Scope(s, {}):
                 s.a = 6.0
                 s.b = 9.0
-                inner.exit_and_revert()
             self.assertEqual((s.a, s.b), (5.0, 2.0))
         self.assertEqual((s.a, s.b), (5.0, 2.0))
 
@@ -276,7 +269,7 @@ class TestChangeLog(unittest.TestCase):
         s = board()
         first = s.cell
         swapped = Cell(v=3.0)
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.cell = swapped
             swapped.v = 4.0
         self.assertIs(s.cell, first)
@@ -291,29 +284,29 @@ class TestChangeLog(unittest.TestCase):
         s = board()
         s.__dict__["mode"] = "bogus"  # a value the field's own validator refuses
         with self.assertRaises(ValueError):
-            with ProblemExec(s, {}):
+            with Scope(s, {}):
                 s.mode = "high"
                 s.a = 5.0
         self.assertEqual(s.a, 1.0)  # restored although putting `mode` back raised
         self.assertFalse(graph.restoring)
         self.assertEqual(graph.open_problems, [])
-        with ProblemExec(s, {}):  # and the next problem logs as usual
+        with Scope(s, {}):  # and the next problem logs as usual
             s.b = 9.0
         self.assertEqual(s.b, 2.0)
 
     def test_a_block_left_open_is_closed_by_the_one_around_it(self):
         s, other = board(), board()
-        with ProblemExec(s, {}):
-            leaked = ProblemExec(other, {}, root=True)
+        with Scope(s, {}):
+            leaked = Scope(other, {}, root=True)
             leaked.__enter__()  # never exited
             other.a = 5.0
         # a problem abandoned inside another (P1 review round 2): it never finished, so what it
         # changed is put back, as for a problem that raised (before: kept, owned by no problem)
         self.assertEqual(other.a, 1.0)
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         leaked.__exit__(None, None, None)  # exiting it late does no harm
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_problem_left_open_in_a_point_is_named_by_the_next_point(self):
         # the verification round: the next point failed with "somethings wrong! change of comp!"
@@ -323,14 +316,14 @@ class TestChangeLog(unittest.TestCase):
             rig.eval(go=[0.0, 1.0, 2.0])()
         self.assertIn("left open", str(ctx.exception))
         self.assertNotIn("somethings wrong", str(ctx.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         LeakyPoint.LEFT.clear()
 
     def test_an_interrupt_is_not_a_failure_to_go_on_past(self):
         # the verification round: exit_on_failure=False went on past a KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             Interrupted().eval(go=[0.0, 1.0], exit_on_failure=False)()
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_problem_left_open_in_the_opening_pass_is_not_the_session_after(self):
         # found by the review's diagnosis: a root opened by a procedure before the problem around
@@ -339,27 +332,29 @@ class TestChangeLog(unittest.TestCase):
         rig = LeakyRig(host=CounterHost(part=Counter()))
         rig.eval(combos="leak")()
         self.assertEqual(len(LeakyRig.LEFT), 1)
-        self.assertFalse(ProblemExec.cls_is_active())
-        self.assertEqual(ProblemExec.class_cache._root_stack, [])
+        self.assertFalse(bool(graph.active))
+        self.assertEqual(graph.active, [])
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
         LeakyRig.LEFT.clear()
 
     def test_a_problem_left_open_on_a_part_lets_the_outer_put_back_its_refresh(self):
         rig = CounterRig(host=CounterHost(part=Counter(k=2.0)))
         part = rig.host.part
-        with self.assertRaises(IllegalArgument):
+        with self.assertRaises(IllegalArgument) as said:
             with rig.eval():
                 self.assertEqual(part.out, 20.0)  # the pre phase ran the part's procedure
-                inner = rig.host.eval()
+                # (kept: one that puts back what it does, opened before the steps, is refused)
+                inner = rig.host.eval(revert=False)
                 inner.__enter__()  # a problem on a part of the system, never closed
                 part.k = 5.0
+        self.assertIn("another problem open inside it", str(said.exception))
         # leaving the block refused to run the points (the inner is still open): an error, so every
         # field is back, and what the exact revert's refresh wrote again too (before: `out` stayed
         # 20.0, the refresh's write logged by none: the inner, whose logs were closed, was still
         # the innermost problem of the part)
         self.assertEqual((part.k, part.out), (2.0, 0.0))
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 class TestOwnership(unittest.TestCase):
@@ -367,7 +362,7 @@ class TestOwnership(unittest.TestCase):
 
     def test_an_object_outside_the_tree_is_not_put_back(self):
         s, other = board(), Holder()
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.a = 5.0
             other.best = 9.0
             made = Holder()
@@ -377,8 +372,8 @@ class TestOwnership(unittest.TestCase):
 
     def test_a_problem_on_another_system_keeps_its_own_answer(self):
         s, other = board(), Holder()
-        with ProblemExec(s, {}):
-            with ProblemExec(other, {}, root=True, revert=False):
+        with Scope(s, {}):
+            with Scope(other, {}, root=True, revert=False):
                 other.best = 9.0
                 s.a = 5.0  # a write to the outer problem's system from inside the inner block
             self.assertEqual(s.a, 5.0)
@@ -387,49 +382,34 @@ class TestOwnership(unittest.TestCase):
 
     def test_what_a_problem_on_a_part_keeps_is_undone_with_the_whole(self):
         o = Outer(inner=Holder())
-        with ProblemExec(o, {}):
-            with ProblemExec(o.inner, {}, root=True, revert=False):
+        with Scope(o, {}):
+            with Scope(o.inner, {}, root=True, revert=False):
                 o.inner.best = 9.0
             self.assertEqual(o.inner.best, 9.0)
         self.assertEqual(o.inner.best, 0.0)
 
     def test_an_outer_revert_by_hand_leaves_an_inner_block_its_start(self):
         s = board()
-        with ProblemExec(s, {}, revert=False):
+        with Scope(s, {}, revert=False):
             s.a = 5.0
-            with ProblemExec(s, {}, level_name="inner") as px:
+            with Scope(s, {}) as px:
                 px.revert_to_start()  # `px` is the root: back to where the root started
                 self.assertEqual(s.a, 1.0)
                 s.b = 9.0
-                px.exit_and_revert()
             self.assertEqual((s.a, s.b), (5.0, 2.0))  # where the inner block started
 
     def test_revert_on_a_context_that_is_not_open_does_nothing(self):
         s = board()
-        with ProblemExec(s, {}, revert=False):
-            inner = ProblemExec(s, {}, level_name="inner", revert=False)
+        with Scope(s, {}, revert=False):
+            inner = Scope(s, {}, revert=False)
             with inner:
                 s.a = 5.0
             inner.revert_to_start()  # closed
-            ProblemExec(s, {}, level_name="never").revert_to_start()  # never entered
+            Scope(s, {}).revert_to_start()  # never entered
             self.assertEqual(s.a, 5.0)
 
 
 class TestTransientBookkeeping(unittest.TestCase):
-    def test_states_are_not_dynamics_parameters(self):
-        builds = []
-        original = DynamicComponent.create_dynamic_matricies
-
-        def counting(self, **kw):
-            builds.append(1)
-            return original(self, **kw)
-
-        DynamicComponent.create_dynamic_matricies = counting
-        try:
-            SpinRig(comp=DynamicComponent()).simulate(dt=0.01, endtime=0.5)()
-        finally:
-            DynamicComponent.create_dynamic_matricies = original
-        self.assertLess(len(builds), 10)  # not once per rate evaluation
 
     def test_a_transient_at_rest_records_every_step(self):
         res = Still().simulate(dt=0.01, endtime=0.1)()
@@ -450,14 +430,14 @@ class TestChangeHook(unittest.TestCase):
         one.cell = Cell()
         two.cell = moved
         self.assertEqual(graph.holders(moved), [two])
-        with ProblemExec(two, {}):  # a problem on its new owner answers for it: it logs the write
+        with Scope(two, {}):  # a problem on its new owner answers for it: it logs the write
             moved.v = 9.0
         self.assertEqual(moved.v, 1.0)
 
     def test_a_reverted_swap_puts_the_first_component_back_in_the_slot(self):
         s = board()
         first, new = s.cell, Cell()
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.cell = new
             self.assertEqual(graph.holders(new), [s])
         self.assertEqual((graph.holders(first), graph.holders(new)), ([s], []))
@@ -487,7 +467,7 @@ class TestChangeHook(unittest.TestCase):
 
     def test_a_write_below_a_holder_reaches_it_in_a_problem(self):
         s, other = board(), board()
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             other.a = 3.0  # not in its reach: no log of it
             s.cell.v = 2.0
         self.assertEqual((other.a, s.cell.v), (3.0, 1.0))  # it put back what it reaches
@@ -510,7 +490,7 @@ class TestChangeHook(unittest.TestCase):
         s.cells["m"] = member
         self.assertEqual(graph.holders(member), [s.cells])
         self.assertGreater(graph.structure, structure)
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             member.v = 5.0
         self.assertEqual(member.v, 1.0)  # a member is in the problem's reach: put back
 
@@ -521,13 +501,13 @@ class TestChangeHook(unittest.TestCase):
         self.assertEqual(graph.stamp, before + 1)
         with self.assertRaises(ValueError):
             s.mode = "sideways"  # its own validation still runs first
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.mode = "low"
         self.assertEqual(s.mode, "high")
 
     def test_what_an_object_writes_while_built_is_not_undone(self):
         s = board()
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             made = Board(cell=Cell(), cells=Cells())
         self.assertEqual(made.cell.built, 7.0)
         self.assertEqual(graph.holders(made.cell), [made])
@@ -538,23 +518,23 @@ class TestStructure(unittest.TestCase):
 
     def test_a_problem_follows_a_swapped_component(self):
         s = board()
-        with ProblemExec(s, {}) as px:
+        with Scope(s, {}) as px:
             new = Cell(v=5.0)
             s.cell = new
-            self.assertTrue(px.compile())
-            ref = px.sesh.all_comps_and_vars["cell.v"]
+            self.assertTrue(compiled.compile(px))
+            ref = px.root.plan.all_comps_and_vars["cell.v"]
             self.assertIs(ref.comp, new)
             self.assertEqual(ref.value(), 5.0)
 
     def test_the_same_structure_is_not_rebuilt(self):
         s = board()
-        with ProblemExec(s, {}) as px:
+        with Scope(s, {}) as px:
             s.a = 5.0
             s.cell = s.cell  # the same component again: not a structure change
-            self.assertFalse(px.compile())
+            self.assertFalse(compiled.compile(px))
             s.cell = Cell()
-            self.assertTrue(px.compile())
-            self.assertFalse(px.compile())
+            self.assertTrue(compiled.compile(px))
+            self.assertFalse(compiled.compile(px))
 
     def test_an_append_is_a_structure_change(self):
         cells = CellList()
@@ -573,7 +553,7 @@ class TestStructure(unittest.TestCase):
 
     def test_a_member_put_in_the_container_itself_is_found_at_once(self):
         s = board()
-        with ProblemExec(s, {}) as px:
+        with Scope(s, {}) as px:
             before = graph.structure
             member = Cell()
             s.cells.data["m"] = member  # the container reports the change itself
@@ -581,8 +561,8 @@ class TestStructure(unittest.TestCase):
             self.assertEqual(graph.holders(member), [s.cells])
             self.assertIn(graph.uid(member), px._scope)  # the problem answers for it at once
             member.v = 4.0
-            px.compile()
-            self.assertIn("cells.m.v", px.sesh.all_comps_and_vars)
+            compiled.compile(px)
+            self.assertIn("cells.m.v", px.root.plan.all_comps_and_vars)
         self.assertEqual(member.v, 1.0)
         self.assertNotIn("m", s.cells)  # the membership is put back too
 
@@ -606,7 +586,7 @@ class TestScopes(unittest.TestCase):
 
     def test_close_with_revert_and_with_keep(self):
         s = board()
-        with ProblemExec(s, {}, revert=False) as px:
+        with Scope(s, {}, revert=False) as px:
             outer = configuration.scope_open(px)
             s.a = 5.0
             inner = configuration.scope_open(px)
@@ -620,7 +600,7 @@ class TestScopes(unittest.TestCase):
 
     def test_revert_keeps_the_log_open(self):
         s = board()
-        with ProblemExec(s, {}, revert=False) as px:
+        with Scope(s, {}, revert=False) as px:
             log = configuration.scope_open(px)
             try:
                 s.a = 5.0

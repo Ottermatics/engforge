@@ -6,7 +6,7 @@ import unittest
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
-from engforge.problem_context import IllegalArgument
+from engforge.problem import IllegalArgument
 
 
 @forge

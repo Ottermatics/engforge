@@ -5,7 +5,7 @@ given with it selects."""
 import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Time, Signal
-from engforge.problem_context import IllegalArgument
+from engforge.problem import IllegalArgument
 from engforge.properties import system_property
 
 

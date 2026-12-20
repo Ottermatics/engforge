@@ -1,8 +1,8 @@
-"""I3: expressions, the values a problem combines written in its definition strings (Kevin, 12-04:
-"a pluggable strategy ... RSS(p1,p2,p3+p4,config.y)"). A path names a value of the system; a
-child's name and a value (`runs.quality`) name what the problems it runs at its steps recorded: the
-end value of each case, or its rows inside a row function. Functions are registered, and today's
-two ways of combining declarations are registered strategies (WSUM, SS)."""
+"""Expressions, the values a problem combines written in its definition strings
+(``RSS(p1, p2, p3 + p4, config.y)``). A path names a value of the system; a label and a value
+(`runs.quality`) name what the runs labelled so recorded at the step, every row of each run (its end
+value is a position, `runs.quality[-1]`). Functions are registered, and the two ways of combining
+declarations are registered strategies (WSUM, SS)."""
 
 import math
 import unittest
@@ -19,8 +19,8 @@ from engforge.expressions import (
     parse,
     split_top,
 )
-from engforge.problem_context import IllegalArgument, ProblemExec
-from engforge.problem_graph import SchemaError, graph
+from engforge.problem import IllegalArgument, Scope
+from engforge.problem.graph import SchemaError, graph
 from engforge.properties import system_property
 
 
@@ -107,6 +107,13 @@ class Lag(System):
 
 
 @forge
+class LagSum(Lag):
+    """a Lag with a field for a value the loop body computes in Python"""
+
+    total: float = field(default=0.0)
+
+
+@forge
 class SpotX(Spot):
     """a spot with one more value"""
 
@@ -152,7 +159,7 @@ def spots():
 
 
 def clean():
-    return (ProblemExec.cls_is_active(), list(graph.open_problems)) == (False, [])
+    return (bool(graph.active), list(graph.open_problems)) == (False, [])
 
 
 class TestGrammar(unittest.TestCase):
@@ -175,7 +182,7 @@ class TestGrammar(unittest.TestCase):
         self.assertIn("SUM", str(said.exception))  # it names the ones there are
 
     def test_what_is_not_part_of_the_grammar_is_refused(self):
-        for text in ("a +", "__import__('os')", "a.b()", "'a'", "[a, b]", "a and b", "a[1:2]",
+        for text in ("a +", "__import__('os')", "a.b()", "'a'", "[a, b]", "a and b", "a[1.5:2]",
                      "lambda: 1", "SUM(*a)"):
             with self.subTest(text=text), self.assertRaises(ExpressionError):
                 parse(text)
@@ -264,7 +271,7 @@ class TestPathsOfTheSystem(unittest.TestCase):
             Solver.objective("FOO(x)")
 
 
-def with_block(s, where, obj="SUM(runs.quality)"):
+def with_block(s, where, obj="SUM(runs.quality[-1])"):
     with s.solve(vars="kp", obj=obj) as pb:
         for spot in where:
             pb.simulate(spot=spot, endtime=1.0, dt=0.1, name="runs")
@@ -277,15 +284,14 @@ class TestChildValues(unittest.TestCase):
         out = with_block(laid_out, spots()).result["output"][0]
         self.assertTrue(out["success"])
 
-        by_hand = Lag(spot=Spot())
+        by_hand = LagSum(spot=Spot())
         where = spots()
-        for step in by_hand.solve(vars="kp"):
-            step.tell(
-                sum(
+        with by_hand.solve(vars="kp", obj="total") as proc:
+            while proc.next():
+                by_hand.total = sum(
                     by_hand.simulate(spot=spot, endtime=1.0, dt=0.1)().dataframe["quality"].iloc[-1]
                     for spot in where
                 )
-            )
         self.assertEqual(laid_out.kp, by_hand.kp)
         self.assertTrue(clean())
 
@@ -295,7 +301,7 @@ class TestChildValues(unittest.TestCase):
         SPOTS[:] = spots()
         try:
             embedded = Lag(spot=Spot())
-            embedded.solve(vars="kp", obj="SUM(runs.quality)", combos="embedded")()
+            embedded.solve(vars="kp", obj="SUM(runs.quality[-1])", combos="embedded")()
         finally:
             SPOTS.clear()
         self.assertEqual(embedded.kp, laid_out.kp)
@@ -311,8 +317,9 @@ class TestChildValues(unittest.TestCase):
         self.assertEqual(len(t), 6)  # 0.5, 0.6, ..., 1.0
         self.assertAlmostEqual(out["Yobj"][expr], float(np.trapz(dJ, t)), places=14)
 
-    def test_a_mask_outside_a_row_function_selects_cases(self):
-        expr = "SUM(runs.quality[runs.spot.w > 1.5])"
+    def test_a_mask_selects_the_rows_where_it_holds(self):
+        # (each run's last row, kept where its weight is above 1.5: the end values of the heavy runs)
+        expr = "SUM(runs.quality[-1][runs.spot.w[-1] > 1.5])"
         pb = with_block(Lag(spot=Spot()), spots(), obj=expr)
         out = pb.result["output"][0]
         kids = pb.result.cases[0].children
@@ -322,11 +329,11 @@ class TestChildValues(unittest.TestCase):
         self.assertEqual(out["Yobj"][expr], want)
 
     def test_one_case_needs_no_reduction_and_several_do(self):
-        pb = with_block(Lag(spot=Spot()), [Spot()], obj="runs.quality")
+        pb = with_block(Lag(spot=Spot()), [Spot()], obj="runs.quality[-1]")
         self.assertTrue(pb.result["output"][0]["success"])
         s = Lag(spot=Spot())
         with self.assertRaises(IllegalArgument) as said:
-            with_block(s, spots(), obj="runs.quality")
+            with_block(s, spots(), obj="runs.quality[-1]")
         self.assertIn("SUM", str(said.exception))
         self.assertEqual(s.kp, 1.0)
         self.assertTrue(clean())
@@ -347,7 +354,7 @@ class TestChildValues(unittest.TestCase):
     def test_a_child_is_not_named_like_a_value_of_its_system(self):
         s = Lag(spot=Spot())
         with self.assertRaises(IllegalArgument):
-            with s.solve(vars="kp", obj="SUM(runs.quality)") as pb:
+            with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as pb:
                 pb.simulate(endtime=1.0, dt=0.1, name="kp")
         self.assertTrue(clean())
 
@@ -375,30 +382,46 @@ class TestReviewOfI3(unittest.TestCase):
 
     def test_a_row_function_does_not_bridge_a_gap_a_mask_makes(self):
         # y = 1 on t = 0 .. 4: the mask keeps [0, 1] and [3, 4]; the integral over them is 2, and
-        # the average over the kept time is 1
+        # the mean of the kept rows is 1
         t = [0.0, 1.0, 2.0, 3.0, 4.0]
         rows = {"r.y": trace([[1.0] * 5], [t]), "r.time": trace([t], [t])}
         read = rows.__getitem__
         self.assertEqual(parse("INT(r.y[(r.time <= 1) | (r.time >= 3)])").evaluate(read), 2.0)
-        self.assertEqual(parse("AVG(r.y[(r.time <= 1) | (r.time >= 3)])").evaluate(read), 1.0)
+        self.assertEqual(parse("MEAN(r.y[(r.time <= 1) | (r.time >= 3)])").evaluate(read), 1.0)
 
     def test_each_case_keeps_its_own_times(self):
-        # a timed case (x = t on t = 0 .. 1: time average 0.5) and an untimed one (rows 3, 5: mean 4)
+        # a timed case (x on t = 0 .. 1) and an untimed one (rows 3, 5): MEAN is the mean of each one's
+        # rows, whatever its kind; INT integrates over the times of the case that recorded them
         x = trace([[0.0, 0.25, 1.0], [3.0, 5.0]], [[0.0, 0.5, 1.0], None])
-        out = parse("SUM(AVG(r.x))").evaluate({"r.x": x}.__getitem__)
-        self.assertAlmostEqual(out, (0.25 * 0.5 / 2 + (0.25 + 1.0) * 0.5 / 2) / 1.0 + 4.0, places=12)
+        self.assertAlmostEqual(parse("SUM(MEAN(r.x, by=run))").evaluate({"r.x": x}.__getitem__), 1.25 / 3 + 4.0, places=12)
+        read = {"a.x": trace([[0.0, 0.25, 1.0]], [[0.0, 0.5, 1.0]], "a"), "b.x": trace([[3.0, 5.0]], [None], "b")}
+        out = parse("INT(a.x) + MEAN(b.x)").evaluate(read.__getitem__)
+        self.assertAlmostEqual(out, 0.25 * 0.5 / 2 + (0.25 + 1.0) * 0.5 / 2 + 4.0, places=12)
+        with self.assertRaises(ExpressionError) as said:  # (the untimed one has no time to integrate over)
+            parse("SUM(INT(r.x, by=run))").evaluate({"r.x": x}.__getitem__)
+        self.assertIn("time", str(said.exception))
 
     def test_children_sharing_a_name_keep_their_own_times(self):
-        expr = "SUM(AVG(mix.x)) + (kp - 2) ** 2"
+        # (a transient and an eval of one name: MEAN of each one's rows, then their mean; INT reads the
+        # transient's own times)
+        expr = "MEAN(MEAN(mix.x, by=run)) + (kp - 2) ** 2"
         s = Lag(spot=Spot())
         with s.solve(vars="kp", obj=expr) as pb:
             pb.simulate(endtime=1.0, dt=0.1, name="mix")
             pb.eval(name="mix")
         out = pb.result["output"][0]
         sim, ev = pb.result.cases[0].children
+        want = (sim.dataframe["x"].mean() + ev.dataframe["x"].iloc[-1]) / 2
+        self.assertAlmostEqual(out["Yobj"][expr], want + (s.kp - 2.0) ** 2, places=12)
+        expr = "INT(mix_t.x) + mix_e.x + (kp - 2) ** 2"
+        s = Lag(spot=Spot())
+        with s.solve(vars="kp", obj=expr) as pb:
+            pb.simulate(endtime=1.0, dt=0.1, name="mix_t")
+            pb.eval(name="mix_e")
+        out = pb.result["output"][0]
+        sim, ev = pb.result.cases[0].children
         d = sim.dataframe
-        span = d["time"].iloc[-1] - d["time"].iloc[0]
-        want = float(np.trapz(d["x"], d["time"])) / span + ev.dataframe["x"].iloc[-1]
+        want = float(np.trapz(d["x"], d["time"])) + ev.dataframe["x"].iloc[-1]
         self.assertAlmostEqual(out["Yobj"][expr], want + (s.kp - 2.0) ** 2, places=12)
 
     def test_rows_at_different_times_are_not_combined(self):
@@ -414,13 +437,12 @@ class TestReviewOfI3(unittest.TestCase):
         self.assertEqual(parse("1 / z").evaluate({"z": 0.0}.get), numpy.inf)
 
     def test_a_reduction_of_nothing(self):
-        empty = trace([[]], [None])
-        read = {"r.x": empty}.__getitem__
+        # (a run a mask keeps no row of drops out: the sum of nothing is 0, its mean is refused)
         with self.assertRaises(ExpressionError):
             parse("MEAN(r.x[r.x > 1])").evaluate({"r.x": trace([[0.5]], [None])}.__getitem__)
-        with self.assertRaises(ExpressionError):  # a case that recorded no row has no end value
-            parse("SUM(r.x)").evaluate(read)
         self.assertEqual(parse("SUM(r.x[r.x > 1])").evaluate({"r.x": trace([[0.5]], [None])}.__getitem__), 0.0)
+        with self.assertRaises(ExpressionError):
+            parse("r.x[r.x > 1]").evaluate({"r.x": trace([[0.5]], [None])}.__getitem__)
 
     def test_options_are_numbers_negative_ones_too(self):
         @function("SHIFTED", over="each")
@@ -457,10 +479,10 @@ class TestReviewOfI3(unittest.TestCase):
 
     def test_the_problems_step_code_runs_on_a_system_it_does_not_hold(self):
         b = Builder()
-        out = b.solve(obj="SUM(runs.quality)", combos="b")()["output"][0]
+        out = b.solve(obj="SUM(runs.quality[-1])", combos="b")()["output"][0]
         self.assertTrue(out["success"])
         held = Lag(spot=Spot())  # the same problem, its Lag held and laid out
-        with held.solve(vars="kp", obj="SUM(sim.quality)") as pb:
+        with held.solve(vars="kp", obj="SUM(sim.quality[-1])") as pb:
             pb.simulate(endtime=1.0, dt=0.1, name="sim")
         self.assertEqual(b.k, held.kp)
 
@@ -479,7 +501,7 @@ class TestReviewOfI3(unittest.TestCase):
 
 
 def tearDownModule():
-    for cls in (Cfg, Parts, Spot, Lag, SpotX, Builder, Inner, Outer):
+    for cls in (Cfg, Parts, Spot, Lag, LagSum, SpotX, Builder, Inner, Outer):
         graph.forget(cls)
 
 

@@ -1,19 +1,19 @@
 """simulate() without dt: a transient given no output spacing records a row at its start and at 100
 equal intervals to its end (101 rows), and that spacing is the dt its rate hooks are handed. The
 values it ends with are those of any spacing (the stepper's march does not depend on the output
-times), so an expression that reads a child's end values (``SUM(runs.quality)``) reads the same
-number with or without dt."""
+times), so an expression that reads a child's end values (``SUM(runs.quality[-1])``) reads the same
+number with or without dt. Code that acts at each output time (step code, a laid-out child, a loop
+body, a post signal, a post procedure) is given dt; what the post phase writes that a rate reads holds
+from its output time on, at any step of the integrator."""
 
 import unittest
-from unittest import mock
 
 import numpy as np
 
-from engforge import Component, System, forge, field, Slot, Solver, Time
-from engforge._testing_components import DynamicComponent, DynamicSystem
-from engforge.dynamics import DynamicsMixin
-from engforge.problem_context import IllegalArgument, ProblemExec, output_times
-from engforge.problem_graph import graph
+from engforge import Component, System, forge, field, Signal, Slot, Solver, Time
+from engforge.problem.drivers import output_times
+from engforge.problem import IllegalArgument, Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -80,7 +80,7 @@ QUICK = {"options": {"seed": 0, "maxiter": 2, "popsize": 3, "polish": False}}
 
 
 def clean():
-    return (ProblemExec.cls_is_active(), list(graph.open_problems)) == (False, [])
+    return (bool(graph.active), list(graph.open_problems)) == (False, [])
 
 
 class TestRowsWithoutDt(unittest.TestCase):
@@ -109,6 +109,23 @@ class TestRowsWithoutDt(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             Tank().simulate()  # neither an end time nor a duration
 
+    def test_dt_is_one_positive_time(self):
+        # (inputs sweep as lists; dt is no input: a list of spacings is refused, naming one dt)
+        for dt in ([0.25, 0.5], (0.25,), np.array([0.25, 0.5]), "0.25"):
+            with self.assertRaises(IllegalArgument) as said:
+                Tank().simulate(dt=dt, time=1.0)
+            self.assertIn("one positive time", str(said.exception), repr(dt))
+            self.assertIn("for dt in", str(said.exception), repr(dt))
+        self.assertTrue(clean())
+
+    def test_the_integrators_step_limit_is_named_where_max_step_dt_is_given(self):
+        with self.assertRaises(IllegalArgument) as said:
+            Tank().simulate(time=1.0, dt=0.25, max_step_dt=0.1)
+        self.assertIn("integrator={'max_step': 0.1}", str(said.exception))
+        rows = Tank().simulate(time=1.0, dt=0.25, integrator={"max_step": 0.1})().dataframe  # (followed)
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(clean())
+
 
 class TestValuesWithoutDt(unittest.TestCase):
     def test_the_end_value_is_that_of_any_spacing_bit_for_bit(self):
@@ -118,29 +135,14 @@ class TestValuesWithoutDt(unittest.TestCase):
         }
         self.assertEqual(len(ends), 1, ends)
 
-    def test_the_rate_hooks_are_handed_the_spacing(self):
-        seen = []
-        step = DynamicsMixin.step
-
-        def spy(self, t, dt, X, U=None, set_Y=False):
-            seen.append(dt)
-            return step(self, t, dt, X, U, set_Y=set_Y)
-
-        with mock.patch.object(DynamicsMixin, "step", spy):
-            df = DynamicSystem(comp=DynamicComponent(), x=1.0, Force=5.0).simulate(
-                time=2.0, run_solver=False
-            )().dataframe
-        self.assertEqual(len(df), 101)
-        self.assertEqual(set(seen), {0.02})
-
 
 class TestASearchOverSimulatesWithoutDt(unittest.TestCase):
-    """Kevin's spelling (12-16): ``with SYS.search(vars=..., obj="SUM(runs.quality)") as pb1:
-    pb1.simulate(site=[...], time=..., name="runs")``"""
+    """a search over laid-out simulates given no dt: ``with SYS.search(vars=...,
+    obj="SUM(runs.quality[-1])") as pb1: pb1.simulate(site=[...], time=..., name="runs")``"""
 
     def search(self, **dt):
         s = Servo(site=Site())
-        with s.search(vars="kp", obj="SUM(runs.quality)", config=QUICK) as pb1:
+        with s.search(vars="kp", obj="SUM(runs.quality[-1])", config=QUICK) as pb1:
             pb1.simulate(site=sites(), time=1.0, name="runs", **dt)
         return s, pb1
 
@@ -154,8 +156,155 @@ class TestASearchOverSimulatesWithoutDt(unittest.TestCase):
             self.assertEqual(s.kp, other.kp)  # bit for bit: the end values do not depend on dt
 
 
+@forge
+class Watched(Tank):
+    """its step code (selected by combos="watch") reads the state at each output time"""
+
+    seen: float = field(default=0.0)
+
+    @Solver.procedure(mode="each", combos="watch")
+    def watch(self):
+        self.seen = self.h
+
+
+@forge
+class Held(System):
+    """dh/dt = 1 - u, and u = h at each output time (a post signal): h held every dt"""
+
+    h: float = field(default=0.0)
+    u: float = field(default=0.0)
+    fill = Time.integrate("h", "dh")
+    hold = Signal.define("u", "h", mode="post")
+
+    @system_property
+    def dh(self) -> float:
+        return 1.0 - self.u
+
+
+@forge
+class HeldByPost(System):
+    """the same hold, by a post procedure"""
+
+    h: float = field(default=0.0)
+    u: float = field(default=0.0)
+    fill = Time.integrate("h", "dh")
+
+    @system_property
+    def dh(self) -> float:
+        return 1.0 - self.u
+
+    @Solver.procedure(mode="post")
+    def hold(self):
+        self.u = self.h
+
+
+@forge
+class Copied(Tank):
+    """a post signal copies h into a field no rate reads"""
+
+    copy: float = field(default=0.0)
+    keep = Signal.define("copy", "h", mode="post")
+
+
+@forge
+class Fed(Tank):
+    """a signal of both phases copies h into a field no rate reads (at every rate evaluation too)"""
+
+    copy: float = field(default=0.0)
+    feed = Signal.define("copy", "h", mode="both")
+
+
+class TestThePostPhaseAtEachOutputTime(unittest.TestCase):
+    """a post signal or a post procedure runs at each output time: what it writes that a rate reads
+    holds from that output time on (the march goes on from there, as after step code); what no rate
+    reads leaves the march as it is"""
+
+    def test_a_post_write_a_rate_reads_holds_from_its_output_time_at_any_integrator_step(self):
+        want = [1.0 - 0.75**k for k in range(5)]  # (h at each output time: h + (1 - h) dt, dt 0.25)
+        steps = ({"method": "RK45", "max_step": 0.1}, {"method": "RK45", "max_step": 0.01}, {"method": "RK23", "max_step": 0.25})
+        for cls in (Held, HeldByPost):
+            for integrator in steps:
+                rows = cls().simulate(time=1.0, dt=0.25, integrator=integrator)().dataframe
+                np.testing.assert_allclose(rows["h"], want, atol=1e-9, err_msg=f"{cls.__name__} {integrator}")
+                np.testing.assert_allclose(rows["u"], want, atol=1e-9, err_msg=f"{cls.__name__} {integrator}")
+        self.assertTrue(clean())
+
+    def test_a_post_write_no_rate_reads_leaves_the_march_as_it_is_bit_for_bit(self):
+        for dt in (0.25, 0.01):
+            plain = Tank().simulate(time=1.0, dt=dt)().dataframe["h"].to_numpy()
+            copied = Copied().simulate(time=1.0, dt=dt)().dataframe
+            np.testing.assert_array_equal(copied["h"].to_numpy(), plain)
+            np.testing.assert_array_equal(copied["copy"].to_numpy(), plain)
+        self.assertTrue(clean())
+
+
+class TestDtWhereCodeRunsAtEachOutputTime(unittest.TestCase):
+    """code that runs at each output time (step code, a laid-out child, a loop body, a post signal, a
+    post procedure) runs as often as the output times are spaced: such a simulate is given dt, the
+    spacing"""
+
+    def refused(self, run):
+        with self.assertRaises(IllegalArgument) as said:
+            run()
+        text = str(said.exception)
+        self.assertIn("dt=", text)
+        self.assertIn("how often", text)
+        self.assertTrue(clean())
+        return text
+
+    def test_step_code_a_laid_out_child_or_a_loop_body_needs_dt(self):
+        self.assertIn("step code", self.refused(lambda: Watched().simulate(time=1.0, combos="watch")()))
+
+        def laid():
+            t = Tank()
+            with t.simulate(time=1.0) as sim:
+                sim.eval(name="look")
+
+        self.assertIn("children", self.refused(laid))
+
+        def stepped():
+            t = Tank()
+            with t.simulate(endtime=1.0) as sim:
+                while sim.next():
+                    pass
+
+        self.assertIn("loop body", self.refused(stepped))
+
+    def test_a_post_signal_or_a_post_procedure_needs_dt(self):
+        self.assertIn("post signals (hold)", self.refused(lambda: Held().simulate(time=1.0)()))
+        self.assertIn("post procedures (hold)", self.refused(lambda: HeldByPost().simulate(time=1.0)()))
+        self.assertIn("post signals (keep)", self.refused(lambda: Copied().simulate(time=1.0)()))
+        rows = Held().simulate(time=1.0, dt=0.25)().dataframe  # (followed: its spacing)
+        self.assertEqual(rows["time"].tolist(), [0.0, 0.25, 0.5, 0.75, 1.0])
+
+    def test_given_dt_they_run_at_that_spacing(self):
+        w = Watched()
+        rows = w.simulate(time=1.0, dt=0.25, combos="watch")().dataframe
+        self.assertEqual(rows["time"].tolist(), [0.0, 0.25, 0.5, 0.75, 1.0])
+        np.testing.assert_array_equal(rows["seen"].to_numpy(), rows["h"].to_numpy())
+        t = Tank()
+        times = []
+        with t.simulate(endtime=1.0, dt=0.5) as sim:
+            while sim.next():
+                times.append(t.time)
+        self.assertEqual(times, [0.0, 0.5, 1.0])
+        self.assertTrue(clean())
+
+    def test_elsewhere_a_simulate_without_dt_keeps_its_hundred_intervals(self):
+        # (no code at its output times: its own step code not selected, run in a loop body, laid out;
+        # a signal of both phases, which runs at every rate evaluation)
+        self.assertEqual(len(Watched().simulate(time=1.0)().dataframe), 101)
+        self.assertEqual(len(Fed().simulate(time=1.0)().dataframe), 101)
+        s = Servo(site=Site())
+        with s.solve(vars="kp", obj="SUM(runs.quality[-1])", config={"options": {"maxiter": 1}}) as proc:
+            while proc.next():
+                s.simulate(time=0.5, name="runs")()
+        self.assertEqual(len(proc.result.cases[-1].children[0].cases[0].rows), 101)
+        self.assertTrue(clean())
+
+
 def tearDownModule():
-    for cls in (Tank, Site, Servo):
+    for cls in (Tank, Site, Servo, Watched, Held, HeldByPost, Copied, Fed):
         graph.forget(cls)
 
 

@@ -8,7 +8,7 @@ from engforge.attr_solver import Solver
 from engforge.attr_signals import Signal
 from engforge.attr_slots import Slot
 from engforge.properties import *
-from engforge.problem_context import ProblemExec
+from engforge.problem import Scope
 
 import attrs
 
@@ -93,7 +93,7 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, compstart)  # no signals transfering input
 
         log.warning(f"test signals: {sysstart} {compstart}| {outsys} {outcomp}")
-        with ProblemExec(self.system, {}) as pbx:
+        with Scope(self.system, {}, revert=False) as pbx:  # (it keeps what it changed)
             sysend = self.system.input
             compend = self.system.comp.input
             self.assertEqual(sysend, compend)  # signals should work as defined
@@ -105,8 +105,6 @@ class TestComposition(unittest.TestCase):
             self.assertNotEqual(sysstart, compstart)  # they aren't aligned
             log.info(f"pre-vert: {sysstart} {compstart}")
 
-            # preserve changes
-            pbx.exit_with_state()
 
         # now post signals should be applied
         sysend = self.system.output

@@ -11,9 +11,10 @@ import unittest
 from unittest import mock
 
 from engforge import System, Component, forge, field, Slot, Solver
-from engforge import problem_context
-from engforge.problem_context import CompileCacheError, ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import compiled
+from engforge.problem.compiled import CompileCacheError
+from engforge.problem import Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 from engforge.test.test_lift import Mini
 from engforge.test.test_verbs import Plant, Sizer
@@ -64,15 +65,15 @@ class Binds:
 
     def __enter__(self):
         self.n = 0
-        real = problem_context.bind
+        real = compiled.bind
 
         def counted(*a, **k):
             self.n += 1
             return real(*a, **k)
 
         self._patches = [
-            mock.patch.object(problem_context, "bind", counted),
-            mock.patch.object(problem_context, "VERIFY_JIT", False),
+            mock.patch.object(compiled, "bind", counted),
+            mock.patch.object(compiled, "VERIFY_JIT", False),
         ]
         for p in self._patches:
             p.start()
@@ -187,7 +188,7 @@ class TestKeptBinding(unittest.TestCase):
             gs = sorted(k.result.dataframe["g"].iloc[-1] for k in kids)
             self.assertAlmostEqual(gs[0], 2.0, places=4)
             self.assertAlmostEqual(gs[1], 6.0, places=4)
-            self.assertFalse(ProblemExec.cls_is_active())
+            self.assertFalse(bool(graph.active))
 
     def test_a_member_added_to_a_one_at_a_time_collection_binds_again(self):
         """a signal into a collection fans to every member, wide or not: a new member is another
@@ -210,41 +211,23 @@ class TestKeptBinding(unittest.TestCase):
             h.solve()()
         self.assertEqual(binds.n, 0)  # each kept
         h.dP = 5.0
-        with mock.patch.object(problem_context, "VERIFY_JIT", True):
+        with mock.patch.object(compiled, "VERIFY_JIT", True):
             h.solve()()  # the kept binding is the one the tree gives
         self.assertEqual({k: p.dP for k, p in h.pipes.data.items()}, {"a": 5.0, "b": 5.0, "c": 5.0})
 
     def test_unknowns_added_by_name_bind_each_time(self):
         b = Box(part=Part())
-        with mock.patch.object(problem_context, "VERIFY_JIT", True), Binds() as binds:
+        with mock.patch.object(compiled, "VERIFY_JIT", True), Binds() as binds:
             for _ in range(2):  # (bind declares the added unknowns anew: nothing is kept)
                 b.solve(combos="fit", add_vars={"part.k": {"min": 0.1, "max": 5.0}})()
         self.assertEqual(binds.n, 2)
-
-    def test_a_state_space_parts_lists_changed_bind_again(self):
-        """a state-space part's states, inputs and outputs are its own lists (an instance may
-        change them, which moves no structure): a change of one is another arrangement"""
-        from engforge._testing_components import DynamicSystem, DynamicComponent, TransientSys
-
-        ds = DynamicSystem(comp=DynamicComponent(), trns=TransientSys())
-
-        def run():
-            ds.comp.x, ds.comp.v = 1.0, 0.0
-            with ProblemExec(ds, {}, root=True):
-                pass
-            ds.simulate(dt=0.01, endtime=0.1)()
-
-        with mock.patch.object(problem_context, "VERIFY_JIT", True):
-            run()
-            ds.comp.dynamic_input_vars = ["Fext"]
-            run()  # (verified: the binding taken is the one the tree gives now)
 
     def test_an_option_of_another_type_is_another_selection(self):
         """`both_match` 1 and True compare equal, but the selection tests for True itself"""
 
         def unknowns(box, both):
-            with ProblemExec(box, {"combos": None, "both_match": both}, root=True) as pb:
-                return sorted(pb.sesh._sys_refs["attrs"].get("solver.var") or {})
+            with Scope(box, {"combos": None, "both_match": both}, root=True) as pb:
+                return sorted(pb.root.plan._sys_refs["attrs"].get("solver.var") or {})
 
         b = Box(part=Part())
         unknowns(b, 1)
@@ -258,8 +241,19 @@ class TestKeptBinding(unittest.TestCase):
         b = Box(part=Part())
         fit(b)
         Signal.define("x", "y")
-        with mock.patch.object(problem_context, "VERIFY_JIT", True):
+        with mock.patch.object(compiled, "VERIFY_JIT", True):
             self.assertAlmostEqual(fit(b), 4.0)
+
+    def test_a_system_goes_with_the_bindings_kept_for_it(self):
+        import gc
+        import weakref
+
+        b = Box(part=Part(k=2.0))
+        fit(b)
+        gone = weakref.ref(b)
+        del b
+        gc.collect()
+        self.assertIsNone(gone())
 
     def test_a_kept_binding_that_differs_from_a_new_one_is_caught_when_verified(self):
         b = Box(part=Part(k=2.0))
@@ -270,10 +264,10 @@ class TestKeptBinding(unittest.TestCase):
         kept = b.__dict__["_bindings"][1]
         two, three = list(kept)
         kept[two], kept[three] = kept[three], kept[two]  # each arrangement holds the other's binding
-        with mock.patch.object(problem_context, "VERIFY_JIT", True):
+        with mock.patch.object(compiled, "VERIFY_JIT", True):
             with self.assertRaises(CompileCacheError):
                 fit(b)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 if __name__ == "__main__":

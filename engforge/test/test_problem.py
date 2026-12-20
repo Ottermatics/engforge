@@ -1,6 +1,6 @@
 import unittest
-from engforge.problem_context import *
-from engforge.problem_graph import graph
+from engforge.problem import Scope
+from engforge.problem.graph import graph
 from engforge.system import System, forge
 from engforge._testing_components import *
 import random
@@ -46,76 +46,34 @@ class TestSession(unittest.TestCase):
 
     def test_slide_crank_empty(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"combos": "", "slv_vars": "", "dxdt": None})
-        atx = pbx.ref_attrs
+        pbx = Scope(sm, {"combos": "", "slv_vars": "", "dxdt": None})
+        atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set())
         self.assertEqual(chk(atx, "solver.ineq"), set())
         self.assertEqual(chk(atx, "solver.eq"), set())
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(cons["constraints"], [])
         self.assertEqual(len(cons["bounds"]), len(atx["solver.var"]))
 
     def test_slide_crank_dflt(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"dxdt": None})
-        atx = pbx.ref_attrs
+        pbx = Scope(sm, {"dxdt": None})
+        atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set())
         self.assertEqual(chk(atx, "solver.ineq"), set())
         self.assertEqual(chk(atx, "solver.eq"), set())
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(len(cons["constraints"]), 0)
         self.assertEqual(len(cons["bounds"]), 0)
 
-    def test_slide_crank_dxdt_true(self):
-        sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"dxdt": True})
-        atx = pbx.ref_attrs
-        self.assertEqual(chk(atx, "solver.var"), set())
-        self.assertEqual(chk(atx, "solver.obj"), set())
-        self.assertEqual(chk(atx, "solver.ineq"), set())
-        self.assertEqual(chk(atx, "solver.eq"), set())
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set(("omega", "theta")))
-        self.assertEqual(chk(atx, "dynamics.state"), set(("omega", "theta")))
-        self.assertEqual(chk(atx, "dynamics.input"), set(("Tg",)))
-
-        cons = pbx.constraints
-        self.assertEqual(cons["constraints"], [])
-        self.assertEqual(len(cons["bounds"]), len(atx["solver.var"]))
-
-    def test_slide_crank_dxdt_zero(self):
-        sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"dxdt": 0})
-        atx = pbx.ref_attrs
-        self.assertEqual(chk(atx, "solver.var"), set())
-        self.assertEqual(chk(atx, "solver.obj"), set())
-        self.assertEqual(chk(atx, "solver.ineq"), set())
-        self.assertEqual(chk(atx, "solver.eq"), set())
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set(("omega", "theta")))
-        self.assertEqual(chk(atx, "dynamics.state"), set(("omega", "theta")))
-        self.assertEqual(chk(atx, "dynamics.input"), set(("Tg",)))
-
-        cons = pbx.constraints
-        self.assertEqual(len(cons["constraints"]), 2)
-        self.assertEqual(len(cons["bounds"]), 2)
-
     def test_slide_crank_design(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"combos": "design,cost", "dxdt": None})
-        atx = pbx.ref_attrs
+        pbx = Scope(sm, {"combos": "design,cost", "dxdt": None})
+        atx = pbx.plan.ref_attrs
         self.assertEqual(
             chk(atx, "solver.var"),
             set(("Lo", "Rc", "Ro", "x_offset", "y_offset")),
@@ -126,19 +84,15 @@ class TestSession(unittest.TestCase):
             set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(()))
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(len(cons["constraints"]), 4)
         self.assertEqual(len(cons["bounds"]), 5)
 
     def test_slide_crank_design_one_match(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"combos": "design", "dxdt": None, "both_match": False})
-        atx = pbx.ref_attrs
+        pbx = Scope(sm, {"combos": "design", "dxdt": None, "both_match": False})
+        atx = pbx.plan.ref_attrs
         self.assertEqual(
             chk(atx, "solver.var"),
             set(("Lo", "Rc", "Ro", "x_offset", "y_offset", "X_spring_center")),
@@ -149,19 +103,15 @@ class TestSession(unittest.TestCase):
             set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv", "size")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(("gear_speed_slv", "range_slv")))
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(len(cons["constraints"]), 7)
         self.assertEqual(len(cons["bounds"]), 6)
 
     def test_slide_crank_design_slv_design(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(sm, {"combos": "design", "slv_vars": "*slv", "dxdt": None})
-        atx = pbx.ref_attrs
+        pbx = Scope(sm, {"combos": "design", "slv_vars": "*slv", "dxdt": None})
+        atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set(()))
         self.assertEqual(
@@ -169,18 +119,14 @@ class TestSession(unittest.TestCase):
             set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(()))
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(len(cons["constraints"]), 3)
         self.assertEqual(len(cons["bounds"]), 0)
 
     def test_slide_crank_design_slv(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(
+        pbx = Scope(
             sm,
             {
                 "combos": "design,cost,speed_goal,range_goal",
@@ -189,7 +135,7 @@ class TestSession(unittest.TestCase):
                 "dxdt": None,
             },
         )
-        atx = pbx.ref_attrs
+        atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set(("cost_slv",)))
         self.assertEqual(
@@ -197,18 +143,14 @@ class TestSession(unittest.TestCase):
             set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(("gear_speed_slv", "range_slv")))
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(len(cons["constraints"]), 5)
         self.assertEqual(len(cons["bounds"]), len(atx["solver.var"]))
 
     def test_slide_crank_design_slv_one_match(self):
         sm = SliderCrank(Tg=0)
-        pbx = ProblemExec(
+        pbx = Scope(
             sm,
             {
                 "combos": "design",
@@ -218,7 +160,7 @@ class TestSession(unittest.TestCase):
                 "both_match": False,
             },
         )
-        atx = pbx.ref_attrs
+        atx = pbx.plan.ref_attrs
         self.assertEqual(
             chk(atx, "solver.var"),
             set(("Lo", "Rc", "Ro", "x_offset", "y_offset")),
@@ -229,12 +171,8 @@ class TestSession(unittest.TestCase):
             set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(("gear_speed_slv", "range_slv")))
-        self.assertEqual(chk(atx, "dynamics.output"), set())
-        self.assertEqual(chk(atx, "dynamics.rate"), set())
-        self.assertEqual(chk(atx, "dynamics.state"), set())
-        self.assertEqual(chk(atx, "dynamics.input"), set())
 
-        cons = pbx.constraints
+        cons = pbx.plan.constraints
         self.assertEqual(len(cons["constraints"]), 6)
         self.assertEqual(len(cons["bounds"]), len(atx["solver.var"]))
 
@@ -252,9 +190,7 @@ class TestSession(unittest.TestCase):
 
 class TestContextExits(unittest.TestCase):
     def tearDown(self) -> None:
-        self.assertFalse(
-            hasattr(ProblemExec.class_cache, "session"), msg="not cleaned!"
-        )
+        self.assertEqual(graph.active, [], msg="not cleaned!")
 
     def test_error_exit(self):
         tst = SimpleContext()
@@ -263,126 +199,51 @@ class TestContextExits(unittest.TestCase):
             pass
 
         with self.assertRaises(TestError):  # we should get an error
-            with ProblemExec(tst) as pb1:
+            with Scope(tst) as pb1:
                 tst.set_rand()
-                with ProblemExec(tst, level_name="2") as pb2:
+                with Scope(tst) as pb2:
                     tst.set_rand()
-                    with ProblemExec(tst) as pb3:
+                    with Scope(tst) as pb3:
                         tst.set_rand()
                         raise TestError(
                             "pocket-sand"
                         )  # TODO: INSERT KING OF THE HILL REFERENCE
-        self.assertFalse(hasattr(ProblemExec.class_cache, "session"))
+        self.assertEqual(graph.active, [])
 
     def test_context_singularity(self):
         tst = SimpleContext()
 
-        with ProblemExec(tst) as pb1:
+        with Scope(tst) as pb1:
             self.assertIs(pb1, graph.innermost(tst))
             self.assertTrue(pb1.entered)
             self.assertFalse(pb1.exited)
-            with ProblemExec(tst, level_name="2") as pb2:
+            with Scope(tst) as pb2:
                 self.assertIs(pb1, pb2)
                 self.assertTrue(pb1.entered)
                 self.assertFalse(pb1.exited)
-                with ProblemExec(tst) as pb3:
+                with Scope(tst) as pb3:
                     self.assertIs(pb1, pb3)
                     self.assertTrue(pb3.entered)
                     self.assertFalse(pb3.exited)
-                    pb3.exit_to_level("top", revert=True)
-                    raise Exception("Wrong Level")
-                raise Exception("Wrong Level")
-            raise Exception("Wrong Level")
         self.assertIsNone(graph.innermost(tst))
         self.assertTrue(pb1.entered)
         self.assertTrue(pb1.exited)
 
-    def test_exit_top(self):
-        tst = SimpleContext()
-
-        with ProblemExec(tst) as pb1:
-            tst.set_rand()
-            with ProblemExec(tst, level_name="2") as pb2:
-                tst.set_rand()
-                with ProblemExec(tst) as pb3:
-                    tst.set_rand()
-                    pb3.exit_to_level("top", revert=True)
-                    raise Exception("Wrong Level")
-                raise Exception("Wrong Level")
-            raise Exception("Wrong Level")
-        self.assertEqual(tst.one, 1)
-        self.assertEqual(tst.two, 2)
-
-    def test_exit_top_with_state(self):
-        tst = SimpleContext()
-
-        with ProblemExec(tst, level_name="super") as pb1:
-            tst.set_rand()
-            with ProblemExec(tst, level_name="2") as pb2:
-                tst.set_rand()
-                with ProblemExec(tst) as pb3:
-                    tst.set_rand()
-                    final_one = tst.one
-                    final_two = tst.two
-                    pb3.exit_to_level("top", revert=False)
-                    raise Exception("Wrong Level")
-                raise Exception("Wrong Level")
-            raise Exception("Wrong Level")
-        self.assertEqual(tst.one, final_one)
-        self.assertEqual(tst.two, final_two)
-
-    def test_exit_2_with_state(self):
-        tst = SimpleContext()
-
-        with ProblemExec(tst) as pb1:
-            tst.set_rand()
-            with ProblemExec(tst, level_name="2") as pb2:
-                tst.set_rand()
-                with ProblemExec(tst) as pb3:
-                    tst.set_rand()
-                    final_one = tst.one
-                    final_two = tst.two
-                    pb3.exit_to_level("2", revert=False)
-                    raise Exception("Wrong Level")
-            self.assertEqual(tst.one, final_one)
-            self.assertEqual(tst.two, final_two)
-        self.assertEqual(tst.one, 1)
-        self.assertEqual(tst.two, 2)
-
-    def test_exit_2_wo_state(self):
-        tst = SimpleContext()
-        with ProblemExec(tst) as pb1:
-            tst.set_rand()
-            final_one = tst.one
-            final_two = tst.two
-            with ProblemExec(tst, level_name="2") as pb2:
-                tst.set_rand()
-                with ProblemExec(tst) as pb3:
-                    tst.set_rand()
-                    pb3.exit_to_level("2", revert=True)
-                    raise Exception("Wrong Level")
-            self.assertEqual(tst.one, final_one)
-            self.assertEqual(tst.two, final_two)
-        self.assertEqual(tst.one, 1)
-        self.assertEqual(tst.two, 2)
-
     def test_exit_with_state(self):
         tst = SimpleContext()
 
-        with ProblemExec(tst) as pb1:
+        with Scope(tst) as pb1:
             tst.set_rand()
             mid_one = tst.one
             mid_two = tst.two
-            with ProblemExec(tst, level_name="2") as pb2:
+            with Scope(tst) as pb2:
                 tst.set_rand()
                 final_one = tst.one
                 final_two = tst.two
-                with ProblemExec(tst) as pb3:
+                with Scope(tst, revert=False) as pb3:  # (it keeps what it changed)
                     tst.set_rand()
                     final_one = tst.one
                     final_two = tst.two
-                    pb3.exit_with_state()
-                    raise Exception("Wrong Level")
                 self.assertEqual(tst.one, final_one)
                 self.assertEqual(tst.two, final_two)
             self.assertEqual(tst.one, mid_one)
@@ -393,19 +254,16 @@ class TestContextExits(unittest.TestCase):
     def test_exit_and_revert(self):
         tst = SimpleContext()
 
-        with ProblemExec(tst) as pb1:
+        with Scope(tst) as pb1:
             tst.set_rand()
             mid_one = tst.one
             mid_two = tst.two
-            with ProblemExec(tst, level_name="2") as pb2:
+            with Scope(tst) as pb2:
                 tst.set_rand()
                 final_one = tst.one
                 final_two = tst.two
-                with ProblemExec(tst) as pb3:
+                with Scope(tst) as pb3:  # (a block puts back what it changed)
                     tst.set_rand()
-
-                    pb3.exit_and_revert()
-                    raise Exception("Wrong Level")
                 self.assertEqual(tst.one, final_one)
                 self.assertEqual(tst.two, final_two)
             self.assertEqual(tst.one, mid_one)

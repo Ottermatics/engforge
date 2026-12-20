@@ -10,7 +10,6 @@ from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
 from engforge.typing import Options
-from engforge._testing_components import DynamicComponent
 
 
 @forge
@@ -43,17 +42,6 @@ class NoRoot(System):
     @system_property
     def r(self) -> float:
         return self.x**2 + 1.0
-
-
-@forge
-class Gauge(Component):
-    offset: float = field(default=0.0)
-
-
-@forge
-class DynRig(System):
-    comp = Slot.define(DynamicComponent)
-    gauge = Slot.define(Gauge)
 
 
 @forge
@@ -127,13 +115,6 @@ class Feed(System):
     obj = Solver.objective("probe.miss", combos="default", kind="min")
 
 
-def x_end(**inputs):
-    """comp.x at t = 5 for each point of a swept DynRig transient"""
-    rig = DynRig(comp=DynamicComponent(), gauge=Gauge())
-    res = rig.simulate(dt=0.01, endtime=5.0, **inputs)()
-    return [float(case.dataframe["comp.x"].iloc[-1]) for case in res.cases]
-
-
 class TestPinned(unittest.TestCase):
     def test_transient_with_a_solve_at_every_step(self):
         f = Follower()
@@ -163,11 +144,6 @@ class TestPinned(unittest.TestCase):
         self.assertEqual(row["x"], out["Xans"]["x"])  # the failed answer is on record
         self.assertFalse(row["converged"])
         self.assertEqual(n.x, 0.5)
-
-    def test_dynamic_parameter_sweep(self):
-        lo, hi = x_end(**{"comp.K": [10.0, 400.0]})
-        self.assertAlmostEqual(lo, 0.495631, places=5)
-        self.assertAlmostEqual(hi, 0.081444, places=5)
 
 
 @forge
@@ -219,11 +195,6 @@ class TestDefects(unittest.TestCase):
         self.assertEqual(s.level, 1.0)
         s.mode = "high"
         self.assertEqual(s.level, 2.0)
-
-    def test_dynamic_parameter_followed_by_another_input(self):
-        lo, hi = x_end(**{"comp.K,gauge.offset": [(10.0, 1.0), (400.0, 2.0)]})
-        self.assertAlmostEqual(lo, 0.495631, places=5)
-        self.assertAlmostEqual(hi, 0.081444, places=5)
 
     def test_recorded_row_is_the_answer(self):
         f = Feed(probe=Probe())

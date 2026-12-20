@@ -10,7 +10,7 @@ import unittest
 from engforge import System, Component, forge, field, Slot, Time
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
-from engforge.problem_graph import graph
+from engforge.problem.graph import graph
 
 CALLS = {}
 

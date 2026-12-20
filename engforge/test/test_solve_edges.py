@@ -3,14 +3,15 @@ at its optimum is large is converged; a candidate the model cannot evaluate is s
 a start it cannot evaluate raises the model's error; the engine's refusal inside it stops the solve
 rather than being stepped around."""
 
+import contextlib
 import unittest
 import warnings
 
 import numpy as np
 
 from engforge import System, forge, field, Solver
-from engforge.problem_context import IllegalArgument, ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import IllegalArgument, Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -129,11 +130,43 @@ class TestOneUnknown(unittest.TestCase):
     def test_a_start_the_model_cannot_evaluate_raises_its_error(self):
         with self.assertRaises(ValueError):  # (the start is read first, as every candidate is)
             solved(case="domain", x=1.0)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_the_engines_refusal_stops_the_solve(self):
         with self.assertRaises(IllegalArgument):
             solved(case="refused", x=5.0)
+
+
+@contextlib.contextmanager
+def debug_level():
+    """every logging unit at level 10 (debug) for the block, writing nothing"""
+    import logging
+
+    from engforge.logging import LoggingMixin, change_all_log_levels
+
+    was = LoggingMixin.log_level
+    change_all_log_levels(10)
+    logging.disable(logging.CRITICAL)
+    try:
+        yield
+    finally:
+        logging.disable(logging.NOTSET)
+        change_all_log_levels(was)
+
+
+class TestAtEveryLogLevel(unittest.TestCase):
+    """the model's error and the engine's refusal stop a solve whatever the log level"""
+
+    def test_a_start_the_model_cannot_evaluate_raises_its_error_at_debug_level(self):
+        with debug_level():
+            with self.assertRaises(ValueError):
+                solved(case="domain", x=1.0)
+        self.assertFalse(bool(graph.active))
+
+    def test_the_engines_refusal_stops_the_solve_at_debug_level(self):
+        with debug_level():
+            with self.assertRaises(IllegalArgument):
+                solved(case="refused", x=5.0)
 
 
 if __name__ == "__main__":

@@ -4,20 +4,12 @@ transient marches along."""
 import unittest
 
 import numpy as np
-import pandas as pd
 
 from engforge import System, Component, forge, field, Slot, Time, Dim
-from engforge.problem_context import IllegalArgument
+from engforge.problem import IllegalArgument
 from engforge.properties import system_property
-from engforge._testing_components import DynamicComponent, DynamicSystem
 
 YEARS = Dim.define_axis("years_integrator_test", units="yr")
-
-
-def _spring(**kw):
-    return DynamicSystem(comp=DynamicComponent(), x=1.0, Force=5.0).simulate(
-        0.01, 1.0, run_solver=False, **kw
-    )().dataframe
 
 
 @forge
@@ -91,47 +83,16 @@ class Fund(System):
 
 
 class TestIntegratorChoice(unittest.TestCase):
-    def test_default_is_unchanged(self):
-        # default is RK45: the two in-tree paths are identical (the auto-generated instance name
-        # differs between builds, so compare numeric columns), AND the default march's end state
-        # matches the trajectory measured on 5afb015 before the split (a real baseline pin)
-        a, b = _spring(), _spring(integrator="RK45")
-        num = [c for c in a.columns if a[c].dtype.kind in "fiu"]
-        pd.testing.assert_frame_equal(
-            a[num].reset_index(drop=True), b[num].reset_index(drop=True)
-        )
-        final = a.iloc[-1]
-        reference_5afb015 = {
-            "time": 1.0,
-            "x": 0.9286319994705707,
-            "v": -0.1380338807589372,
-            "comp.x": 0.9752158883624981,
-            "comp.v": -0.04914624622162324,
-        }
-        for key, want in reference_5afb015.items():
-            self.assertAlmostEqual(float(final[key]), want, places=9, msg=key)
-
-    def test_radau_matches_rk45(self):
-        a, b = _spring(integrator="RK45"), _spring(integrator="Radau")
-        for col in ("x", "v", "comp.x", "comp.v"):
-            np.testing.assert_allclose(b[col], a[col], atol=1e-4, err_msg=col)
-
-    def test_dict_form(self):
-        a = _spring()
-        b = _spring(integrator={"method": "DOP853", "rtol": 1e-9, "atol": 1e-12})
-        np.testing.assert_allclose(b["comp.x"], a["comp.x"], atol=1e-4)
 
     def test_unknown_integrator_refused(self):
         with self.assertRaises(IllegalArgument) as cm:
-            DynamicSystem(comp=DynamicComponent()).simulate(0.1, 1.0, integrator="Euler99")
+            StiffPair().simulate(0.1, 1.0, integrator="Euler99")
         self.assertIn("Radau", str(cm.exception))
 
     def test_unknown_dict_option_refused(self):
         # a typo'd stepper option is rejected at build, not silently dropped (scipy only warns)
         with self.assertRaises(IllegalArgument) as cm:
-            DynamicSystem(comp=DynamicComponent()).simulate(
-                0.1, 1.0, integrator={"method": "RK45", "rtl": 1e-9}
-            )
+            StiffPair().simulate(0.1, 1.0, integrator={"method": "RK45", "rtl": 1e-9})
         self.assertIn("rtl", str(cm.exception))
 
     def test_stiff_model_needs_fewer_rate_evaluations_with_radau(self):

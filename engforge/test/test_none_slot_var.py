@@ -8,7 +8,7 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot
 from engforge.attr_solver import Solver
-from engforge.problem_context import ProblemExec, IllegalArgument
+from engforge.problem import Scope, IllegalArgument
 from engforge.properties import system_property
 
 
@@ -43,8 +43,8 @@ class TestNoneSlotVar(unittest.TestCase):
         h = Host(leg=None)  # empty slot
         h.solve(combos="s")()  # must not raise
         # var dropped: not in the problem
-        with ProblemExec(h, {"combos": "s"}) as px:
-            self.assertNotIn("leg.x", px.sesh.all_problem_vars)
+        with Scope(h, {"combos": "s"}) as px:
+            self.assertNotIn("leg.x", px.root.all_problem_vars)
 
     def test_error_raises_at_establishment(self):
         Host = make("error")
@@ -55,9 +55,9 @@ class TestNoneSlotVar(unittest.TestCase):
     def test_filled_slot_solves_normally(self):
         Host = make("warn")
         h = Host(leg=Leg())  # slot present → var is live, no missing warning
-        with ProblemExec(h, {"combos": "s"}) as px:
-            self.assertIn("leg.x", px.sesh.all_problem_vars)
-            self.assertEqual(px.sesh._sys_refs.get("missing", {}), {})
+        with Scope(h, {"combos": "s"}) as px:
+            self.assertIn("leg.x", px.root.all_problem_vars)
+            self.assertEqual(px.root.plan._sys_refs.get("missing", {}), {})
 
 
 if __name__ == "__main__":

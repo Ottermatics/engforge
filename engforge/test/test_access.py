@@ -16,8 +16,8 @@ from unittest import mock
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
-from engforge.problem_graph import graph, SchemaError
-from engforge.problem_context import IllegalArgument, ProblemExec
+from engforge.problem.graph import graph, SchemaError
+from engforge.problem import IllegalArgument, Scope
 from engforge import access
 from engforge.access import AccessMap, MapWarning, Row, Refusal, addresses, mapping, row_of, reach, REASONS
 
@@ -948,15 +948,18 @@ class TestMapping(unittest.TestCase):
             with self.assertRaises(Exception):
                 Fails().eval()()
             self.assertEqual(graph._marks, [])
-            for step in Copier().eval(a=[1.0, 2.0, 3.0]):
-                break
+            with self.assertRaises(IllegalArgument):  # (a loop left at a step: refused, all put back)
+                with Copier().eval(a=[1.0, 2.0, 3.0]) as proc:
+                    while proc.next():
+                        break
             self.assertEqual(graph._marks, [])
             c = Copier()
-            for step in c.eval(a=[1.0, 2.0]):
-                c.b = 9.0
-                self.assertEqual(graph._marks[-1].kind, "body")  # the loop body is a context's mark
+            with c.eval(a=[1.0, 2.0]) as proc:
+                while proc.next():
+                    c.b = 9.0
+                    self.assertEqual(graph._marks[-1].kind, "body")  # the loop body is a context's mark
             self.assertEqual(graph._marks, [])
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_property_type_made_while_mapping_is_tallied(self):
         def late_get(self, obj, objtype=None):
@@ -1356,7 +1359,7 @@ class TestTheClassAlert(unittest.TestCase):
                     warnings.simplefilter("error", MapWarning)
                     with self.assertRaises(MapWarning):
                         Strict().eval()()
-            self.assertFalse(ProblemExec.cls_is_active())
+            self.assertFalse(bool(graph.active))
         finally:
             graph.forget(Strict)
 

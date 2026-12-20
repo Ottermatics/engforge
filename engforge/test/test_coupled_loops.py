@@ -15,8 +15,8 @@ import warnings
 import numpy as np
 
 from engforge import System, Component, forge, field, Signal, Slot, Solver
-from engforge.problem_context import IllegalArgument, ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import IllegalArgument, Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -307,6 +307,25 @@ class Margin(Late):
 
 
 @forge
+class Brink(System):
+    """a <- b / 2 + 1, b <- a toward 2, where b has no value past 1.99: a member of the loop turns
+    NaN after changing as a number, as a loop leaving a function's domain does"""
+
+    a: float = field(default=0.0)
+    b: float = field(default=0.0)
+    to_a = Signal.define("a", "fa")
+    to_b = Signal.define("b", "fb")
+
+    @system_property
+    def fa(self) -> float:
+        return 0.5 * self.b + 1.0
+
+    @system_property
+    def fb(self) -> float:
+        return 1.0 * self.a if self.a <= 1.99 else float("nan")
+
+
+@forge
 class Gap(Late):
     """and a margin that has no value past the threshold: held as None there"""
 
@@ -524,7 +543,7 @@ class Arrays(System):
 
 def tearDownModule():
     for cls in (Loop, Gauge, Two, Chain, Big, Counter, Grow, Ratchet, Offset, Phasor, Phasors, Strained,
-                Late, Margin, Gap, Spiral, Triangle, Gated, Twin, Twins, Beside, Zig, Root, Drift, Rotations, Side,
+                Late, Margin, Gap, Brink, Spiral, Triangle, Gated, Twin, Twins, Beside, Zig, Root, Drift, Rotations, Side,
                 Arrays):
         graph.forget(cls)
 
@@ -561,7 +580,7 @@ class TestCoupledLoops(unittest.TestCase):
     def test_a_loop_drifting_by_a_hair_a_pass_raises(self):
         with self.assertRaises(IllegalArgument):
             settled(Loop(a=300.0, b=300.0, k=1.0, d=1e-7))  # (no fixed point: + 1e-7 every pass)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_loop_creeping_by_a_few_ulps_a_pass_raises(self):
         with self.assertRaises(IllegalArgument):
@@ -582,7 +601,7 @@ class TestCoupledLoops(unittest.TestCase):
     def test_a_loop_growing_without_bound_raises(self):
         with self.assertRaises(IllegalArgument):
             settled(Loop(k=1e10, d=1.0))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_procedure_that_never_repeats_raises(self):
         with self.assertRaises(IllegalArgument):
@@ -606,7 +625,7 @@ class TestCoupledLoops(unittest.TestCase):
     def test_a_drift_hidden_in_a_back_and_forth_raises(self):
         with self.assertRaises(IllegalArgument):
             settled(Ratchet())
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_value_dithering_near_zero_at_a_large_terms_round_off_raises(self):
         # (its dither is the round-off of the 300 it is computed through, a quarter of itself: the
@@ -637,8 +656,15 @@ class TestCoupledLoops(unittest.TestCase):
 
     def test_a_number_turned_nan_as_it_changed_raises(self):
         with self.assertRaises(IllegalArgument) as caught:  # (as a loop leaving a function's domain does)
-            settled(Margin())
+            settled(Brink())
         self.assertIn("None", str(caught.exception))  # (the way out: a value with no meaning there)
+
+    def test_a_value_fed_by_a_loop_and_nan_at_its_fixed_point_is_the_models(self):
+        # the margin is no member of the loop: it is computed once the loop rests, and its NaN there
+        # is its first value
+        system = settled(Margin())
+        self.assertEqual((system.a, system.r), (2.0, "high"))
+        self.assertTrue(system.q != system.q)
 
     def test_a_value_with_no_meaning_past_a_threshold_held_as_none_settles(self):
         system = settled(Gap())
@@ -657,13 +683,13 @@ class TestCoupledLoops(unittest.TestCase):
             with self.subTest(**inputs):
                 with self.assertRaises(IllegalArgument):
                     settled(Gated(**inputs))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_creep_beside_a_cycle_of_a_part_of_the_same_name_raises(self):
         twins = Twins(A=Twin(name="twin", mode="creep"), B=Twin(name="twin", x=1.0 + 2.0**-52))
         with self.assertRaises(IllegalArgument):
             settled(twins)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_slowly_turning_loop_ending_in_a_long_cycle_of_its_last_bits_settles_within_a_tolerance(self):
         r, th = 0.998, 2.0 * math.pi / 200.0
@@ -725,7 +751,7 @@ class TestTheStrictRule(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("settle_tol", message)  # (the way out)
         self.assertIn("by up to", message)  # (how much they still move)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_stated_tolerance_accepts_the_last_bits(self):
         a = settled(Loop(k=-0.99, d=1.0), settle_tol=1e-12).a

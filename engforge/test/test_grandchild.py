@@ -13,8 +13,8 @@ import warnings
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.access import MapWarning
-from engforge.problem_context import IllegalArgument, ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import IllegalArgument, Problem, Scope
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -109,7 +109,7 @@ class TestGrandchildCondition(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("'sub'", message)
         self.assertIn("revert=False", message)
-        self.assertFalse(ProblemExec.cls_is_active())  # nothing is left open
+        self.assertFalse(bool(graph.active))  # nothing is left open
 
     def test_a_kept_grandchild_condition_reaches_each_mid(self):
         m, mids = self._run_grandchild(CONDS, revert=False)
@@ -142,14 +142,14 @@ class TestDeclaredReads(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("'sub'", message)
         self.assertIn("revert=False", message)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_declared_equation_reading_a_reverting_childs_input_stops_the_run(self):
         m = Declared()
         with self.assertRaises(IllegalArgument):
             with m.solve(combos="eq") as pb:
                 pb.eval(c=3.0, name="sub")
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_kept_childs_input_reaches_the_declared_objective(self):
         m = Declared()
@@ -445,6 +445,20 @@ class Reads(System):
 
 
 @forge
+class OpensAndGives(System):
+    """step code opens a problem and gives it from inside its own block"""
+
+    a: float = field(default=1.0)
+    got: float = field(default=0.0)
+
+    @Solver.procedure(mode="each", combos="open")
+    def runs(self):
+        with self.eval(a=2.0, combos="none") as p:
+            res = yield p  # (given while it is open: the step runs its points there)
+        self.got = float(len(res.dataframe)) + 10.0
+
+
+@forge
 class Remakes(Reads):
     """step code puts a new Part in the slot at every step"""
 
@@ -501,7 +515,7 @@ class TestNoFalseStop(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             with pb as again:
                 again.eval(c=3.0, name="sub")
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 class TestAssumedRead(unittest.TestCase):
@@ -518,7 +532,7 @@ class TestAssumedRead(unittest.TestCase):
         self.assertIn("'sub'", message)
         self.assertIn("revert=False", message)
         self.assertIn("reads=", message)  # (what states what the reader reads)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)  # nothing is put on the class
 
     def test_a_reader_the_map_cannot_follow_stops_even_where_it_reads_no_input(self):
@@ -527,7 +541,7 @@ class TestAssumedRead(unittest.TestCase):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c=3.0, name="sub")
         self.assertIn("reads=", str(caught.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_statement_of_what_the_reader_reads_lets_it_run(self):
         m = StatedReader()
@@ -554,7 +568,7 @@ class TestAssumedRead(unittest.TestCase):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c=3.0, name="sub")
                 pb.eval(e=0.5, name="b", combos="wr")  # writes c = 5 at its step, puts it back
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
 
     def test_a_subclass_is_armed_whatever_is_armed_on_its_base(self):
@@ -573,7 +587,7 @@ class TestAssumedRead(unittest.TestCase):
                 pb.eval(c=3.0, name="sub")
                 with pb.solve(name="mid", vars="g", obj="qm", combos="mid") as mid:
                     mid.eval(c=1.0, name="gc")  # (the value c holds: no write)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
 
     def test_the_loop_body_setting_the_value_the_field_holds_stops_the_run(self):
@@ -582,9 +596,10 @@ class TestAssumedRead(unittest.TestCase):
         pb = m.solve(vars="d", obj="q", combos="opt")
         pb.eval(c=5.0, name="sub")
         with self.assertRaises(IllegalArgument):
-            for step in pb:
-                m.c = 3.0
-        self.assertFalse(ProblemExec.cls_is_active())
+            with pb:
+                while pb.next():
+                    m.c = 3.0
+        self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
 
     def test_a_pre_procedure_setting_the_value_the_field_holds_stops_the_run(self):
@@ -593,7 +608,7 @@ class TestAssumedRead(unittest.TestCase):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c=5.0, name="sub")
                 pb.eval(e=0.75, name="keep", revert=False)  # (the settle after it runs setc again)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
 
     def test_a_procedure_passing_the_put_back_value_on_stops_the_run(self):
@@ -602,7 +617,7 @@ class TestAssumedRead(unittest.TestCase):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c=5.0, name="sub")
                 pb.eval(e=0.75, name="keep", revert=False)  # (the settle after it runs clamp again)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
 
     def test_the_steps_own_value_put_back_is_no_trap(self):
@@ -622,7 +637,7 @@ class TestWhichInputs(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c2=3.0, name="sub")  # (written to c)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_problem_given_an_alias_of_the_field_owns_it(self):
         m = Aliased()
@@ -635,7 +650,7 @@ class TestWhichInputs(unittest.TestCase):
         with self.assertRaises(IllegalArgument):  # (at the second point c is the put-back value)
             with m.solve(vars="d", obj="q", combos="opt", sequence=[{"c": 2.0}, {"e": 0.7}], carry=False) as pb:
                 pb.eval(c=3.0, name="sub")
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_sequence_input_the_first_row_sets_carries_as_the_problems_own(self):
         m = Followed()
@@ -654,14 +669,14 @@ class TestWhichInputs(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             with m.solve(vars="d", obj="q", combos="opt"):
                 pass
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_child_given_an_alias_by_its_own_signals_stops_the_run(self):
         m = AliasedInChild()
         with self.assertRaises(IllegalArgument):  # (the child writes c: its signal is on in it)
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c2=3.0, name="sub")
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_an_alias_given_to_the_child_of_the_problems_own_quantity_runs(self):
         m = Chained()
@@ -691,8 +706,9 @@ class TestWhichInputs(unittest.TestCase):
         m = Followed()
         pb = m.solve(vars="d", obj="q", combos="opt")
         pb.eval(c=3.0, name="sub")
-        for step in pb:
-            m.c = 2.0
+        with pb:
+            while pb.next():
+                m.c = 2.0
         self.assertAlmostEqual(m.d, 8.0, places=4)
 
     def test_a_kept_child_before_a_reverting_one_keeps_its_value(self):
@@ -712,8 +728,9 @@ class TestWhichInputs(unittest.TestCase):
         pb.eval(c=3.0, name="sub")
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
-            for step in pb:
-                m.c = 7.0
+            with pb:
+                while pb.next():
+                    m.c = 7.0
         self.assertAlmostEqual(m.d, 28.0, places=4)
         self.assertEqual(trap_warnings(seen), [])
 
@@ -759,8 +776,9 @@ class TestThroughAnIntegrator(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as caught:
             with m.solve(vars="d", obj="qh", combos="opt") as pb:
                 pb.simulate(dt=0.25, endtime=1.0, name="sim", k=2.0)
-        self.assertIn("'sim'", str(caught.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        # (the answer reads h, which sim marches and puts back: the transient rule refuses it first)
+        self.assertIn("sim.qh", str(caught.exception))
+        self.assertFalse(bool(graph.active))
 
     def test_a_reverting_eval_given_an_input_of_a_rate_runs_where_nothing_marches(self):
         t = Tank()
@@ -786,7 +804,7 @@ class TestHowTheAnswerReads(unittest.TestCase):
     def assertStops(self, child, **solve):
         with self.assertRaises(IllegalArgument):
             self._run(child, **solve)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_through_an_expression(self):
         self.assertStops({"c": 3.0}, zeros="d - c")
@@ -819,7 +837,7 @@ class TestHowTheAnswerReads(unittest.TestCase):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 with pb.eval(e=1.0, name="mid") as mid:
                     mid.eval(c=3.0, name="sub", revert=False)
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_kept_child_reads_its_value(self):
         self.assertAlmostEqual(self._run({"c": 3.0}, keep=True, obj="qc").d, 12.0, places=4)
@@ -841,11 +859,34 @@ class TestRecords(unittest.TestCase):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             with m.solve(vars="d", obj="q", combos="opt", e=[0.0, 1.0]) as pb:
+                run = pb._open  # (the records are the run's: kept on its root)
                 pb.eval(**{"k.c": 3.0}, name="sub")
         self.assertAlmostEqual(m.d, 4.0, places=4)
-        self.assertEqual(dict(pb._lost), {})
-        self.assertLessEqual(len(pb._wrote), 2)  # (its unknown, and its input)
+        self.assertEqual(dict(run._lost), {})
+        self.assertLessEqual(len(run._wrote), 2)  # (its unknown, and its input)
         self.assertLessEqual(len(trap_warnings(seen)), 1)  # (one field to the reader, step after step)
+
+    def test_a_problem_keeps_no_record_of_its_runs(self):
+        """what a run wrote, put back and whether it marched are the run's (its root's): the step
+        that ran it reads them as it ends, and the problem keeps none of them"""
+        m = Reads(k=Part())
+        with m.solve(vars="d", obj="qc", combos="opt") as pb:
+            kept = pb.eval(c=3.0, name="keep", revert=False)
+            gone = pb.eval(e=1.0, name="gone")
+        self.assertAlmostEqual(m.d, 12.0, places=4)
+        for problem in (pb, kept, gone):
+            for name in ("_wrote", "_lost", "_limits", "_marched"):
+                self.assertNotIn(name, vars(problem), name)
+        self.assertFalse(hasattr(Problem, "_marched"))
+        self.assertIsNone(kept._watched)  # (no step runs it now)
+
+    def test_a_problem_given_while_it_is_open_runs_there(self):
+        """step code may open a problem and give it from inside its own block: the step runs its
+        points in that open run, then reads the run as it reads any child's"""
+        y = OpensAndGives()
+        y.eval(combos="open", revert=False)()
+        self.assertEqual((y.a, y.got), (1.0, 11.0))  # (its input put back; one row read)
+        self.assertEqual((graph.open_problems, graph.active), ([], []))
 
     def test_a_reverting_middle_run_still_hands_up_what_its_child_wrote(self):
         m = Reads(k=Part())
@@ -853,7 +894,7 @@ class TestRecords(unittest.TestCase):
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 with pb.eval(e=1.0, name="mid") as mid:
                     mid.eval(c=3.0, name="sub")
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 if __name__ == "__main__":

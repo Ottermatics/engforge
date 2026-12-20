@@ -1,167 +1,11 @@
-from engforge.binding import bind
 import unittest
 from engforge._testing_components import *
-from engforge.problem_context import ProblemExec
+from engforge.problem import Scope
 import itertools
 
 
 indep = "*x,*y,*z"
 indep_l = indep.split(",")
-
-
-class SolverRefSelection(unittest.TestCase):
-    def setUp(self) -> None:
-        self.sc = CubeSystem()
-
-    def test_comps_solver_act(self):
-        inv = "ineq_cost,ineq_length,min_len" + "," + indep
-        acts = ["*costA", "*lenA"]
-        for act in [True, False]:
-            for cmb in [inv, inv.split(",")]:
-                extra = dict(
-                    combos=cmb,
-                    slv_vars="*",
-                    activate=acts if act else None,
-                    only_active=act,
-                )
-                info = bind(self.sc, extra).solver["attrs"]
-                ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
-                self.assertEqual(set(info["solver.var"]), ans)
-                self.assertEqual(set(info["dynamics.state"]), ans)
-                self.assertEqual(set(info["dynamics.rate"]), ans)
-
-                empt = ["solver.eq", "solver.obj", "time", "slot", "signal"]
-                for emp in empt:
-                    self.assertEqual(info[emp], {})
-
-                if act:
-                    ineq = {"comp.lenA", "comp.costA", "costA", "lenA"}
-                    self.assertEqual(set(info["solver.ineq"]), ineq)
-
-    def test_comps_solver_obj(self):
-        inv = "obj_size,ineq_cost,ineq_length,min_len" + "," + indep
-        acts = ["*costA", "*lenA"]
-        aacts = ["*costA", "*lenA", "*size"]
-        for act in [True, False]:
-            for cmb in [inv, inv.split(",")]:
-                actv = acts if act else aacts
-                extra = dict(combos=cmb, slv_vars="*", activate=actv, only_active=True)
-                info = bind(self.sc, extra).solver["attrs"]
-                ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
-                self.assertEqual(set(info["solver.var"]), ans)
-                self.assertEqual(set(info["dynamics.state"]), ans)
-                self.assertEqual(set(info["dynamics.rate"]), ans)
-
-                ineq = {"comp.lenA", "comp.costA", "costA", "lenA"}
-                self.assertEqual(set(info["solver.ineq"]), ineq)
-
-                empt = ["solver.eq", "time", "slot", "signal"]
-                for emp in empt:
-                    self.assertEqual(info[emp], {})
-
-                if not act:
-                    obj = {"size", "comp.size"}
-                    self.assertEqual(set(info["solver.obj"]), obj)
-                else:
-                    self.assertEqual(set(info["solver.obj"]), set())
-
-    def test_sys_solver(self):
-        # test combos
-        inv = "volume,height,min_len,total_*" + "," + indep
-        for act in [True, False]:
-            for cmb in [inv, inv.split(",")]:
-                extra = dict(
-                    combos=cmb,
-                    slv_vars=indep + ",hght,obj,*sys*",
-                    activate=[],
-                    only_active=act,
-                )
-                info = bind(self.sc, extra).solver["attrs"]
-                ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
-                self.assertEqual(set(info["solver.var"]), ans)
-                self.assertEqual(set(info["dynamics.state"]), ans)
-                self.assertEqual(set(info["dynamics.rate"]), ans)
-
-                obj = {"hght", "obj"}
-                self.assertEqual(set(info["solver.obj"]), obj)
-                ineq = {"sys_budget", "sys_length"}
-                self.assertEqual(set(info["solver.ineq"]), ineq)
-
-                empt = ["solver.eq", "time", "slot", "signal"]
-                for emp in empt:
-                    self.assertEqual(info[emp], {})
-
-    def test_xyz_var_only(self):
-        """only xyz via vars"""
-        inv = indep
-        for act in [True, False]:
-            for cmb in [inv, inv.split(",")]:
-                extra = dict(combos=None, slv_vars=cmb, only_active=act)
-                info = bind(self.sc, extra).solver["attrs"]
-                ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
-                self.assertEqual(set(info["solver.var"]), ans)
-                self.assertEqual(set(info["dynamics.state"]), ans)
-                self.assertEqual(set(info["dynamics.rate"]), ans)
-
-                empt = [
-                    "solver.eq",
-                    "solver.ineq",
-                    "solver.obj",
-                    "time",
-                    "slot",
-                    "signal",
-                ]
-                for emp in empt:
-                    self.assertEqual(info[emp], {})
-
-    def test_xyz_combo_only(self):
-        """only xyz via combos"""
-        inv = "x,y,z"
-        for act in [True, False]:
-            for cmb in [inv, inv.split(",")]:
-                extra = dict(combos=None, slv_vars=indep, only_active=act)
-                info = bind(self.sc, extra).solver["attrs"]
-                ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
-                self.assertEqual(set(info["solver.var"]), ans)
-                self.assertEqual(set(info["dynamics.state"]), ans)
-                self.assertEqual(set(info["dynamics.rate"]), ans)
-
-                empt = [
-                    "solver.eq",
-                    "solver.ineq",
-                    "solver.obj",
-                    "time",
-                    "slot",
-                    "signal",
-                ]
-                for emp in empt:
-                    self.assertEqual(info[emp], {})
-
-    def test_xyz_act_nocombo(self):
-        """activated aren't included because no combos are given"""
-        extra = dict(
-            combos=None,
-            slv_vars=indep,
-            activate=["*costA", "*lenA", "*size"],
-            only_active=True,
-        )
-
-        info = bind(self.sc, extra).solver["attrs"]
-        ans = {"x", "y", "z", "comp.x", "comp.y", "comp.z"}
-        self.assertEqual(set(info["solver.var"]), ans)
-        self.assertEqual(set(info["dynamics.state"]), ans)
-        self.assertEqual(set(info["dynamics.rate"]), ans)
-
-        empt = [
-            "solver.eq",
-            "solver.ineq",
-            "solver.obj",
-            "time",
-            "slot",
-            "signal",
-        ]
-        for emp in empt:
-            self.assertEqual(info[emp], {})
 
 
 import pprint
@@ -175,9 +19,8 @@ class SingleCompSolverTest(unittest.TestCase):
 
     def test_exec_results(self):
         extra = dict(combos=indep_l, slv_vars=indep, activate=[], only_active=True)
-        with ProblemExec(self.sc, extra) as pb:
-            o = self.sc.execute(**extra)
-            self.assertDictEqual(o["Xstart"], o["Xans"])
+        o = self.sc.solve(**extra)()["output"][0]
+        self.assertDictEqual(o["Xstart"], o["Xans"])
 
     def test_run_results(self):
         """test that inputs stay the same when no objecives present"""
@@ -216,7 +59,7 @@ class SingleCompSolverTest(unittest.TestCase):
                         only_active=True,
                         both_match=False,
                     )
-                    o = self.sc.execute(**extra)
+                    o = self.sc.solve(**extra)()["output"][0]
                     attempts.append(o)
 
             # check for equivalence
@@ -238,8 +81,9 @@ class SingleCompSolverTest(unittest.TestCase):
             both_match=False,
         )
 
-        H = self.sc.execute(**extra, weights={"hght": 1, "obj": 0})
-        V = self.sc.execute(**extra, weights={"hght": 0, "obj": 1})
+        # (each solve keeps its answer: the second starts from the first's)
+        H = self.sc.solve(**extra, weights={"hght": 1, "obj": 0})()["output"][0]
+        V = self.sc.solve(**extra, weights={"hght": 0, "obj": 1})()["output"][0]
 
         self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
         self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
@@ -260,26 +104,10 @@ class SingleCompSolverTest(unittest.TestCase):
         self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
         self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
 
-    def test_system_solver(self):
-        """check the system solver methods work as expected (objectives are optimized)"""
-        extra = dict(
-            combos="volume,height,min_len,total_*",
-            slv_vars=indep,
-            activate=[],
-            only_active=True,
-            both_match=False,
-        )
-
-        H = self.sc.solver(**extra, weights={"hght": 1, "obj": 0})
-        V = self.sc.solver(**extra, weights={"hght": 0, "obj": 1})
-
-        self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
-        self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
-
     def test_system_eval(self):
         """eval runs the system at its inputs without solving: solver options are refused and the
         unknowns stay where they are"""
-        from engforge.problem_context import IllegalArgument
+        from engforge.problem import IllegalArgument
 
         with self.assertRaises(IllegalArgument):
             self.sc.eval(slv_vars=indep, weights={"hght": 1, "obj": 0})()

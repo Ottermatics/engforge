@@ -10,8 +10,8 @@ from scipy.integrate import solve_ivp
 
 from engforge import System, forge, field, Slot, Solver, Time
 from engforge import configuration
-from engforge.problem_context import ProblemExec, IllegalArgument
-from engforge.problem_graph import graph
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -45,7 +45,7 @@ class TestKeptLegsInACandidate(unittest.TestCase):
         # fields, so the second candidate's first leg was refused (or, with durations, started late)
         b = Basin()
         ends = []
-        with ProblemExec(b, {}) as pb:
+        with Scope(b, {}) as pb:
             for q in (1.0, 2.0, 3.0):
                 entries = configuration.scope_open(pb)
                 try:
@@ -115,15 +115,15 @@ class TestKeptTime(unittest.TestCase):
 
     def test_a_block_that_puts_back_puts_the_time_back(self):
         s = Shelf(basin=Basin())
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.simulate(dt=0.1, endtime=1.0, revert=False)()
             self.assertEqual(s.basin.time, 1.0)
         self.assertEqual((s.time, s.basin.time, s.basin.h), (0, 0, 0.0))
 
     def test_a_block_that_keeps_hands_the_time_on(self):
         s = Shelf(basin=Basin())
-        with ProblemExec(s, {}, revert=False):
-            with ProblemExec(s, {}, revert=False):
+        with Scope(s, {}, revert=False):
+            with Scope(s, {}, revert=False):
                 s.simulate(dt=0.1, endtime=1.0, revert=False)()
         self.assertEqual((s.time, s.basin.time), (1.0, 1.0))
 
@@ -214,7 +214,7 @@ class TestSetTime(unittest.TestCase):
 
     def test_kept_legs_in_a_block_whose_time_was_set_go_on(self):
         b = Basin()
-        with ProblemExec(b, {}) as pb:
+        with Scope(b, {}) as pb:
             pb.set_time(5.0, 0.1)
             first = b.simulate(dt=0.1, endtime=5.5, revert=False)().dataframe["time"].iloc[0]
             self.assertEqual((first, b.time), (5.0, 5.5))
@@ -225,12 +225,12 @@ class TestSetTime(unittest.TestCase):
 
     def test_a_block_inside_leaves_the_time_its_problem_set(self):
         b = Basin()
-        with ProblemExec(b, {}) as pb:
+        with Scope(b, {}) as pb:
             pb.set_time(5.0, 0.1)
-            with ProblemExec(b, {}, level_name="sub"):
+            with Scope(b, {}):
                 self.assertEqual(b.time, 5.0)
             self.assertEqual(b.time, 5.0)
-            with ProblemExec(b, {}, level_name="kept", revert=False):
+            with Scope(b, {}, revert=False):
                 pass
             self.assertEqual(b.time, 5.0)
             res = b.simulate(dt=0.1, time=0.5)()
@@ -271,26 +271,25 @@ class TestTimeAsAField(unittest.TestCase):
 
     def test_a_block_open_when_an_outer_log_is_put_back_learns_the_time_too(self):
         b = Basin()
-        with ProblemExec(b, {}, revert=False):
+        with Scope(b, {}, revert=False):
             b.simulate(dt=0.1, time=0.5, revert=False)()
             kept = (b.time, b.h)
-            with ProblemExec(b, {}, level_name="inner") as px:
+            with Scope(b, {}) as px:
                 px.revert_to_start()  # the outer's log put back while the inner's is open
                 self.assertEqual((b.time, b.h), (0, 0.0))
-                px.exit_and_revert()  # the inner puts back to where it started
-            self.assertEqual((b.time, b.h), kept)
+            self.assertEqual((b.time, b.h), kept)  # the inner put back to where it started
 
     def test_a_problem_not_open_refuses_set_time(self):
-        pb = ProblemExec(Basin(), {}, level_name="never")
+        pb = Scope(Basin(), {})
         with self.assertRaises(IllegalArgument) as ctx:
             pb.set_time(7.0, 0.1)
         self.assertIn("not open", str(ctx.exception))
 
     def test_a_row_outside_a_march_records_the_time_the_system_reads(self):
         b = Basin()
-        with ProblemExec(b, {"dxdt": True}) as pb:
+        with Scope(b, {"dxdt": True}) as pb:
             pb.set_time(5.0, 0.1)
-            with ProblemExec(b, {}, level_name="sub") as sub:
+            with Scope(b, {}) as sub:
                 sub.set_time(7.0, 0.1)
             self.assertEqual(b.time, 5.0)
             pb.save_data()

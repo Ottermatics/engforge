@@ -1,7 +1,8 @@
 """A problem's pass of pre signals is laid out when it is built: in the order the signals are
 declared, each a copy of its class's root (a field copied from a field) or the signal itself (any
-other source). A pass then reads no signal table. It writes exactly what the loop over the table
-writes; while mapping, or when the problem is built again in the middle of a pass, the loop runs."""
+other source). A pass then reads no signal table, mapped or not (each signal is its own context while
+mapping). It writes exactly what the loop over the table writes; when the problem is built again in
+the middle of a pass, the loop runs."""
 
 import contextlib
 import unittest
@@ -10,8 +11,10 @@ from unittest import mock
 import attrs
 
 from engforge.access import mapping
-from engforge.problem_context import ProblemExec
-from engforge.problem_graph import graph
+from engforge.problem import settle
+from engforge.problem.compiled import Plan
+from engforge.problem import Scope
+from engforge.problem.graph import graph
 
 import examples.design_offdesign as dod
 import examples.balanced_network as bn
@@ -35,17 +38,17 @@ def fields(system) -> list:
 
 
 class Reads:
-    """count the reads of ProblemExec.signals"""
+    """count the reads of a run's selected signals (`Plan.signals`)"""
 
     def __enter__(self):
         self.n = 0
-        real = ProblemExec.signals
+        real = Plan.signals
 
-        def counted(pb):
+        def counted(plan):
             self.n += 1
-            return real.fget(pb)
+            return real.fget(plan)
 
-        self._patch = mock.patch.object(ProblemExec, "signals", property(counted))
+        self._patch = mock.patch.object(Plan, "signals", property(counted))
         self._patch.start()
         return self
 
@@ -56,9 +59,17 @@ class Reads:
 class TestCompiledPass(unittest.TestCase):
     def test_a_pass_reads_no_signal_table(self):
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
-        with ProblemExec(s, {"combos": "design"}, root=True) as pb:
+        with Scope(s, {"combos": "design"}, root=True) as pb:
             with Reads() as reads:
-                pb.apply_pre_signals()
+                settle.apply_pre_signals(pb)
+        self.assertEqual(reads.n, 0)
+
+    def test_a_pass_reads_no_signal_table_at_any_log_level(self):
+        s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
+        with mock.patch.object(Scope, "log_level", 1):  # (the run logs each signal)
+            with Scope(s, {"combos": "design"}, root=True) as pb:
+                with Reads() as reads:
+                    settle.apply_pre_signals(pb)
         self.assertEqual(reads.n, 0)
 
     def test_a_pass_writes_what_the_loop_writes(self):
@@ -69,10 +80,10 @@ class TestCompiledPass(unittest.TestCase):
             after = []
             for mapped in (False, True):  # (a mapped pass runs the loop)
                 system = make()
-                with ProblemExec(system, {"combos": combos}, root=True) as pb:
+                with Scope(system, {"combos": combos}, root=True) as pb:
                     setattr(system, *change)
                     with mapping() if mapped else contextlib.nullcontext():
-                        pb.apply_pre_signals()
+                        settle.apply_pre_signals(pb)
                     after.append(fields(system))
             self.assertEqual(after[0], after[1], combos)  # bit for bit
 
@@ -82,20 +93,22 @@ class TestCompiledPass(unittest.TestCase):
             (network, "balance", lambda m: (m.dP,)),
         ):
             out = []
-            for mapped in (False, True):  # (a mapped solve runs the loop)
+            for mapped in (False, True):
                 system = make()
                 with mapping() if mapped else contextlib.nullcontext():
                     res = system.solve(combos=combos)()
                 out.append((answer(system), res["output"][0]["ans"].nfev))
             self.assertEqual(out[0], out[1], combos)  # bit for bit
 
-    def test_a_mapped_pass_runs_the_loop(self):
+    def test_a_mapped_pass_reads_no_signal_table_either(self):
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
-        with ProblemExec(s, {"combos": "design"}, root=True) as pb:
-            with mapping():
+        with Scope(s, {"combos": "design"}, root=True) as pb:
+            with mapping() as tally:
                 with Reads() as reads:
-                    pb.apply_pre_signals()
-        self.assertEqual(reads.n, 1)
+                    settle.apply_pre_signals(pb)
+        self.assertEqual(reads.n, 0)
+        signals = {name for (cls, name) in tally.rows if name.startswith("s_")}
+        self.assertEqual(len(signals), len(pb.plan._pre_pass.signals))
 
 
 if __name__ == "__main__":

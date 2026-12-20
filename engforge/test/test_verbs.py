@@ -13,7 +13,9 @@ import numpy as np
 from engforge import System, Component, forge, field, Slot, Solver, Time
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec, IllegalArgument, REMOVED_OPTIONS
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph
+from engforge.problem.options import REMOVED_OPTIONS
 from engforge.results import Result
 
 
@@ -398,21 +400,21 @@ class TestRevertAndCarry(unittest.TestCase):
 
     def test_a_raw_block_follows_the_same_rule(self):
         s = Root()
-        with ProblemExec(s, {}, revert=False):
+        with Scope(s, {}, revert=False):
             s.a = 9.0
         self.assertEqual(s.a, 9.0)
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             s.a = 16.0
         self.assertEqual(s.a, 9.0)
 
     def test_a_block_inside_a_keeping_block_puts_back_by_default(self):
         # until the P4 review a block inside another took the enclosing block's choice
         s = Root()
-        with ProblemExec(s, {}, revert=False):
-            with ProblemExec(s, {}):
+        with Scope(s, {}, revert=False):
+            with Scope(s, {}):
                 s.a = 9.0
             self.assertEqual(s.a, 4.0)
-            with ProblemExec(s, {}, revert=False):
+            with Scope(s, {}, revert=False):
                 s.a = 16.0
         self.assertEqual(s.a, 16.0)
 
@@ -444,7 +446,7 @@ class TestFailure(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.eval(a=[4.0, -1.0, 9.0], **kw)()
             self.assertEqual((s.a, s.y, s.shadow), (1.0, 10.0, 10.0), kw)
-            self.assertFalse(ProblemExec.cls_is_active())
+            self.assertFalse(bool(graph.active))
 
     def test_a_post_procedure_that_raises(self):
         # until the P4 review the verb's inputs stayed and the next verb could not start
@@ -473,7 +475,7 @@ class TestFailure(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verb()()
             self.assertEqual((s.x, s.y), (5.0, 2.0))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
     def test_a_post_phase_undefined_where_the_verb_started_keeps_the_rows(self):
         # round 2 of the P4 review: the post phase run after putting the system back raised, and
@@ -485,23 +487,68 @@ class TestFailure(unittest.TestCase):
 
     def test_a_solve_that_fails_on_its_own_runs_once(self):
         # round 2 of the P4 review: every failed solve was solved again, at twice the passes
-        from engforge import problem_context
+        from engforge.problem import drivers
         from engforge.test.test_pins import NoRoot
 
         runs = []
-        original = problem_context.run_minimizer
+        original = drivers.run_minimizer
 
         def counted(*args, **kw):
             runs.append(1)
             return original(*args, **kw)
 
-        problem_context.run_minimizer = counted
+        drivers.run_minimizer = counted
         try:
             out = NoRoot().solve()()["output"][0]
         finally:
-            problem_context.run_minimizer = original
+            drivers.run_minimizer = original
         self.assertFalse(out["success"])
         self.assertEqual(len(runs), 1)
+
+    def test_a_failed_solve_told_to_go_on_fails_its_point_with_its_own_error(self):
+        """a solve whose failure stops it (opt_fail=True) in a problem told to go on past a failure
+        (exit_on_failure=False): its block puts back and goes on, its point records the row of the
+        state the block left and fails with the solve's error (it failed on an unbound local)"""
+        from engforge.problem import options
+        from engforge.test.test_pins import NoRoot
+
+        s = NoRoot()
+        with self.assertLogs(options.log.logger, "WARNING") as said:
+            res = s.solve(opt_fail=True, exit_on_failure=False, revert=False)()
+        self.assertEqual(len(res.dataframe), 1)
+        self.assertIsNone(res["output"][0])
+        self.assertEqual(s.x, 0.5)
+        said = " ".join(said.output)
+        self.assertNotIn("local variable", said)
+        self.assertEqual(said.count("solver didnt converge"), 2)  # the block's, then its point's
+
+    def test_a_failed_solve_point_leaves_nothing_for_the_collector(self):
+        """the point does not keep the solve's error once it raised it (the error's traceback holds
+        the point's frame): sent on or gone past, the failed solve's frames go with the error"""
+        import gc
+
+        from engforge.test.test_pins import NoRoot
+
+        def frames_left(**kw):
+            gc.collect()
+            gc.disable()
+            try:
+                s = NoRoot()
+                try:
+                    s.solve(opt_fail=True, revert=False, **kw)()
+                except Exception:
+                    pass
+                del s
+                gc.set_debug(gc.DEBUG_SAVEALL)
+                gc.collect()
+                return {o.f_code.co_name for o in gc.garbage if type(o).__name__ == "frame"}
+            finally:
+                gc.set_debug(0)
+                gc.garbage.clear()
+                gc.enable()
+
+        self.assertNotIn("_solve_point", frames_left())  # sent on
+        self.assertNotIn("_solve_point", frames_left(exit_on_failure=False))  # gone past
 
 
 class TestRemovedOptions(unittest.TestCase):
@@ -510,12 +557,15 @@ class TestRemovedOptions(unittest.TestCase):
         # (revert_last=False) was put back, old Xnew= code ran at another state
         for name in REMOVED_OPTIONS:
             with self.assertRaises(IllegalArgument, msg=name):
-                ProblemExec(Root(), {}, **{name: False})
+                Scope(Root(), {}, **{name: False})
             with self.assertRaises(IllegalArgument, msg=name):
-                ProblemExec(Root(), {name: False})
+                Scope(Root(), {name: False})
             with self.assertRaises(IllegalArgument, msg=name):
                 Root().solve(**{name: False})()
-        self.assertFalse(ProblemExec.cls_is_active())
+            with self.assertRaises(IllegalArgument, msg=name) as caught:
+                Root().solve()(**{name: False})  # (at a call too, by name)
+            self.assertIn("removed in engforge 1.0", str(caught.exception), name)
+        self.assertFalse(bool(graph.active))
 
     def test_a_field_with_a_removed_options_name_is_an_input(self):
         # round 2 of the P4 review: the refusal took a model's own field `cb` for the option
@@ -538,7 +588,7 @@ class TestClock(unittest.TestCase):
     def test_what_a_nested_simulate_keeps_goes_back_with_its_block(self):
         # until the P4 review the clock a nested simulate kept survived the enclosing revert
         h = Holder(tank=Tank())
-        with ProblemExec(h, {}):
+        with Scope(h, {}):
             h.tank.simulate(dt=0.01, endtime=1.0, revert=False)()
             self.assertAlmostEqual(h.tank.h, 1 - math.exp(-1.0), places=3)
         self.assertEqual((h.tank.h, h.tank.time), (0.0, 0))
@@ -547,7 +597,7 @@ class TestClock(unittest.TestCase):
         # round 2 of the P4 review: inside an open problem the clock a transient kept was dropped,
         # so "to 1, then on to 2" integrated two more units from h(1): h = 1 - e^-3, not 1 - e^-2
         t = Tank()
-        with ProblemExec(t, {}):
+        with Scope(t, {}):
             t.simulate(dt=0.01, endtime=1.0, revert=False)()
             self.assertEqual(t.time, 1.0)
             res = t.simulate(dt=0.01, endtime=2.0, revert=False)()
@@ -555,7 +605,7 @@ class TestClock(unittest.TestCase):
             self.assertAlmostEqual(t.h, 1 - math.exp(-2.0), places=4)
         self.assertEqual((t.h, t.time), (0.0, 0))  # the block puts it all back
         h = Holder(tank=Tank())  # the same for a system in a slot
-        with ProblemExec(h, {}):
+        with Scope(h, {}):
             h.tank.simulate(dt=0.01, endtime=1.0, revert=False)()
             h.tank.simulate(dt=0.01, endtime=2.0, revert=False)()
             self.assertAlmostEqual(h.tank.h, 1 - math.exp(-2.0), places=4)
@@ -564,8 +614,8 @@ class TestClock(unittest.TestCase):
         # round 3 of the P4 review: a block inside a keeping block put the state back but not the
         # clock its kept transient had handed up: h = 0 at t = 1, and the next run was refused
         t = Tank()
-        with ProblemExec(t, {}, revert=False):
-            with ProblemExec(t, {}):
+        with Scope(t, {}, revert=False):
+            with Scope(t, {}):
                 t.simulate(dt=0.01, endtime=1.0, revert=False)()
             self.assertEqual((t.h, t.time), (0.0, 0))
             t.simulate(dt=0.01, endtime=1.0, revert=False)()
@@ -643,7 +693,7 @@ class TestNesting(unittest.TestCase):
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(p.d, 9.0, places=5)
         self.assertAlmostEqual(p.sizer.x, 3.0, places=5)
-        self.assertFalse(ProblemExec.cls_is_active())  # every nested root was released
+        self.assertFalse(bool(graph.active))  # every nested root was released
 
     def test_what_a_nested_verb_keeps_is_undone_when_its_caller_reverts(self):
         p = Plant(sizer=Sizer())
@@ -668,7 +718,7 @@ class TestNesting(unittest.TestCase):
         one = {"options": {"maxiter": 1}}
         s = Root(a=9.0)
         self.assertFalse(s.solve(revert=True, run_config=one)()["output"][0]["success"])
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             res = s.solve(run_config=one)()
         self.assertFalse(res["output"][0]["success"])
 
@@ -676,7 +726,7 @@ class TestNesting(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as ctx:
             Recursive().solve()()
         self.assertIn("combos", str(ctx.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 if __name__ == "__main__":

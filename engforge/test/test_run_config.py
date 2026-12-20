@@ -26,8 +26,11 @@ class TestRunConfig(unittest.TestCase):
         self.assertEqual(RunConfig.from_dict(None), RunConfig())
 
     def test_unknown_key_rejected(self):
-        with self.assertRaises(AssertionError):
+        from engforge.problem import IllegalArgument
+
+        with self.assertRaises(IllegalArgument) as said:
             RunConfig.from_dict({"methd": "SLSQP"})  # typo
+        self.assertIn("config={'options': {'methd': 'SLSQP'}}", str(said.exception))
 
     def test_reaches_solver(self):
         captured = {}

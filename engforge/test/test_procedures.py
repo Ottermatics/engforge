@@ -8,7 +8,8 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec, IllegalArgument
+from engforge.problem import Scope, IllegalArgument
+from engforge.problem.graph import graph
 
 
 @forge
@@ -85,13 +86,13 @@ class TestProcedureCollection(unittest.TestCase):
 
     def test_grandchild_procedure_runs(self):
         s = _top()
-        with ProblemExec(s, {}):
+        with Scope(s, {}):
             pass  # entering applies signals and runs the procedures
         self.assertGreater(s.child.gc.ran, 0)
 
     def test_definition_order_within_a_component(self):
         s = _top()
-        with ProblemExec(s, {}, revert=False):
+        with Scope(s, {}, revert=False):
             pass
         self.assertTrue(s.order.startswith("ab"), s.order)
 
@@ -99,19 +100,19 @@ class TestProcedureCollection(unittest.TestCase):
 class TestProcedureCombos(unittest.TestCase):
     def test_tagged_procedure_runs_only_when_selected(self):
         s = _top()
-        with ProblemExec(s, {}) as px:
-            self.assertNotIn("child.size", px.sesh._procedures)
+        with Scope(s, {}) as px:
+            self.assertNotIn("child.size", px.root.plan._procedures)
         self.assertEqual(s.child.design_ran, 0)
 
-        with ProblemExec(s, dict(combos="design")) as px:
-            self.assertIn("child.size", px.sesh._procedures)
+        with Scope(s, dict(combos="design")) as px:
+            self.assertIn("child.size", px.root.plan._procedures)
         self.assertGreater(s.child.design_ran, 0)
 
     def test_untagged_procedure_runs_under_any_combo(self):
         s = _top()
-        with ProblemExec(s, dict(combos="design")) as px:
-            self.assertIn("child.count", px.sesh._procedures)
-            self.assertIn("child.gc.count", px.sesh._procedures)
+        with Scope(s, dict(combos="design")) as px:
+            self.assertIn("child.count", px.root.plan._procedures)
+            self.assertIn("child.gc.count", px.root.plan._procedures)
 
 
 class TestProcedureInASolve(unittest.TestCase):
@@ -302,7 +303,7 @@ class TestProceduresFollowTheTree(unittest.TestCase):
 
     def test_a_component_put_in_a_slot_runs_its_own_procedures_in_that_pass(self):
         s = Rebuilder(part=Derived())
-        with ProblemExec(s, {}, revert=False):
+        with Scope(s, {}, revert=False):
             pass  # one pass
         self.assertEqual(s.part.gain, 6.0)
         self.assertEqual(s.eval(g=[2.0, 5.0])().dataframe["part.gain"].tolist(), [6.0, 15.0])
@@ -324,7 +325,7 @@ class TestProceduresFollowTheTree(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as caught:
             line().eval()()
         self.assertIn("pipe.resize", str(caught.exception))
-        self.assertFalse(ProblemExec.cls_is_active())
+        self.assertFalse(bool(graph.active))
 
 
 class TestProcedureModes(unittest.TestCase):

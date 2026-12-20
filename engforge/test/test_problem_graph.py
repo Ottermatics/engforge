@@ -12,9 +12,9 @@ import unittest
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict, ComponentIterator
 from engforge.properties import system_property
-from engforge.problem_context import ProblemExec
-from engforge.problem_graph import graph, ProblemGraph, SchemaError, Unknown, SCHEMA_ATTR
-import engforge.problem_graph as problem_graph
+from engforge.problem import Scope
+from engforge.problem.graph import graph, ProblemGraph, SchemaError, Unknown, SCHEMA_ATTR
+import engforge.problem.graph as problem_graph
 
 
 def forget(*classes):
@@ -305,14 +305,14 @@ class TestObjectChecks(unittest.TestCase):
             forget(Rig)
 
     def test_a_problem_whose_check_fails_is_not_left_registered(self):
-        from engforge.problem_context import ProblemExec
+        from engforge.problem import Scope
 
         w = Wall(side=Hot())
         w.side = Cold()
-        before = len(ProblemExec.problems_dict)
         with self.assertRaises(SchemaError):
             w.eval()()
-        self.assertEqual(len(ProblemExec.problems_dict), before)
+        self.assertFalse(bool(graph.active))
+        self.assertEqual((graph.active, graph.open_problems), ([], []))
 
 
 class TestUnknowns(unittest.TestCase):
@@ -320,7 +320,9 @@ class TestUnknowns(unittest.TestCase):
         graph.verify(Wall(side=Hot()))
         path, wants, reason = graph.unknowns[(Wall, "s", "signal target")]
         self.assertEqual(path, "side.T")
-        self.assertIn("Hot", reason)  # a registered subclass has it
+        # a registered subclass has it (which ones the reason names depends on every class the
+        # process registered: three at most, sorted, out of the whole suite's)
+        self.assertRegex(reason, r"^'T' is on .+, (a subclass|subclasses) of what slot 'side' holds$")
 
         w = Wall(side=Hot())  # constructs: per-instance validation used to refuse this
         self.assertEqual(w.eval()().dataframe["side.T"].tolist(), [350.0])
@@ -329,6 +331,52 @@ class TestUnknowns(unittest.TestCase):
         with self.assertRaises(SchemaError) as ctx:
             w.eval()()
         self.assertIn("Wall.s: signal target 'side.T': the Cold there has no field", str(ctx.exception))
+
+    def test_the_subclasses_a_reason_names_do_not_depend_on_the_order_they_were_made(self):
+        """a path on subclasses of what a slot holds: the reason names them by name, sorted (the
+        registry holds every class the process imported, in the order it made or forgot them)"""
+
+        @forge
+        class Held(Component):
+            pass
+
+        @forge
+        class Zeta(Held):
+            T: float = field(default=1.0)
+
+        @forge
+        class Alpha(Held):
+            T: float = field(default=2.0)
+
+        @forge
+        class Other(Held):  # (another module's class of the same name: named by its module)
+            __module__ = "elsewhere"
+            T: float = field(default=3.0)
+
+        Other.__name__ = Other.__qualname__ = "Alpha"
+        more = []
+        try:
+            reason = graph._resolve_in(Held, "T", "slot 'side'").reason
+            self.assertEqual(
+                reason,
+                "'T' is on elsewhere.Alpha, test_problem_graph.Alpha and Zeta, subclasses of what "
+                "slot 'side' holds",
+            )
+            graph.forget(Other)
+            reason = graph._resolve_in(Held, "T", "slot 'side'").reason
+            self.assertEqual(reason, "'T' is on Alpha and Zeta, subclasses of what slot 'side' holds")
+            for name in ("Beta", "Gamma"):  # four classes: three named, one more counted
+                more.append(forge(type(name, (Held,), {"__annotations__": {"T": float}, "T": field(default=0.0)})))
+            reason = graph._resolve_in(Held, "T", "slot 'side'").reason
+            self.assertEqual(
+                reason, "'T' is on Alpha, Beta, Gamma and 1 more, subclasses of what slot 'side' holds"
+            )
+            for cls in more + [Zeta]:
+                graph.forget(cls)
+            reason = graph._resolve_in(Held, "T", "slot 'side'").reason
+            self.assertEqual(reason, "'T' is on Alpha, a subclass of what slot 'side' holds")
+        finally:
+            forget(Held, Zeta, Alpha, Other, *more)
 
     def test_a_collection_with_members_given_per_instance(self):
         graph.verify(Header(legs=Legs(component_type=Leg)))
@@ -426,7 +474,7 @@ class TestCopiesAndCollections(unittest.TestCase):
         c = h.clone()  # deepcopy: its domain is its own
         c.part.x = 7.0
         self.assertEqual((c.scaled, h.scaled), (70.0, 40.0))  # the clone read 40
-        with ProblemExec(c, {}):
+        with Scope(c, {}):
             c.part.x = 9.0
             h.part.x = 2.0  # the original is outside the clone's problem
         self.assertEqual((c.part.x, h.part.x), (7.0, 2.0))
@@ -451,7 +499,7 @@ class TestCopiesAndCollections(unittest.TestCase):
         b.items.pop(0)
         self.assertEqual(b.total, 3.0)
         late = Cell(T=5.0)
-        with ProblemExec(b, {}):
+        with Scope(b, {}):
             b.items.extend([late])
             late.T = 55.0
             self.assertEqual(b.total, 58.0)
