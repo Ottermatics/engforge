@@ -36,7 +36,7 @@ when we tried to make it complete.
 
 | cache | where | valid while |
 |---|---|---|
-| `@system_property(cache=True)` (the 2026-12-16 surface; before it `cached_system_property` and `solver_cached`) | `engforge/properties.py`, `system_property.__get__` | nothing its object reaches has been written (`graph.version`) |
+| `@system_property(cache=True)` (the 2026-12-16 surface; before it `cached_system_property` and `solver_cached`) | on the graph by object (`graph._kept`), read by `system_property.__get__` | no address its row reaches has been written (registered when computed: `engforge.access`, 2026-12-17); a value that reads the clock, at the time it was computed. Before 12-17: nothing its object reached had been written (`graph.version`) |
 | a value computed once per object: `functools.cached_property` (before 12-16 `instance_cached`) | the class | forever (never invalidated) |
 | component and ref tables `_prv_*` | `engforge/solveable.py:136-192,566-615` | until asked with `recache=True` |
 | the problem's refs, constraints, procedures | `engforge/problem_context.py:810-915` | rebuilt at every context entry |
@@ -58,7 +58,7 @@ when we tried to make it complete.
 | Collection mutators other than `__setitem__` / `append` | caught once per point in P2 |
 | Declarations bound to a swapped-out component | fixed in P2 |
 | Dynamics flag cleared by an unrelated write | fixed in P1 |
-| A cached getter that reads outside its own subtree: `self.parent`, a back-reference, the clock, an external solver's results | not covered by the subtree token. Real cases: structures `Beam.von_mises_stress_l` reads `self.structure.frame` and can go stale after a new FEA solve; `cache_dXdt` reads the clock (`engforge/dynamics.py:476`). The audit switch below finds these. |
+| A cached getter that reads outside its own subtree: `self.parent`, a back-reference, the clock, an external solver's results | since 2026-12-17 the getter's row decides: a component held in a typed field is followed, the clock is kept with the value, and anything the rule cannot follow (a back-reference that is no field, an external solver's state) cannot be cached without `reads=` (an error at its first read). Real cases: structures `Beam.von_mises_stress_l` reads `self.structure.frame`; the engine's `cache_dXdt` became a memo of its own, kept while nothing is written and the clock stands. |
 | Stochastic properties | always recomputed, by design |
 
 **Options, with the recommendation**
@@ -69,13 +69,14 @@ when we tried to make it complete.
 | R2 | Remember evaluations by x within one solve | 26 calls → 6 evaluations | P3 |
 | R3 | Keep per-instance tokens, with the write site made sound | the fixes above | P1 |
 | R4 | Audit switch (`ENGFORGE_CACHE_AUDIT=1`): every cache hit also recomputes and compares, raises on a mismatch naming the property, counts hits and misses | about 40 lines; turns every exception above into a test failure | first after the core |
-| R5 | Key each cached getter on exactly the objects it reads, from bytecode inspection, accepting only a whitelist of simple shapes; everything else stays on R3 | removes 35–52% of property evaluations in the earlier prototype, but wall clock was 0.74–1.03× because getters cost 0.06–0.12 µs; it pays above about 1 µs per getter. A cache hit costs 2 µs today against 0.3 µs to recompute a trivial getter, and no model class uses `cached_system_property`. | shelved until R4's counters show an expensive getter recomputing on unrelated writes |
+| R5 | Key each cached getter on exactly the objects it reads, from bytecode inspection, accepting only a whitelist of simple shapes; everything else stays on R3 | removes 35–52% of property evaluations in the earlier prototype, but wall clock was 0.74–1.03× because getters cost 0.06–0.12 µs; it pays above about 1 µs per getter | **built 2026-12-17** from the source (`engforge.access`, a default-deny rule), not bytecode; a getter outside the rule cannot be cached (decision 5), so R3 is gone. Measured: a hit 365 ns (was 673 outside a problem, 945 in one), a recompute after a write it reads 4.2 µs (was 2.8) |
 | R6 | Push dirtiness through a full dependency graph | needs complete read and write maps | shelved behind R5 |
 | R7 | Trace reads at run time | exact for one path, unsound across a branch unless re-traced on every recompute | shelved |
 
-The map of a problem that can be trusted is the observed one: the write log gives exactly which
-fields each signal and procedure wrote, and nudging an unknown shows which outputs respond. The
-problem card (section 4; built 2026-12-12, removed 2026-12-16) printed that map.
+What each getter, procedure and declaration reads and writes is its access row
+(`engforge.access`); mapping mode (`engforge.mapping()`) checks the rows against what each one read
+and wrote, counted, and nudging an unknown shows which outputs respond. The problem card (section
+4; built 2026-12-12, removed 2026-12-16) printed the observed map that came before the rows.
 
 ## 2. Ref addresses and the problem's state vector
 
@@ -186,12 +187,14 @@ it.
 
 **What a declared-only diagram lacks.** What a getter reads and what a procedure writes are not
 declared. So there is no edge from a component into the equations that read it, and a verb started
-inside a procedure is not expanded. Those need one observed evaluation.
+inside a procedure is not expanded. The access rows give those edges (`map=True`); the verb stays
+unexpanded.
 
 **Built in the final integration (2026-12-12):** the map (`graph.map`), observed runs,
-`System.jacobian()` and `xdsm(map=)` (see the GUIDE, "The problem map" and "Responses"; the design
-in ENGFORGE_1.0.md, Part XII). The problem card built with them was removed on 2026-12-16 (section
-11, D). The prototype that preceded them:
+`System.jacobian()` and `xdsm(map=)` (see the GUIDE, "The access map" and "Responses"; the design
+in ENGFORGE_1.0.md, Part XII). The problem card built with them was removed on 2026-12-16, and the
+map, observed runs and the source inspection on 2026-12-17 (section 11, D): the access rows replace
+them, and `xdsm(map=True)` draws the rows. The prototype that preceded them:
 
 **The problem card (built, then removed).** One observed evaluation gives which fields each signal
 and procedure wrote, which equation responds to which unknown, the degrees of freedom, the structural
@@ -440,8 +443,9 @@ Not built: everything in this section. What is done is the definition and the se
 ## 10b. Seams of the final integration (defined, not built)
 
 What the final integration (ENGFORGE_1.0.md, Part XII) leaves ready, and what it stops short of.
-Each use of the map that could change a solved value stays off: nothing inferred, observed or
-assumed drives a solve; only a declaration does.
+Since the consolidation (2026-12-16, decision 1) the access rows decide when a cached value is
+reused; every other use of the map that could change a solved value stays off, and only a
+declaration drives a solve.
 
 - **Frames.** `Coord` (an ordered triad of axes with a right-hand check) and `DimFrame` (a `Coord`,
   a parent and a pose); a frame owns its axis objects, as a beam would own its arc-length axis.
@@ -456,12 +460,10 @@ assumed drives a solve; only a declaration does.
 - **Uses of the map that change a solve**: derivative sparsity and coloring, a block-by-block solve, skipping the settle check (in a march, the check once per
   moved set a solve already makes: about 18% of a rate evaluation measured), tearing a loop
   (`couple=`), a post-solve root check. Each opt-in per problem and audited.
-- **A stated read keys its getter's cache**: a cached getter with `reads=` recomputed only when a
-  stated read is written, checked by the audit switch.
 - **A statement checked on request**: a getter's `reads=` can be checked by nudging each field
   outside it; a procedure's would run it once per field.
-- **Aggregated observation**: an observed run keeps every record (and the objects in them); a mode
-  keeping counts per (code, attribute) would bound long runs.
+- **Aggregated observation**: built 2026-12-17 as mapping mode (`engforge.mapping()`): counts per
+  context and path, the mean per opening, where an observed run kept every record.
 - **The learning library** (section 9): the map supplies the inputs of a black box; the surrogate
   returns the read edges the source cannot show (C code, helpers).
 - **Operator sparsity** (continuum operators return their matrices); **matrices from the Jacobian**
@@ -492,12 +494,15 @@ the answer (P3); the state vector `Layout` and ref write accessors as the seam f
 `eval` / `solve` / `search` / `simulate` with `revert` and `carry` (P4); procedure modes and no
 callbacks (P4); the XDSM file export (P6). From the final integration (2026-12-12): units U1–U3;
 the time axis as an object (`Dim`, `Time`, scalar march axes) and the integrator choice; the
-state-space mixin as an opt-in; observed runs; source inspection (covered or flagged, never guessed)
-and `reads=` / `writes=` statements checked against the run; the map with its sources and stances;
-`System.jacobian()` and `xdsm(map=)`; the cache audit switch. From
+state-space mixin as an opt-in; `reads=` / `writes=` statements checked when a problem starts;
+`System.jacobian()`; the cache audit switch. From
 the map's use (2026-12-14): small-int uids and the graph's addresses (`graph.gid`, `Ref.address`);
 references bound once per arrangement and kept on the system; the engine's own writes of plain
-fields; the pre-signal pass laid out per build; a march's rates by position; the stop on a reverting child's input read at the answer.
+fields; the pre-signal pass laid out per build; a march's rates by position; the stop on a reverting child's input read at the answer. From
+the consolidation (2026-12-16/17): the access map's rows (a default-deny rule, statements, declared
+rows, the sparse reads and writes of a root) and mapping mode; cached values kept until something
+their row reads is written; the reverting-child stop on the rows; the strict settle; `xdsm(map=True)`
+drawn from the rows.
 
 **C. Shelved, with what would bring it back**
 
@@ -508,14 +513,14 @@ fields; the pre-signal pass laid out per build; a march's rates by position; the
 | Item-broadcast containers | in-place changes of lists, dicts and arrays are neither seen nor undone | prototyped and attacked (section 3): lists and dicts can be airtight, arrays cannot; 0.9 µs per element write. The P4 review measured both gaps: a member a procedure adds to a collection is not put back (a `carry=False` sweep's second row read 13 where 3 is right), and `self.acc += x` on an array is neither refused by the settle check nor put back (the row depended on the number of passes) | with A1; the sink is ready after P1 |
 | Item addresses; array unknowns, equations, states (A2); set refs over a collection | trajectories, fields, member vectors | specified; ten blockers listed in the archived note | the first model with a vector unknown |
 | A problem-held array (cell addresses): alternates, batch evaluation, rows as the result table | many points in one pass; fewer lookups | 1,000 points in 0.22 ms against 51 ms on the Spool, exact | after A1 |
-| Observed XDSM edges, `System.jacobian()` | introspection and validation | **built 2026-12-12** (section 4; GUIDE "Responses"); the problem card built with them is in D | — |
+| Observed XDSM edges, `System.jacobian()` | introspection and validation | **built 2026-12-12** (section 4; GUIDE "Responses"); the observed edges gave way to the access rows on 2026-12-17 (`xdsm(map=True)`), and the problem card built with them is in D | — |
 | Units metadata and checks; pint conversion | dimensional bugs, reports with units | **U1–U3 built 2026-12-12** (exact match, no conversion); pint conversion not built | U4: a model that mixes unit systems |
 | Colored sparse Jacobian | fewer evaluations per gradient | 50–100× on banded systems in the matrix attempt; nothing at n ≤ 4 | a model with ≥ 8 unknowns and sparse coupling |
 | Block-by-block solve; a real root solve instead of `1 + r²`; per-block solver choice | use the structure; robustness | BlockPlan never drove a solve; the spike's root strategy needed four fallbacks | a model of ≥ 2 blocks that the flat solve cannot do |
 | Post-solve root check (`accept_root`) | scipy reports success on wrong answers | written in the matrix attempt: it rejects a rootless residual scaled by 1e-8, a near-singular coupling and a rank-deficient system | the first false success in a real model; it sits on the Jacobian service |
 | Scaling (`ref`, `ref0`, residual scale) | a 1e-6 variable gets a 1.5% finite-difference step | not built | the first badly scaled model; comes with units |
 | Exact derivatives: JAX, dual numbers, complex step, component-supplied partials, derivatives through a nested solve | finite-difference noise through nested solves (6e-8 floor against a 1.5e-8 step) | none built; complex step returns zero through `abs()` | a component with an expensive gradient worth supplying |
-| Dependency-keyed property caches, dirty-push evaluation, early cut-off | recompute only what changed | 35–52% fewer evaluations, wall clock 0.74–1.03× | the audit counters showing an expensive getter recomputing on unrelated writes |
+| Dirty-push evaluation, early cut-off | recompute only what changed, ahead of the read | the dependency-keyed cache itself is built (2026-12-17, section 1 R5); pushing and cut-off are not | a getter expensive enough that recomputing at its read is the cost |
 | Compiled graph engine (flat vector, plan, everything as a residual, plan cache) | the OpenMDAO / Modelica-style compile | never reached the code as a whole; its pieces are the scanner, the matrix and BlockPlan | not coming back as an engine; pieces return one at a time through the real path |
 | Value tracer, exact affine rows, equation synthesis, symbols and LaTeX, unit inference | exact structure and readable equations | a stand-in `self` matched 659 of 659 reads at 6–20× the cost per read; it breaks on helpers, collections and branches. Probes on a stand-in were built 2026-12-14 and removed 2026-12-16 (D) | a consumer of the affine rows (folding a block) |
 | Collections as full problem members (member unknowns and equations, indexed signals) | rocket stages, branch networks | member declarations are ignored today; a procedure fans out instead (`balanced_network`). Members' own procedures do not run either (P4 review: rows recorded their defaults, and nothing says so) | a model that needs per-member unknowns; arrives as set refs |
@@ -559,6 +564,8 @@ fields; the pre-signal pass laid out per build; a march's rates by position; the
 | The system's second result surface (`system.dataframe`, `data_dict`, `last_result`, `last_context`, `solved`, the constants / variants split) | results read off the system after a run | removed 2026-12-17 (decision 4): the Result a verb's problem returns is the one record of a run; `converged` and `run_id` read the open problem |
 | Plots, `Analysis` and the reporters in the core (`Plot.define`, `Trace.define`, `Analysis`, the CSV / Excel / plot reporters, `patterns`, `locations`) | figures and reports declared on a model and run with it | taken out of the core 2026-12-17 (decision 4) for engforge-data, as functions over a Result; the core keeps no plot declaration |
 | Verb options `print_kw`, `ign_vars`, `only_vars`, `add_obj` | printing after each point; filters of the unknowns; an objective flag | removed 2026-12-16: no caller in the core, its examples, its tests or the four domain repos passed them, and `add_obj` had no reader. Each is refused by name |
+| The settle's acceptance of round-off (an envelope per value, windows of 256 passes, periods per value and of all values together, a growth stop, nine constants) | a loop ending in a cycle of its last bits settled without being told | removed 2026-12-17 (decision 2): rounds 3 to 10 each broke the previous rule. A loop rests, or comes within the `settle_tol=` its verb states; a number turning inf or NaN after changing stops the run |
+| The problem map (`graph.map` with its sources and stances, `graph.report`), observed runs (`observe=`, `graph.observe()`, `Result.observation`, `Result.map`) and the source inspector (`engforge.inspection`) | which values each piece of a model reads and writes, how that is known, and what a run did | removed 2026-12-17: one fact kept in six stores, the map built again at every call, and nothing left to read it once the cache and the reverting-child stop read the access rows. The rows (`engforge.access`), mapping mode and `xdsm(map=True)` replace them; `observe=` is refused by name |
 | Engine switches (`ENGINE_WRITES`, `COMPILED_PASS`, `SETTLE_ORDER`) | a second code path kept beside each new one | removed 2026-12-16: one path each. `ENGFORGE_VERIFY=jit` stays: it is a check of the kept bindings, not a path |
 | Probes on a stand-in `self` (`engforge.probing`) | a getter's reads, gradient and linearity without touching the object | built 2026-12-14, removed 2026-12-16: inert by design, yet four critic rounds each found a way a probe touched real state, and nothing in the engine used what it found |
 | Bounded Nelder-Mead and Powell as fallbacks | derivative-free fallbacks | reported success 7e-2 away from the optimum. (Nelder-Mead is the solve of one unknown with no constraint, on a clipped domain: GUIDE "How a solve is solved") |

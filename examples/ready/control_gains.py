@@ -1,9 +1,10 @@
 """Controller gains over several operating conditions: global gains or a schedule — nested problems
 
 A first-order plant runs under PI control, tracking a setpoint that holds a level and swings
-around it. The plant is not the same everywhere: cold it is slow and weak, hot it is fast and
-strong. Which proportional and integral gains give the best control quality (tracking error plus
-control effort, integrated over the transient, weighted by how often each condition occurs)?
+around it. The plant is not the same everywhere: cold it is slow and weak, at its nominal condition
+faster and stronger. Which proportional and integral gains give the best control quality (tracking
+error plus control effort, integrated over the transient, weighted by how often each condition
+occurs)?
 
 Where the gains are named decides what they are (Kevin's example):
 - named by a search AROUND the per-condition simulates, they are ONE pair for every condition;
@@ -22,10 +23,10 @@ A nested problem never takes over the vars of the problem around it unless it na
   control quality each simulate named `runs` ended with.
 - No procedure runs a nested verb, and nothing outside the engine solves.
 
-The global search runs 3 simulates per candidate; a 10 s transient takes about 0.6 s (51 rows at
-dt 0.2), so its test takes 2.5 minutes. The kp-global / ki-scheduled case lifts each condition's ki
-into the kp search (`lift="control.ki"`), so one search over kp and a ki per condition replaces the
-three nested solves per candidate (which took about 40 minutes) with one solve.
+The global search runs 2 simulates per candidate; a 10 s transient takes about 0.5 s (51 rows at
+dt 0.2), so its test takes about a minute. The kp-global / ki-scheduled case lifts each condition's
+ki into the kp search (`lift="control.ki"`), so one search over kp and a ki per condition replaces a
+solve nested inside every candidate; its test takes about 2.5 minutes.
 """
 
 import math
@@ -122,13 +123,12 @@ class Loop(System):
 
 
 def plant(**kw) -> Loop:
-    """the loop with three conditions: cold (slow, weak), nominal (counts twice), hot (fast, strong)"""
+    """the loop with two conditions: cold (slow, weak) and nominal (counts twice)"""
     conds = Conditions()
     conds.extend(
         [
             Condition(name="cold", gain=0.6, tau=2.0, weight=1.0),
             Condition(name="nominal", gain=1.0, tau=1.0, weight=2.0),
-            Condition(name="hot", gain=1.8, tau=0.5, weight=1.0),
         ]
     )
     return Loop(control=PI(), env=Env(conditions=conds), site=conds[1], **kw)

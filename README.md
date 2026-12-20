@@ -52,7 +52,7 @@ solver glue or MDAO boilerplate.
 |---|---|
 | `@forge` `Component` / `System` | the unit of modeling — everything is a component; a `System` owns others |
 | `field` | component **state** (`X`): inputs and solver-changeable variables |
-| `@system_property` | a derived output (`Y = F(X)`), tabulated into every row. `cache=True` keeps the value until something its object reaches is written; `save=False` takes any value and keeps it out of rows |
+| `@system_property` | a derived output (`Y = F(X)`), tabulated into every row. `cache=True` keeps the value until something it reads is written; `save=False` takes any value and keeps it out of rows |
 | `Slot.define(...)` | mount a component into a system (composition); optional/swappable |
 | `Signal.define(target, source)` | push a value from one place to another before/after execution |
 | `Solver.declare_var(...)` | mark a field (local or `slot.path`) the solver may change |
@@ -110,8 +110,8 @@ pip install git+https://github.com/Ottermatics/engforge.git
 ## Learn more
 
 - **[Guide](docs/GUIDE.md)** — running models: the verbs and what they leave on the system,
-  procedures, input matrices and jointly-varying groups, the `Result` object, and the
-  command-line entry point.
+  procedures, input matrices and jointly-varying groups, the `Result` object, and input-set
+  files.
 - **Runnable examples** — by path:
 
   | file | shows |

@@ -210,6 +210,7 @@ dflt_parse_kw = dict(
     min_kw=None,
     save_on_exit=False,
     run_config=None,
+    settle_tol=None,
 )
 # can be found on session._<parm> or session.<parm>
 root_defined = dict(
@@ -251,6 +252,7 @@ REMOVED_OPTIONS = {
     "only_vars": "name the unknowns to take in slv_vars= or vars=",
     "add_obj": "it did nothing: an objective is selected by combos= or named with obj=",
     "save_mode": "a row holds every value of the system",
+    "observe": "map a run with engforge.mapping()",
 }
 
 # (id(component), method name) of the procedures executing right now: a procedure that starts a
@@ -264,21 +266,9 @@ root_possible = list(root_defined.keys()) + list("_" + k for k in root_defined.k
 MAX_PASSES = 10
 
 #: a coupled loop (signals feeding each other to a fixed point) is iterated up to this many passes
-#: before the problem gives up — far above MAX_PASSES, since a slow contraction needs many passes.
-#: A diverging or stuck loop is caught early by the window/blowup guards below, so this cap only
-#: bounds a loop that is still shrinking every window, i.e. converging but very slowly.
+#: before the problem gives up: until a pass changes nothing, or (``settle_tol=``) until every
+#: change of a pass is within the tolerance
 SETTLE_PASSES = 25000
-
-#: a converging loop sets a new smallest change as its error envelope shrinks; an under-damped
-#: (complex-eigenvalue) one does so once per oscillation cycle, so the gap may rise for a run of
-#: passes between troughs. Only when no pass in this WINDOW sets a new minimum is the loop stuck
-#: (a non-deterministic procedure, or a genuinely diverging loop), and the problem raises. The window tolerates the inf-norm
-#: oscillation of a provably-contracting spiral.
-SETTLE_STALL = 256
-
-#: and, independently, a gap that explodes past this multiple of its smallest-seen value is a
-#: diverging loop — raised at once rather than after the whole window.
-SETTLE_BLOWUP = 1e9
 
 #: a root whose worst residual is below this is accepted as solved even if the least-squares status
 #: flag is not "success" (MINPACK can report no-progress while sitting on a linear system's root);
@@ -344,7 +334,7 @@ class Layout:
             ref.set_value(xi)
 
     def scatter_as(self, x, kind, obj):
-        """`scatter`, the writes marked while observing as `kind`'s (the solver's, the
+        """`scatter`, the writes marked while mapping as `kind`'s (the solver's, the
         integrator's) on `obj`, the system of the problem writing"""
         if not graph.observing:
             return self.scatter(x)
@@ -387,7 +377,7 @@ class LiftRef:
         return self._parked
 
     def apply(self):
-        # write the field, just before the child runs (observed: marked as the lifted unknown's)
+        # write the field, just before the child runs (mapping: marked as the lifted unknown's)
         mark = graph.push_mark("lift", None, self.comp) if graph.observing else None
         try:
             self.target.set_value(self._parked)
@@ -479,21 +469,6 @@ def _same_component(a, b, depth) -> bool:
     return len(ma) == len(mb) and all(_unchanged(x, y, depth) for x, y in zip(ma, mb))
 
 
-def _close(a, b) -> bool:
-    """two values differ by round-off only (element by element for arrays and lists of numbers)"""
-    if a is None or b is None:
-        return a is b
-    try:
-        return cmath.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
-    except (TypeError, ValueError):
-        pass
-    try:
-        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
-        return a.shape == b.shape and bool(np.allclose(a, b, rtol=1e-9, atol=1e-12, equal_nan=True))
-    except (TypeError, ValueError):
-        return False
-
-
 def _declared_bounds(system, path):
     """the declared (min, max) of the solver var at `path` on `system`, for a lifted unknown the
     outer optimizer must bound (differential evolution needs both). (None, None) when the var has no
@@ -516,211 +491,51 @@ def _declared_bounds(system, path):
         return (None, None)
 
 
-#: a coupled loop that has stopped contracting has settled where its values repeat exactly over a
-#: whole window of passes (a cycle at the float level) -- each with a period of its own of at most
-#: SETTLE_PERIOD passes, or all of them together with one of at most SETTLE_JOINT passes -- in a
-#: cycle that moves each of them no further than this fraction of itself (half its period times its
-#: largest change): round-off
-DITHER_REL = 1e-9
-SETTLE_PERIOD = 128
-SETTLE_JOINT = 2048
-_TINY = np.finfo(float).tiny  # (a change below the smallest normal float is no change)
-
-
-def _numbers(value):
-    """a field's value as an array of floats (a complex one as its real and imaginary parts), or
-    None where it holds something else (None, a component, a table, text, an integer too large for
-    a float)"""
-    if value is None:
-        return None  # (no number, whatever numpy would make of it)
+def _as_numbers(value):
+    """`value` as an array of complex numbers, or None where it is no number (None, text, an
+    object, an integer beyond a float)"""
+    if value is None or isinstance(value, (str, bytes)):
+        return None
     try:
-        arr = np.asarray(value)
-        kind = arr.dtype.kind
-        if kind in "biuf":
-            return arr.astype(float, copy=False)
-        if kind == "O":  # (numbers as objects: a list of ints, an object array)
-            arr = np.asarray(value, dtype=complex)
-            kind = "c"
-        if kind == "c":
-            return np.stack([arr.real, arr.imag]).astype(float, copy=False)
-    except Exception:  # (whatever a value's own conversion raises: not numbers)
-        pass
-    return None
-
-
-def _field_gap(was, now) -> float:
-    """the largest change of one field in a pass (element by element for numbers in an array or a
-    list); ``inf`` where it holds something else, or NaN or an infinity comes or goes"""
-    try:
-        d = float(abs(now - was))
-    except Exception:
-        w, n = _numbers(was), _numbers(now)
-        if w is None or n is None or w.shape != n.shape or not w.size:
-            return float("inf")
-        with np.errstate(all="ignore"):  # (an element that stays NaN is no change)
-            same = (w == n) | (np.isnan(w) & np.isnan(n))
-            d = float(np.max(np.where(same, 0.0, np.abs(n - w))))
-    return float("inf") if d != d else d
-
-
-def _went_non_finite(was, now) -> bool:
-    """whether a change takes a number to an infinite or NaN one (element by element; an element that
-    stays NaN, or the same infinity, is no change)"""
-    w, n = _numbers(was), _numbers(now)
-    if w is None or n is None or w.shape != n.shape:
-        return False
-    with np.errstate(all="ignore"):
-        same = (w == n) | (np.isnan(w) & np.isnan(n))
-        return bool(np.any(~same & np.isfinite(w) & ~np.isfinite(n)))
-
-
-class _Envelope:
-    """each value's changes over a settle: its smallest finite change (a value whose change sets a
-    new smallest still contracts), and whether it has changed as a number"""
-
-    __slots__ = ("smallest", "numeric")
-
-    def __init__(self):
-        self.smallest, self.numeric = {}, set()
-
-    def update(self, changes) -> tuple:
-        """``(shrank, diverging, blew)``: whether a value changed by less than ever before, or for the
-        first time (its own change still shrinks); the name of one whose finite change exceeds
-        SETTLE_BLOWUP times its smallest (a divergence; a value changing for the first time -- a chain
-        read ahead, a value crossing a threshold -- sets its smallest, and is none); the name of one
-        that went from a number to an infinite or NaN one after it had changed as a number (an
-        overflow, or a domain left)"""
-        shrank, diverging, blew = False, None, None
-        for name, was, now in changes:
-            gap = _field_gap(was, now)
-            seen = self.smallest.get(name)
-            if gap != float("inf"):
-                self.numeric.add(name)
-                if seen is None or gap < seen:
-                    self.smallest[name] = gap
-                    shrank = True
-                elif gap > seen * SETTLE_BLOWUP:
-                    diverging = name
-            elif seen is None:
-                self.smallest[name] = float("inf")  # (a first change, to or from no number)
-                shrank = True
-            elif name in self.numeric and _went_non_finite(was, now):
-                blew = name
-        return shrank, diverging, blew
-
-
-class _Window:
-    """the passes of a settle since a value's change last shrank: each value's largest change and
-    largest size (element by element; None where a change was not one of finite numbers), the last
-    states of each value (a fingerprint a pass: two of its longest periods, a whole window at
-    least), and the last states of all of them together"""
-
-    __slots__ = ("walks", "current", "history", "joint")
-
-    def __init__(self):
-        self.walks, self.current, self.history = {}, {}, {}
-        self.joint = collections.deque(maxlen=max(2 * SETTLE_JOINT, SETTLE_STALL))
-
-    def add(self, changes):
-        for name, was, now in changes:
-            n = _numbers(now)
-            walk = self.walks.get(name, ())
-            if walk is not None:
-                self.walks[name] = _walk(walk, _numbers(was), n)
-            self.current[name] = _fingerprint(now, n)
-        for name, print_ in self.current.items():
-            history = self.history.get(name)
-            if history is None:
-                history = self.history[name] = collections.deque(maxlen=max(2 * SETTLE_PERIOD, SETTLE_STALL))
-            history.append(print_)
-        self.joint.append(hash(tuple(self.current.values())))
-
-    def verdict(self):
-        """True where the values repeat exactly over a whole window up to this pass (`_period`) -- each
-        with a period of its own, or all of them together (independent loops repeat together only at
-        a common multiple of their periods; the values of one loop may repeat only together) -- in a
-        cycle that stays within round-off of itself (`_stays_within`); None where every value changed by
-        round-off only (within DITHER_REL of itself) but is not in such a cycle (yet: a creep -- the
-        tail of a slow contraction, or a drift -- passes on); False otherwise"""
-        for walk in self.walks.values():
-            if walk is None:
-                return False
-            big, size = walk
-            with np.errstate(all="ignore"):
-                if not np.all(big <= np.fmax(DITHER_REL * size, _TINY)):
-                    return False
-        periods = {name: _period(history) for name, history in self.history.items()}
-        if all(periods.values()) and all(_stays_within(self.walks[n], p) for n, p in periods.items()):
-            return True
-        joint = _period(self.joint)
-        if joint and all(_stays_within(walk, joint) for walk in self.walks.values()):
-            return True
+        out = np.asarray(value)
+        if out.dtype.kind not in "biufc":
+            return None
+        return out.astype(complex)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
-def _period(history) -> int:
-    """the period with which the last states (of a value, or of all of them) repeat exactly: the
-    least p for which each of the last ``max(2p, SETTLE_STALL)`` states equals the one p passes
-    before it, with that many kept; 0 where none. The repeat holds over a whole window: a value at
-    rest for a pass, or between steps it takes once in a while, has no period."""
-    h = list(history)
-    n = len(h)
-    for p in range(1, n // 2 + 1):
-        span = max(2 * p, SETTLE_STALL)
-        if span > n:
-            break
-        if all(h[-i] == h[-i - p] for i in range(1, span - p + 1)):
-            return p
-    return 0
-
-
-def _stays_within(walk, period) -> bool:
-    """whether a value in a cycle of `period` passes stays within round-off of itself: the furthest
-    a cycle can move from any of its states, half its period times its largest change (`walk`),
-    within DITHER_REL of its size (element by element)"""
-    big, size = walk
-    with np.errstate(all="ignore"):
-        return bool(np.all(0.5 * period * big <= np.fmax(DITHER_REL * size, _TINY)))
-
-
-def _walk(walk, w, n):
-    """a value's walk (its largest change and largest size, element by element; ``()`` before its
-    first change) with one more change from `w` to `n` (`_numbers`), or None where that is no change
-    of finite numbers (an element that stays NaN, or the same infinity, is no change)"""
-    if w is None or n is None or w.shape != n.shape:
+def _numbers_of(was, now):
+    """(before, after) as arrays of numbers of one shape, or None"""
+    before, after = _as_numbers(was), _as_numbers(now)
+    if before is None or after is None or before.shape != after.shape or before.size == 0:
         return None
-    with np.errstate(all="ignore"):
-        d = n - w
-        if not np.all(np.isfinite(d)):
-            same = (w == n) | (np.isnan(w) & np.isnan(n))
-            if np.any(~np.isfinite(d) & ~same):
-                return None  # (to or from inf or NaN: no round-off)
-            d = np.where(same, 0.0, d)
-        d = np.abs(d)
-        size = np.fmax(np.abs(w), np.abs(n))
-    if walk == ():
-        return d, size
-    return np.maximum(walk[0], d), np.fmax(walk[1], size)
+    return before, after
 
 
-def _answer_reads(address, sure, assumed) -> tuple:
-    """``(what reads the field at `address` in a problem's answer, whether by a read the problem map
-    follows)``, or ``(None, False)`` (`Problem._watch`'s `sure` and `assumed`): a slot is read where a
-    field of the component it holds is"""
-    if address in sure:
-        return sure[address], True
-    if address in assumed:
-        return assumed[address], False
-    obj = graph.instance(address[0])
-    held = getattr(obj, "__dict__", {}).get(address[1]) if obj is not None else None
-    if isinstance(held, configuration.Configuration):
-        uid = graph.uid(held)
-        names = [f.name for f in attrs.fields(type(held))]
-        for reads, followed in ((sure, True), (assumed, False)):
-            for name in names:
-                if (uid, name) in reads:
-                    return reads[(uid, name)], followed
-    return None, False
+def _non_finite(was, now) -> bool:
+    """a number (or an array of numbers) that turned infinite or NaN as it changed"""
+    pair = _numbers_of(was, now)
+    return pair is not None and bool(np.any(np.isfinite(pair[0]) & ~np.isfinite(pair[1])))
+
+
+def _finite_change(was, now) -> bool:
+    """a number (or an array of numbers) that changed from finite values to finite values"""
+    pair = _numbers_of(was, now)
+    return pair is not None and bool(np.all(np.isfinite(pair[0])) and np.all(np.isfinite(pair[1])))
+
+
+def _change(was, now):
+    """how far a value moved in a pass, measured against ``max(1, |value|)`` (the largest over an
+    array's elements); None where it is no number"""
+    pair = _numbers_of(was, now)
+    if pair is None:
+        return None
+    before, after = pair
+    gap = np.abs(after - before) / np.maximum(1.0, np.abs(after))
+    with np.errstate(invalid="ignore"):
+        out = float(np.nanmax(gap)) if np.any(np.isfinite(gap)) else float("inf")
+    return out
 
 
 def _label(entries, key) -> str:
@@ -749,36 +564,6 @@ def _record(problem, name, entries):
         limits[name] = 2 * max(32, len(record))
 
 
-def _set_aside_unread(sesh):
-    """the fields armed at the last step and never read (`_watch_after`): their warnings wait for the
-    end of the run (`Problem._warn_armed_unread`), one a message"""
-    armed, unread = sesh._armed_keys, sesh._unread
-    if unread:
-        for address in sorted(armed):
-            if address in unread:
-                sesh._never_read.setdefault(unread[address], None)
-        unread.clear()
-    armed.clear()
-
-
-def _fingerprint(value, numbers):
-    """a short stand-in for a value, equal for equal values (NaN in the same place too)"""
-    if numbers is not None:
-        data = np.ascontiguousarray(numbers).tobytes()
-        return numbers.shape, hashlib.blake2b(data, digest_size=16).digest()
-    try:
-        hash(value)
-        return value
-    except Exception:
-        return id(value)
-
-
-# TODO: output options extend_dataframe=True,return_dataframe=True,condensed_dataframe=True,return_system=True,return_problem=True,return_df=True,return_data=True
-# TODO: connect save_data() output to _data table.
-# TODO: move dataframe mixin here, system should return a dataframe, and the problem should be able to save data to the dataframe, call this class Problem(). With default behavior it could seem like a normal dataframe is returned on problem.return(*state,exit,revert...)
-
-
-# Special exception classes handled in exit
 class IllegalArgument(Exception):
     """an exception to exit the problem context as specified"""
 
@@ -1067,12 +852,9 @@ class ProblemExec:
     _changes = None
     # what a root owns while it is open (problem_graph.open): its scope (uid -> object, what its
     # system reaches, growing with what comes into it), its change logs (its contexts' and its
-    # evaluations', innermost last), its stamps (uid -> the last write to it, or, for an object
-    # whose cached values were read in it (`_cached`), to what it reaches), the objects whose
-    # cached values depend on a written one (`_dependents`, uid -> uids, for one structure), its token
+    # evaluations', innermost last), its token (the order problems opened in)
     _scope = None
     _logs = None
-    _stamps = None
     # the unknowns, equations and objectives (name -> "min" | "max") this problem was given by name
     # at the call (_named_at_call)
     _named_vars = ()
@@ -1093,11 +875,7 @@ class ProblemExec:
     # those of its latest pass (Case.children), not those of the refresh after a revert
     _passes = 0
     _refreshing = False
-    _cached = None
-    _dependents = None
-    _dependents_at = None
     _token = 0
-    _opened_at = 0
     # a problem that integrates or solves dynamics counts the writes to a dynamic component's
     # parameters: its matrices are rebuilt when the count moved
     _dynamic = False
@@ -1113,10 +891,7 @@ class ProblemExec:
     _bound = {}  # {target address: signal name} written from a property in the pre phase
     _pre_pass = None  # the pass of pre signals laid out by the build (`_lay_out_pre_pass`)
     _rate_plan = None  # a march's rates laid out for its build and states (`_rate_plan`)
-    _armed_keys = None  # the fields armed after a reverting child (`_watch_after`), this step
-    _unread = None  # those of them the map only assumes the answer reads -> the warning if never read
-    _never_read = None  # the warnings of those never read at the steps before, this run
-    _pending = None  # fields a child of this step put back that the answer surely reads -> what stops
+    _pending = None  # fields a child of this step put back that the answer reads -> what stops
     _own = None  # the addresses the problem writes itself at every point (`Problem._own_addresses`)
     _writes_checked = None  # the build (and kind) `_check_signal_writes` last passed
     entered: bool = False
@@ -2105,8 +1880,6 @@ class ProblemExec:
                 raise
         finally:
             # whatever the exit raised, this context lets go of its log and of the session
-            if self._armed_keys:
-                configuration.disarm(self)
             if self.is_root:
                 self._hand_result_up()
             # (a loop left early closes quietly: a problem around it may have closed it already)
@@ -2341,7 +2114,7 @@ class ProblemExec:
         # the row is read through the references of the tree as it is now
         if not sesh.compile(sesh=sesh) and sesh._volatile_refs:
             sesh.gather_record_refs(sesh=sesh)
-        # (observed: a row reads every property; those reads are not the model's, what a getter
+        # (mapping: a row reads every property; those reads are not the model's, what a getter
         # reads in them is)
         mark = graph.push_mark("record", None, sesh.system) if graph.observing else None
         try:
@@ -2462,8 +2235,8 @@ class ProblemExec:
         sesh._dt = dt if dt_calc <= 0 else dt_calc
         if sesh._clocked:
             if time != lt:
-                # the march's clock moved: stamp the objects it holds so a value cached on reading
-                # the clock (self.time) is recomputed at the new time, as a field write would be
+                # the march's clock moved: an event (a value cached on reading the clock keeps the
+                # time it was computed at, and is computed again at another)
                 graph.clock_moved(sesh)
         else:
             graph.keep_time(sesh, time)
@@ -2698,7 +2471,7 @@ class ProblemExec:
         _, _, index, integrators, dynamic = plan
         rates = [np.nan] * len(index)
 
-        # (observed, the rates read and the outputs written here are the integrator's)
+        # (mapping: the rates read and the outputs written here are the integrator's)
         mark = graph.push_mark("integrator", None, sesh.system) if graph.observing else None
         try:
             # ad hoc time integration
@@ -2788,9 +2561,6 @@ class ProblemExec:
         loop = sesh._stepping() if sesh._stepping is not None else None
         paused = loop is not None and loop._runner is getcurrent()
         del loop
-        if sesh._armed_keys is not None:
-            configuration.disarm(sesh)  # a new step: the last one's armed inputs are let go
-            _set_aside_unread(sesh)
         if sesh._pending:
             sesh._pending.clear()  # (and its pending ones)
         if not (sesh._each_procedures or sesh._children or paused):
@@ -2806,7 +2576,7 @@ class ProblemExec:
                         f"does not select"
                     )
                 _running_procedures.add(key)
-                # (observed: what the step code writes, and the problems it gives, are its)
+                # (mapping: what the step code writes, and the problems it gives, are its)
                 mark = (
                     graph.push_mark("each", name.rsplit(".", 1)[-1], fn.__self__)
                     if graph.observing
@@ -2820,8 +2590,8 @@ class ProblemExec:
                         graph.pop_mark(mark)
             for child in sesh._children:
                 mark = graph.push_mark("child", child.name, child.system) if graph.observing else None
-                # lift: the child sets the fields to its lifted values as it opens (inside its own
-                # observation, when it observes: they are its run's input)
+                # lift: the child sets the fields to its lifted values as it opens (they are its
+                # run's input)
                 child._lifting = child._lift_refs
                 child._watched = True  # (what its run puts back, this step watches)
                 try:
@@ -2840,7 +2610,7 @@ class ProblemExec:
             body = configuration.scope_open(sesh)
             try:
                 step = Step(final, solves=sesh.level_name == "solve")
-                # (observed: what the loop body writes and reads is its, on the loop's greenlet)
+                # (mapping: what the loop body writes and reads is its, on the loop's greenlet)
                 mark = graph.push_mark("body", None, sesh.system) if graph.observing else None
                 try:
                     getcurrent().parent.switch(step)  # the loop body runs; the next step resumes here
@@ -2857,51 +2627,46 @@ class ProblemExec:
         """after a child of the step ran: what its run put back is watched (`_watch_after`). Where a
         step of the problem around watches this problem's own run (it runs it as a child:
         `Problem._watched`), what the child kept is the step's own and goes, with what it put back,
-        to this problem's record for that step (`Problem._wrote`, `Problem._lost`)"""
+        to this problem's record for that step (`Problem._wrote`, `Problem._lost`), and so does
+        whether it marched (`Problem._marched`)"""
         self._watch_after(child)
         owner = self.sesh._problem
         if owner is not None and owner._watched:
             if not child._revert:
                 _record(owner, "_wrote", getattr(child, "_wrote", None))
             _record(owner, "_lost", getattr(child, "_lost", None))
+            owner._marched = owner._marched or child._marched
 
     def _watch_after(self, child):
         """after a child of the step ran (attached, or given by the step code): each field its run
         put back an input to (`Problem._lost`: the field it or a problem in it was given, at its
         source where that is a signal's target, by its own signals; the unknowns it solved; all of
-        them where it reverts, only its own reverting problems' where it keeps) that this problem's
-        answer reads, and that is not this problem's own nor written by the step, is watched to the
-        end of the step. A read the problem map follows is pending: when the problem reads its
-        answer, it stops the run unless the step has written the field by then (`_check_pending`),
-        however the answer reads it (a signal, a procedure, a cache, an expression). A read the map
-        only assumes is armed (`configuration._Tripwire`): read while answering, it stops the run
-        unless the step wrote the field; never read, it warns."""
+        them where it reverts, only its own reverting problems' where it keeps) that is not this
+        problem's own nor written by the step is discarded. Where this problem's answer reads it
+        (the rows of its readers reach it, `Problem._watch`), it is pending: when the problem reads
+        its answer it stops the run unless the step has written the field by then
+        (`_check_pending`). Where the map cannot follow a reader's row, whether it reads the field
+        cannot be known: it is pending too, and the stop asks what the reader reads (``reads=``)."""
         sesh = self.sesh
         owner, lost = sesh._problem, getattr(child, "_lost", None)
         if owner is None or not lost:
             return
-        watch = owner._watch(sesh)
+        # (an integrator's state moves only in a march: the child's run, or this problem's)
+        watch = owner._watch(sesh, marched=child._marched or owner.verb == "simulate")
         if watch is None:
             return  # (the problem reads no answer)
-        sure, assumed = watch
+        reads, unknown = watch
         own = sesh._own or ()
         written = {key for log in (sesh._logs or ()) for key in log}
         for address, path in lost.items():
             if address in own or address in written:
                 continue
-            reader, followed = _answer_reads(address, sure, assumed)
-            if reader is None:
+            if unknown is not None:  # (whether it is read cannot be known: it stops unless written)
+                sesh._pending.setdefault(address, owner._unfollowed_message(child, path, *unknown))
                 continue
-            stop, warn = owner._trap_messages(child, path, reader)
-            if followed:
-                sesh._pending.setdefault(address, stop)
-                continue
-            obj = graph.instance(address[0])
-            if obj is not None and configuration.arm(obj, address[1], sesh, stop):
-                sesh._armed_keys.add(address)
-                sesh._unread[address] = warn  # (watched, if never read: it warns)
-            else:
-                owner._warn_once(warn)
+            reader = reads.get(address)
+            if reader is not None:
+                sesh._pending.setdefault(address, owner._trap_message(child, path, reader))
 
     def _check_pending(self):
         """the problem reads its answer: a field pending since a child of this step put it back
@@ -3375,9 +3140,8 @@ class ProblemExec:
                         f"{', '.join(f'{o}={v!r}' for o, v in given.items() if v)} names no "
                         f"objective: the loop tells it one at every step (step.tell(value))"
                     )
-                # (observed, what the solver reads is marked its own)
+                # (mapping: what the solver reads is marked its own)
                 mark = graph.push_mark("solver", None, sesh.system) if graph.observing else None
-                was = configuration.answering(sesh)
                 try:
                     self._check_pending()  # (a child's put-back input the answer reads: stop)
                     if told is None:
@@ -3388,13 +3152,10 @@ class ProblemExec:
                         )
                     out = (objective, tuple(read() for read in readers), ys)
                 finally:
-                    configuration.answering(was)
                     if mark is not None:
                         graph.pop_mark(mark)
             finally:
                 configuration.scope_close(entries, revert=True)
-                if sesh._armed_keys:
-                    configuration.disarm(sesh)
                 if sesh._pending:
                     sesh._pending.clear()
 
@@ -3412,9 +3173,6 @@ class ProblemExec:
         sesh = self.sesh
         sesh.compile(sesh=sesh)
         sesh._passes += 1
-        if graph.observing:  # (an observed run counts its passes)
-            for obs in graph._observations:
-                obs.passes += 1
         sesh.apply_pre_signals()
         sesh.run_procedures()
 
@@ -3429,11 +3187,11 @@ class ProblemExec:
         answer of a solve and at every rate evaluation of a transient.
 
         If the second pass does change something the problem says so once, and from then on
-        repeats passes until one changes nothing, raising after `MAX_PASSES`."""
+        repeats passes until one changes nothing, or, with ``settle_tol=`` stated, until every
+        change of a pass is within it (relative to ``max(1, |value|)``); a number that turns
+        infinite or NaN as it changes raises at once, and so does the cap (`SETTLE_PASSES`; a kept
+        transient, which moves the clock at every pass, `MAX_PASSES`)."""
         sesh = self.sesh
-        if graph.observing:  # (an observed run counts the settles those passes were made for)
-            for obs in graph._observations:
-                obs.settles += 1
         self.propagate()
         settled = sesh._settled
         if moved is not None:
@@ -3457,74 +3215,42 @@ class ProblemExec:
                 f"the same result when it runs again from the same inputs. Passes are repeated "
                 f"until nothing changes." + _kept_time_moved(entries)
             )
-        # a kept transient (simulate(revert=False)) marches the time forward every pass: it is not
-        # a fixed point, and more passes only march it further, so keep the original bounded budget
-        # and raise. Only a loop that does not move the clock is iterated to a fixed point below.
-        if any(key[1] == TIME_KEY for key in entries):
-            for _ in range(MAX_PASSES - 2):
-                changes = self._another_pass(entries)
+        # a pass that changes nothing is a fixed point; with settle_tol= stated, a pass whose every
+        # change is within it ends the settle too. A kept transient (simulate(revert=False)) marches
+        # the time forward every pass: it is no fixed point and keeps a short bound (MAX_PASSES).
+        # The engine accepts nothing else: a number that turns infinite or NaN as it changes stops
+        # the run at once, and the cap stops it with the values still moving and by how much.
+        tol = getattr(sesh, "settle_tol", None)
+        cap = MAX_PASSES - 2 if any(key[1] == TIME_KEY for key in entries) else SETTLE_PASSES
+        numeric = set()  # the values that changed as numbers in this settle (finite to finite)
+        for n in range(cap + 1):
+            if n:  # (the pass above is the first)
+                changes = self._another_pass(entries, keyed=True)
                 if not changes:
-                    return
-            if all(_close(was, now) for name, was, now in changes):
-                return  # round-off that never comes to rest exactly
-            raise IllegalArgument(
-                f"signals and procedures do not settle: {[c[0] for c in changes[:6]]} still change "
-                f"after {MAX_PASSES} passes. A procedure must give the same result when it runs "
-                f"again from the same inputs." + _kept_time_moved(entries)
-            )
-
-        # a coupled loop (signals feeding each other, a fixed point) settles geometrically: keep
-        # passing while a value's own change still shrinks, up to SETTLE_PASSES, instead of giving
-        # up at MAX_PASSES. Each value is judged on its own (`_Envelope`), so a loop at rest does not
-        # hide one still contracting. A value whose finite change exceeds a billion times its own
-        # smallest diverges (its first change -- a chain read ahead, a value crossing a threshold --
-        # sets that smallest), and so does one that goes to inf or NaN after changing as a number.
-        # When no value has set a smaller change of its own for a window of passes (SETTLE_STALL),
-        # the window decides (`_Window.verdict`): values changing by round-off and repeating exactly
-        # (a cycle at the float level: each value with a period of its own, or all of them together)
-        # have settled; changing by round-off but not repeating (yet), they are passed on (the tail
-        # of a slow contraction comes to rest; a drift, or a procedure that never repeats, meets
-        # SETTLE_PASSES); a larger change raises. Values are told apart by where they are logged
-        # (two parts of one name are two values).
-        why = f"A coupled loop did not reach a fixed point in {SETTLE_PASSES} passes."
-        envelope, window, stalled = _Envelope(), _Window(), 0
-        envelope.update(changes)
-        for _ in range(SETTLE_PASSES):
-            changes = self._another_pass(entries, keyed=True)
-            if not changes:
-                return  # a fixed point: nothing moved (compared bit-exact by `_unchanged`)
-            shrank, diverging, blew = envelope.update(changes)
-            if blew is not None or diverging is not None:
-                why = (
-                    f"{_label(entries, blew)} went to an infinite or NaN value as it changed: a "
-                    f"coupled loop must contract toward a fixed point (a value with no meaning in "
-                    f"some state can be None there)."
-                    if blew is not None
-                    else f"The change of {_label(entries, diverging)} grew without bound: a coupled "
-                    f"loop must contract toward a fixed point."
+                    return  # at rest: nothing moved (compared bit-exact by `_unchanged`)
+            # (a first change to inf or NaN, a read-ahead's, is a value of its own: kept)
+            blew = next((key for key, was, now in changes if key in numeric and _non_finite(was, now)), None)
+            numeric.update(key for key, was, now in changes if _finite_change(was, now))
+            if blew is not None:
+                raise IllegalArgument(
+                    f"signals and procedures do not settle: {_label(entries, blew)} went to an "
+                    f"infinite or NaN value as it changed. A loop must come to rest at a fixed point "
+                    f"(a value with no meaning in some state can be None there)." + _kept_time_moved(entries)
                 )
-                break
-            if shrank:
-                window, stalled = _Window(), 0  # a value's own change still shrinks: a new window
-                continue
-            window.add(changes)
-            stalled += 1
-            if stalled >= SETTLE_STALL:
-                verdict = window.verdict()
-                if verdict:
-                    return  # round-off, each value repeating: settled
-                if verdict is False:
-                    why = (
-                        "They are not converging — the change stopped shrinking: a procedure must "
-                        "give the same result when it runs again from the same inputs, and a coupled "
-                        "loop must contract toward a fixed point."
-                    )
-                    break
-                stalled = 0  # (round-off, not all repeating yet: the window goes on)
+            if tol is not None and all(
+                (gap := _change(was, now)) is not None and gap <= tol for key, was, now in changes
+            ):
+                return  # within the tolerance stated
+        moving = []
+        for key, was, now in changes[:6]:
+            gap = _change(was, now)
+            moving.append(f"{_label(entries, key)} by up to {gap:.3g}" if gap is not None else _label(entries, key))
         raise IllegalArgument(
-            f"signals and procedures do not settle: {_labels(entries, changes)} still change. "
-            + why
-            + _kept_time_moved(entries)
+            f"signals and procedures do not settle: after {cap} passes {', '.join(moving)} still "
+            f"change (relative to max(1, |value|)). A procedure must give the same result when it "
+            f"runs again from the same inputs, and a loop must come to rest at a fixed point; a "
+            f"loop that ends in round-off settles where the verb states the change it accepts "
+            f"(settle_tol=)." + _kept_time_moved(entries)
         )
 
     def _another_pass(self, entries, keyed=False) -> list:
@@ -3569,16 +3295,12 @@ class ProblemExec:
         for name, kept in sesh._var_alias.items():  # an unknown merged into another by a signal
             if kept in output["Xans"]:
                 output["Xans"][name] = output["Xans"][kept]
-        was = configuration.answering(sesh)
-        try:
-            self._check_pending()  # (a child's put-back input the answer reads: stop)
-            output["Yobj"] = {p: yit.value(yit.comp, self) for p, yit in Yref.items()}
-            cons = sesh.constraints
-            output["Ycon"] = {
-                name: con["value"]() for con, name in zip(cons["constraints"], cons["info"])
-            }
-        finally:
-            configuration.answering(was)
+        self._check_pending()  # (a child's put-back input the answer reads: stop)
+        output["Yobj"] = {p: yit.value(yit.comp, self) for p, yit in Yref.items()}
+        cons = sesh.constraints
+        output["Ycon"] = {
+            name: con["value"]() for con, name in zip(cons["constraints"], cons["info"])
+        }
 
         de = answer.fun
         # the default threshold is on a residual: an objective's value at its optimum may be any
@@ -4175,7 +3897,7 @@ class ProblemExec:
 
     def apply_pre_signals(self):
         """applies all pre signals: as the build laid them out (`_lay_out_pre_pass`); while
-        observed, or logging each signal, by the loop over the signal table"""
+        mapping, or logging each signal, by the loop over the signal table"""
         msg_lvl = self.log_level <= 2
         if self.log_level < 5:
             self.msg(f"applying pre signals", lvl=6)
@@ -4231,7 +3953,7 @@ class ProblemExec:
                         f"@Solver.procedure(combos=...) with a combo the inner problem does not select"
                     )
                 _running_procedures.add(key)
-                # (observed: what it writes and reads, and the problems it runs, are its)
+                # (mapping: what it writes and reads, and the problems it runs, are its)
                 mark = graph.push_mark("procedure", key[1], fn.__self__) if graph.observing else None
                 try:
                     fn()
@@ -4638,7 +4360,7 @@ SOLVER_ONLY = tuple(k for k in slv_dflt_options if k not in SELECTION_OPTIONS) +
 )
 #: what each verb takes besides its inputs and its root's options (an input when the system has a
 #: field or a slot of that name: given in the verb's `inputs=` dict, or at a call)
-_EVERY_VERB = ("carry", "sequence", "inputs", "observe")
+_EVERY_VERB = ("carry", "sequence", "inputs")
 VERB_OPTIONS = {
     "eval": _EVERY_VERB,
     "solve": _EVERY_VERB + ("scope", "config"),
@@ -4780,10 +4502,11 @@ class Problem:
     _used = True  # until it is built: a problem that could not be built has nothing to warn of
     _lifting = ()  # a lifted child's LiftRefs while its parent's step runs it (applied as it opens)
     _watched = False  # a step of another problem runs it, and watches what its run puts back
+    _marched = False  # its run (a problem in it, where it is watched) marched
 
     def __init__(
         self, system, verb, inputs=None, given=None, *, revert, carry, sequence=None, args=None, lift=None,
-        observe=None, **root
+        **root
     ):
         """
         :param verb: ``eval``, ``solve``, ``search`` or ``simulate``
@@ -4795,9 +4518,6 @@ class Problem:
             run started with
         :param sequence: override rows crossed innermost
         :param args: what a point of the verb takes (simulate: ``dt``, ``endtime``)
-        :param observe: each run is observed (engforge.observation): its `Result` holds what was
-            written and read and by which code (``result.observation``), and the map of it
-            (``result.map``, made when first read). Observing changes no value.
         :param root: options of the root context (simulate: ``dxdt``, ``run_solver``, ``min_kw``)
         """
         merged = {}
@@ -4809,13 +4529,6 @@ class Problem:
         refuse_removed_options(system, (), merged)
         self.system = system
         self.verb = verb
-        if observe is not None and "observe" in self._own():
-            # a model with a field named observe: the field is given in inputs=, and no value at the
-            # call is read as the verb's option (a bool would quietly switch observation on instead)
-            raise IllegalArgument(
-                f"observe={observe!r}: {type(system).__name__} has a field named observe, so a verb "
-                "cannot take observe= as its option on it: give the field in inputs={'observe': ...}"
-            )
         for name, value in (("revert", revert), ("carry", carry)):
             # the verb's own keyword, never a field of that name: say so rather than read 7.0 as True
             if not isinstance(value, (bool, np.bool_)) and name in self._own():
@@ -4829,8 +4542,6 @@ class Problem:
         # TODO(points-language): the assembly point where points=/choose=/iter=/iterfilter=
         # would be taken and the (lazy) iteration plan built. Defined in docs/IDEAS.md §10.
         self._revert, self._carry = revert, carry
-        self._observe = bool(observe)
-        self._observing = None  # (the observation context of the run in progress, and its Observation)
         # C2-lift: the unknown paths this problem's enclosing solve drives (as a child with lift=);
         # the LiftRefs it builds from them are kept on the child and collected by the parent's
         # all_problem_vars from `_children` at compile — there is no separate registry
@@ -4998,14 +4709,14 @@ class Problem:
         by the step code) leaves only its Result: the inputs it was given are gone before this
         problem reads its own state. Where this problem's answer -- the objective and equations its
         call names (``obj=``, ``zeros=``), or the objectives, equations and limits it selects by
-        combos -- reads a field such a child wrote an input to, the run would answer for the field
-        as it was, reported as a success: each one stands armed from the child's put-back to the end
-        of the step (`ProblemExec._watch_after`), the problem map saying how sure the read is (one
-        it follows; one it only assumes, which warns where it never happens). The run's own fields
-        -- its unknowns and its inputs, by any name -- are never armed. A child's value read by name
-        (``obj="sub.q"``) is the child's own and is no live read."""
+        combos -- reads a field such a child wrote an input to (its readers' access rows,
+        `_watch`), the run would answer for the field as it was, reported as a success: the field is
+        pending from the child's put-back (`ProblemExec._watch_after`), and reading the answer stops
+        the run unless the step wrote it by then. The run's own fields -- its unknowns and its
+        inputs, by any name -- are never pending. A child's value read by name (``obj="sub.q"``) is
+        the child's own and is no live read."""
         root._own = self._own_addresses(root, inputs)
-        root._armed_keys, root._unread, root._pending, root._never_read = set(), {}, {}, {}
+        root._pending = {}
         # this run's record, for the problem around it: the fields written to (its inputs, as
         # `_inputs_at_roots` writes them, and its unknowns), and those put back by the end of the run
         self._wrote = {
@@ -5013,66 +4724,94 @@ class Problem:
             for name, r in (getattr(root, "Xref", None) or {}).items()
             if isinstance(r, Ref) and isinstance(r.address, tuple)
         }
-        self._lost, self._limits, self._warned = {}, {}, set()
+        self._lost, self._limits = {}, {}
+        self._marched = self.verb == "simulate"
 
-    def _watch(self, root):
-        """``(fields this problem's answer reads by reads the problem map follows -> what reads
-        them, fields it only assumes they read -> what reads them)``, once per structure; None
-        where the problem reads no answer"""
+    def _watch(self, root, marched=False):
+        """``(the addresses this problem's answer reads -> what reads them, None or (the reader whose
+        row the map cannot follow, its Refusal))``, from the rows of its readers resolved on the
+        live objects (`engforge.access`), and through the selected signals and procedures of the
+        pre phase, and the integrators where a march runs (`marched`): what feeds a field the answer
+        reads is read too. Once per structure; None where the problem reads no answer."""
+        from engforge.access import Refusal, addresses, expression_addresses, written
+
         at = (graph.generation, graph.structure)
-        memo = self.__dict__.get("_watching")
-        if memo is not None and memo[0] == at:
-            return memo[1]
+        memo = self.__dict__.setdefault("_watching", {})
+        hit = memo.get(marched)
+        if hit is not None and hit[0] == at:
+            return hit[1]
         readers = self._readers(root)
         found = None
         if readers:
-            sure = self._fields_read(readers, "optimistic")
-            assumed = {a: r for a, r in self._fields_read(readers, "pessimistic").items() if a not in sure}
-            found = (sure, assumed)
-        self._watching = (at, found)
-        return found
+            reads, unknown = {}, None
 
-    def _fields_read(self, readers, stance) -> dict:
-        """each field the `readers` read through the map of `stance` -> the first of them"""
-        import networkx as nx
+            def note(gids, label):
+                grew = False
+                for g in gids:
+                    address = graph.address(g)
+                    if address is not None and address not in reads:
+                        reads[address] = label
+                        grew = True
+                return grew
 
-        m = graph.map(self.system, problem=self, stance=stance)
-        found = {}
-        for node, reader in readers:
-            if node in m:
-                for a in nx.ancestors(m, node):
-                    if m.nodes[a].get("kind") in ("field", "slot"):
-                        found.setdefault(a, reader)
+            for label, kind, what in readers:
+                got = expression_addresses(self.system, what) if kind == "call" else addresses(*what)
+                if isinstance(got, Refusal):
+                    unknown = unknown or (label, got)
+                    continue
+                note(got, label)
+            feeders = []  # (what it is, what it reads, what it writes): the pre phase's code
+            for sig in (getattr(root, "signals", None) or {}).values():
+                decl, owner = getattr(sig, "signal", None), getattr(sig, "system", None)
+                if decl is not None and owner is not None and sig.mode in ("pre", "both"):
+                    feeders.append((f"the signal {decl.name!r}", owner, decl.name))
+            for name, fn in (getattr(root, "_procedures", None) or {}).items():
+                feeders.append((f"the procedure {name!r}", fn.__self__, name.rsplit(".", 1)[-1]))
+            for _, comp in graph.walk(self.system) if marched else ():  # (from its rate)
+                for name in graph.schema(type(comp)).integrators:
+                    feeders.append((f"the integrator {name!r}", comp, name))
+            fed = []
+            for label, owner, name in feeders:
+                try:
+                    r, w = addresses(owner, name), written(owner, name)
+                except KeyError:
+                    continue
+                if isinstance(r, Refusal) or isinstance(w, Refusal):
+                    unknown = unknown or (label, r if isinstance(r, Refusal) else w)
+                    continue
+                fed.append((r, {graph.address(g) for g in w}))
+            grew = True
+            while grew:  # (what feeds what the answer reads, to the fixed point)
+                grew = False
+                for r, w in fed:
+                    hit = next((reads[a] for a in w if a in reads), None)
+                    if hit is not None and note(r, hit):
+                        grew = True
+            found = (reads, unknown)
+        memo[marched] = (at, found)
         return found
 
     @staticmethod
-    def _trap_messages(child, path, reader):
-        """(what stops the run, what warns) for the `path` a reverting `child` was given, read by
-        `reader`"""
+    def _trap_message(child, path, reader):
+        """what stops the run: the `path` a reverting `child` was given, read by `reader`"""
         name = child.name or child.verb
-        head = (
-            f"the {child.verb} {name!r} puts its run back, so the {path} it is given is gone before "
-            f"{reader} reads it"
-        )
-        tail = (
-            f"Pass revert=False to make {path} this problem's, or read the child's value by name "
-            f"({name}.<value>)"
-        )
         return (
-            f"{head}: the run would answer for {path} as it was. {tail}",
-            f"{head} (the problem map cannot follow a function on the way, so this read is assumed). "
-            f"{tail}",
+            f"the {child.verb} {name!r} puts its run back, so the {path} it is given is gone before "
+            f"{reader} reads it: the run would answer for {path} as it was. Pass revert=False to "
+            f"make {path} this problem's, or read the child's value by name ({name}.<value>)"
         )
 
-    def _warn_once(self, message):
-        """warn `message` once a run (a component made again at every step is one field to the
-        reader)"""
-        from engforge.inspection import MapWarning
-
-        warned = self.__dict__.setdefault("_warned", set())
-        if message not in warned:
-            warned.add(message)
-            warnings.warn(message, MapWarning, stacklevel=3)
+    @staticmethod
+    def _unfollowed_message(child, path, reader, refusal):
+        """what stops the run: the `path` a reverting `child` was given, where the map cannot follow
+        `reader` (its `refusal`) to know whether it reads it"""
+        name = child.name or child.verb
+        return (
+            f"the {child.verb} {name!r} puts its run back, so the {path} it is given is gone before "
+            f"this problem reads its answer, and the map cannot follow {reader}: {refusal}. State "
+            f"what it reads ({refusal.hint}), pass revert=False to make {path} this problem's, or "
+            f"read the child's value by name ({name}.<value>)"
+        )
 
     def _own_addresses(self, root, inputs) -> frozenset:
         """the addresses this problem writes itself, at every point, before it reads: its unknowns
@@ -5115,24 +4854,14 @@ class Problem:
             out.append(source.address)
         return out
 
-    def _warn_armed_unread(self, root):
-        """a field armed after a reverting child whose read the problem map only assumes, never
-        read while the problem read its answer: it warns, once a run"""
-        if getattr(root, "_never_read", None) is None:
-            return
-        _set_aside_unread(root)  # (the last step's)
-        for message in root._never_read:
-            self._warn_once(message)
-
     def _readers(self, root) -> list:
-        """``(map node, what it is)`` of what this problem reads at its answer: the objective and
-        equations its call names (the nodes ``(uid, "obj=")``, ``(uid, "zeros=")``), and, for a
-        solve or a search, the declared objectives, equations and limits it selects by combos (each
-        declaration's node), from its references (`root`, the open context)"""
+        """``(what it is, kind, what)`` of what this problem reads at its answer: the objective and
+        equations its call names (kind ``call``: the expression), and, for a solve or a search, the
+        declared objectives, equations and limits it selects by combos (kind ``decl``: ``(the
+        object declaring it, its name)``), from its references (`root`, the open context)"""
         refs = getattr(root, "_sys_refs", None) or {}
         chosen = refs.get("attrs") or {}
         types = (refs.get("type") or {}).get("solver") or {}
-        u = graph.uid(self.system)
         answers = self.verb in ("solve", "search")  # (an eval or a march reads no answer)
         out = []
         for option, part, what in (
@@ -5142,7 +4871,7 @@ class Problem:
         ):
             text = self._given.get(option) if option else None
             if text:
-                out.append(((u, f"{option}="), f"{option}={text!r}"))
+                out.append((f"{option}={text!r}", "call", text))
                 continue
             if not answers:
                 continue
@@ -5154,7 +4883,7 @@ class Problem:
                 solvers = graph.schema(type(owner)).solvers
                 name = next((n for n, s in solvers.items() if s is declared), None)
                 if name is not None:
-                    out.append(((graph.uid(owner), name), f"the {what} {scoped!r}"))
+                    out.append((f"the {what} {scoped!r}", "decl", (owner, name)))
         return out
 
     @property
@@ -5290,43 +5019,25 @@ class Problem:
                 given["run_config"] = RunConfig(
                     method=cfg.method, tol=NESTED_SOLVE_TOL, options=cfg.options
                 )
-        if self._observe:  # observed from before the root opens: its entry writes the first point
-            context = graph.observe()
-            self._observing = (context, context.__enter__())
-        try:
-            for lr in self._lifting:  # lift: a lifted child's values, as its parent's step runs it
-                lr.apply()
-            root = ProblemExec(
-                self.system,
-                given,
-                level_name="solve" if self.verb == "search" else self.verb,
-                root=True,
-                revert=self._revert,
-                stepping=self._loop,
-                **self._root,
-            )
-            root._children = self._children  # (one list: a child attached in the block runs too)
-            root._problem = self  # (the problem it is the root of: checks the children step code gives)
-            root.__enter__()
-        except BaseException:
-            self._end_observation(None)
-            raise
+        for lr in self._lifting:  # lift: a lifted child's values, as its parent's step runs it
+            lr.apply()
+        root = ProblemExec(
+            self.system,
+            given,
+            level_name="solve" if self.verb == "search" else self.verb,
+            root=True,
+            revert=self._revert,
+            stepping=self._loop,
+            **self._root,
+        )
+        root._children = self._children  # (one list: a child attached in the block runs too)
+        root._problem = self  # (the problem it is the root of: checks the children step code gives)
+        root.__enter__()
         # the root took its options out of `given`: what is left is the input matrix
         self._open, self._inputs, self._stepped = root, given, False
         self.result = root.result
         self.result.name = self.name
         return self
-
-    def _end_observation(self, result):
-        """close this run's observation (when it observes) and give `result` what it saw (its map
-        is made from it when first read: `Result.map`)"""
-        observing, self._observing = self._observing, None
-        if observing is None:
-            return
-        context, observation = observing
-        context.__exit__(None, None, None)
-        if result is not None:
-            result.observation = observation
 
     # --- responses: the problem on an evaluation of its own -----------------
     def _alone(self):
@@ -5397,6 +5108,7 @@ class Problem:
                     if comp.__dict__ != saved:
                         comp.__dict__.clear()
                         comp.__dict__.update(saved)
+                        graph.written(comp)  # (put back past the change hook: told to the graph)
 
             def __exit__(self_, exc_type, exc, tb):
                 self_.root.__exit__(exc_type, exc, tb)
@@ -5551,7 +5263,6 @@ class Problem:
             return handled
         finally:
             self._open = None
-            self._end_observation(self.result)
 
     def _points(self, matrix=None) -> "Result":
         """run the verb's point once per point of the input matrix, inside the open problem. Each
@@ -5614,11 +5325,9 @@ class Problem:
             self._run_points(root, point, points, total, revert, carry)
         finally:
             root._at_points = False
-            configuration.disarm(root)
         if revert:
             self._lost.update(self._wrote)  # (all it wrote is put back: watched by the problem around)
         self._points_ran = True
-        self._warn_armed_unread(root)
         # the run's Result (Mapping-compatible with {"output": {...}, "input_sets": {...}})
         return root.result
 

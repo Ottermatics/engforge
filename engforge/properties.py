@@ -5,9 +5,11 @@ the object's fields and the components it holds:
 
 - by default it is computed at every read and recorded in every row (its return annotation is
   int, float or str);
-- ``cache=True`` keeps the value until a field of its object, or of what the object holds, is
-  assigned (outside every problem, until any write); a list or an array changed in place is no
-  write. Only a component or a system keeps one;
+- ``cache=True`` keeps the value until something it reads is written: a field its row reaches
+  (`engforge.access`), which component a slot holds, which members a collection holds; one that
+  reads the clock is computed again at another time. A list or an array changed in place is no
+  write (``mark_changed()`` says so). The rule must follow the getter, or ``reads=`` states what it
+  reads. Only a component or a system keeps one;
 - ``save=False`` takes any value and keeps it out of rows and of the class's table.
 
 A value computed once per object is a ``functools.cached_property``.
@@ -69,15 +71,15 @@ class engforge_prop:
 
     valid_types = _basic_valild_types
     must_return = False
-    #: the paths the getter reads, as stated (``reads=``); evidence for the problem map
+    #: the paths the getter reads, as stated (``reads=``): its row (engforge.access)
     reads = None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        # a property type made while a run is observed has its reads marked too
-        observation = sys.modules.get("engforge.observation")
-        if observation is not None:
-            observation.class_made(cls)
+        # a property type made while mapping has its reads counted too
+        access = sys.modules.get("engforge.access")
+        if access is not None:
+            access.class_made(cls)
 
     def __init__(self, fget=None, fset=None, fdel=None, *args, **kwargs):
         """call with the function you want to wrap in a decorator"""
@@ -156,33 +158,49 @@ def _graph():
     return _the_graph
 
 
-_NOT_KEPT = object()  # (a cached value not kept on the object yet)
 #: the cache audit (engforge.audit): called at every hit with (property, object, the value kept)
 _audit_hit = None
+#: (Refusal, addresses, reads_clock) of engforge.access, bound on the first cached value
+_ACCESS = None
+
+
+def _access():
+    global _ACCESS
+    from engforge.access import Refusal, kept_reads, reads_clock
+
+    _ACCESS = (Refusal, kept_reads, reads_clock)
+    return _ACCESS
+
+
+_Tabulation = None
 
 
 def _followed(prop, obj):
     """a value is kept only on a component or a system: the writes to anything else are not seen"""
-    from engforge.tabulation import TabulationMixin
+    global _Tabulation
+    if _Tabulation is None:
+        from engforge.tabulation import TabulationMixin as _Tabulation
 
-    if not isinstance(obj, TabulationMixin):
+    if not isinstance(obj, _Tabulation):
         name = type(obj).__name__
         raise TypeError(
-            f"{name}.{prop.gname}: cache=True keeps a value until something its object reaches is "
-            f"written, and the writes to a {name} are not followed (it is no component or system)"
+            f"{name}.{prop.gname}: cache=True keeps a value until something it reads is written, "
+            f"and the writes to a {name} are not followed (it is no component or system)"
         )
 
 
 class system_property(engforge_prop):
     """a value of a component or system, computed from its state: ``@system_property`` on a method.
 
-    - ``cache=False`` (default): computed at every read. ``cache=True``: kept on the object (a
-      component or a system) until a field of it, or of what it holds, is assigned (outside every
-      problem, until any write anywhere); a list or an array changed in place is no write.
+    - ``cache=False`` (default): computed at every read. ``cache=True`` (on a component or a
+      system): kept until something it reads is written: a field its row reads, the slot it reads
+      a component through, or what a property it reads reads (`engforge.access`); a value that
+      reads the clock is computed again at another time. A getter whose row the map cannot follow
+      cannot be cached: its first read raises and asks for ``reads=``.
     - ``save=True`` (default): recorded in every row, so its return annotation is int, float or
       str. ``save=False``: any value, kept out of rows and of the class's table.
-    - ``units=``: the unit of the value; ``reads=``: the paths the getter reads, stated for the
-      problem map; ``label=`` and ``desc=``: its label and description.
+    - ``units=``: the unit of the value; ``reads=``: the paths the getter reads, stated: its row
+      (`engforge.access`); ``label=`` and ``desc=``: its label and description.
 
     The keywords are given by name: ``@system_property(cache=True)``."""
 
@@ -190,7 +208,7 @@ class system_property(engforge_prop):
     label = None
     return_type = None
     must_return = True
-    #: the unit of the value (``units="Pa"``), evidence for the problem map and unit checks
+    #: the unit of the value (``units="Pa"``), checked where a declaration couples it
     units = None
     cache = False
     save = True
@@ -233,12 +251,10 @@ class system_property(engforge_prop):
             self.label = fget.__name__.lower()
 
     def _take(self, fget):
-        """`fget` is the getter: named after it, its value kept (``cache=True``) under its name"""
+        """`fget` is the getter: named after it"""
         self.get_func_return(fget)
         self.fget = fget
         self.gname = fget.__name__
-        self.private_var = f"_{self.gname}"  # the value kept on the object (cache=True)
-        self.token_var = f"_{self.gname}_tok"  # and what it is current for
 
     def __call__(self, fget=None, fset=None, fdel=None, doc=None):
         """this will be called when input is provided before property is set"""
@@ -274,24 +290,32 @@ class system_property(engforge_prop):
             raise AttributeError("unreadable attribute")
         if not self.cache:
             return self.fget(obj)
-        d = obj.__dict__  # (a hit reads the value and its token where they are kept)
-        val = d.get(self.private_var, _NOT_KEPT)
-        if val is not _NOT_KEPT and d.get(self.token_var) == _graph().version(obj):
-            if _audit_hit is not None:
-                _audit_hit(self, obj, val)
-            return val
+        graph = _the_graph or _graph()
+        kept = graph._kept.get(obj.__dict__.get("_uid"))
+        if kept is not None:
+            entry = kept.get(self.gname)
+            if entry is not None and (entry[1] is None or entry[1] == graph.time(obj)):
+                if _audit_hit is not None:
+                    _audit_hit(self, obj, entry[0])
+                return entry[0]
         return self.set_cache(obj)
 
     def set_cache(self, obj):
-        """compute the value and keep it on `obj` with what it is current for"""
-        if self.private_var not in obj.__dict__:  # (the first value kept on this object)
-            _followed(self, obj)
+        """compute the value and keep it on the graph until an address its row reaches is written
+        (with the time, where it reads the clock)"""
+        Refusal, kept_reads, reads_clock = _ACCESS or _access()
+        _followed(self, obj)
+        graph = _the_graph or _graph()
+        u = graph.uid(obj)
+        reads = kept_reads(obj, self.gname, u)
+        if isinstance(reads, Refusal):
+            raise TypeError(
+                f"{type(obj).__name__}.{self.gname}: cache=True keeps a value until something it "
+                f"reads is written, and the map cannot follow what it reads: {reads}"
+            )
         val = self.fget(obj)
-        d = obj.__dict__
-        d[self.private_var] = val
-        # the token is taken AFTER the getter ran: what the getter itself writes is absorbed into
-        # the value rather than making it stale at once
-        d[self.token_var] = _graph().version(obj)
+        time = graph.time(obj) if reads_clock(type(obj), self.gname) else None
+        graph.keep(u, self.gname, val, time, reads)
         return val
 
     def __set__(self, obj, value):

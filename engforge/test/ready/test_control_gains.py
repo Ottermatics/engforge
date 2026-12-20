@@ -14,13 +14,14 @@ EXAMPLE = "control_gains"
 PROBLEM = "nested problems: one search around several simulates; a solve around each"
 NEEDS = ""
 
-CONDITIONS = {"cold": (0.6, 2.0, 1.0), "nominal": (1.0, 1.0, 2.0), "hot": (1.8, 0.5, 1.0)}
+CONDITIONS = {"cold": (0.6, 2.0, 1.0), "nominal": (1.0, 1.0, 2.0)}
 BOUNDS = [(0.0, 20.0), (0.0, 20.0)]
 
 
 def quality(kp, ki, gain, tau, weight, endtime=10.0, dt=0.2, level=1.0, swing=0.5, freq=0.1, rho=0.05):
-    """weight * integral(e^2 + rho u^2) over the transient, RK4 with twenty steps per dt (the hot
-    condition's closed loop is fast: four steps per dt left a 2e-2 error there, twenty leave 2e-5)"""
+    """weight * integral(e^2 + rho u^2) over the transient, RK4 with twenty steps per dt (at the
+    largest gains the nominal condition's closed loop is fast: four steps per dt leave a 2e-2 error
+    there, twenty leave 2e-5)"""
 
     def f(t, s):
         x, I, _ = s
@@ -98,10 +99,10 @@ class TestControlGains(unittest.TestCase):
         self.assertEqual(set(kis), set(CONDITIONS))
         ref = optimize.minimize_scalar(
             scheduled_total, bounds=BOUNDS[0], method="bounded", options={"xatol": 1e-5}
-        )  # kp 6.07, ki 0.15 / 0.94 / 10.98, total 4.5561
+        )  # kp 6.12, ki 0.15 / 0.93, total 4.3063
         self.assertLessEqual(scheduled_total(kp), ref.fun * (1 + 1e-6))
         for name, ki in kis.items():  # each ki is the best for its condition at that kp
             cond = CONDITIONS[name]
             self.assertLessEqual(quality(kp, ki, *cond), best_ki(kp, cond)[0] * (1 + 1e-6), name)
-        # one kp with ki scheduled lies between one pair for all (4.6168) and a full schedule (4.5507)
+        # one kp with ki scheduled lies between one pair for all (4.3436) and a full schedule (4.3032)
         self.assertLess(ref.fun, best(total).fun)

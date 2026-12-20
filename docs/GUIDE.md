@@ -2,8 +2,8 @@
 
 This guide covers the mechanics of running a model: the verbs, the problems they build and what a
 run leaves on the system, expressions, procedures, the input matrix, what a run returns, how rows
-are recorded, transients and their axes, units, the problem map, responses, the cache
-audit, a diagram of the problem, and the command-line entry point. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
+are recorded, transients and their axes, units, the access map, responses, the cache
+audit, a diagram of the problem, and input-set files. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
 the [examples](../examples) folder; for the ideas designed but not built yet, [IDEAS.md](IDEAS.md).
 
 ## The verbs
@@ -266,13 +266,15 @@ pass, a rate evaluation or the refresh after a revert:
   child recorded at its condition). A field a child of the step (attached, or given by the step
   code) put back -- an input it was given (at its source where that is a signal's target, by the
   child's own signals), a component it put in a slot, an unknown it solved, and the same of the
-  problems within it -- that the problem's objective, equations or limits read, by the problem map,
-  is watched to the end of the step. Where the map follows the read (directly, through a signal, a
-  procedure, a cached getter, an expression, a component in the slot), the problem stops with
-  `IllegalArgument` when it reads its answer, naming the child, the field and both ways out; where
-  it only assumes the read, the field stops the run if it is read while the problem reads its answer,
-  and warns (once a run) if it is not. A child that keeps puts back only what reverting problems
-  within it put back. The problem's own fields are never watched: its unknowns and its inputs, by
+  problems within it -- that the problem's objective, equations or limits read, by their rows (the
+  access map: directly, through a property, an expression, a component in a slot, through the
+  selected signals and pre procedures that feed what they read, and, where the child or the problem
+  marches, through the integrators), is watched to the end of the step:
+  the problem stops with `IllegalArgument` when it reads its answer, naming the child, the field and
+  both ways out. Where the map cannot follow one of those readers, or what feeds them, whether it
+  reads the field cannot be known: the run stops the same way, and the message names the reader and
+  asks what it reads (`reads=`). A child that keeps puts back only what reverting problems within it
+  put back. The problem's own fields are never watched: its unknowns and its inputs, by
   any of their names, and the fields of a component it puts in a slot; a sequence row's input is its
   own only where every row gives it, or where the first row does and each point carries on from the
   one before (`carry=True`). A value the step itself writes to the field (its code, the loop body, a
@@ -450,36 +452,21 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
   when they run again from the same inputs. The engine checks it: a second pass of signals and
   procedures must change nothing. If it does, the engine warns once, naming the fields, and repeats
   passes. A **coupled loop** — signals feeding each other toward a fixed point (`examples/ready/
-  fixed_point.py`) — is iterated until the change comes to rest, as long as its envelope keeps
-  shrinking (a contraction), up to 25,000 passes (a loop that needs more -- a gain near 0.999, started
-  far from its fixed point -- raises), and an under-damped loop whose change oscillates as it decays
-  is judged over a window of 256 passes, not one (two values turning about a point that decay by
-  less than about 1% a pass can still raise as not converging: hold them in one array field, or
-  damp the loop). A change
-  that does **not** shrink over that window — a procedure that reads what runs after it and never
-  repeats, or one that marches a kept transient further every pass — is not a contraction and
-  raises, unless it is round-off. Each value is judged by its own change, so a loop at rest does not
-  hide another still contracting. Where no value's change has shrunk for a window of passes, the
-  loop has settled if its values repeat exactly over the whole window -- each with a period of its
-  own (up to 128 passes), or all of them together (up to 2,048 passes: the values of a slowly
-  turning loop may repeat only together) -- in a cycle at the float level that moves each value no
-  further than a relative 1e-9 of itself (half its period times its largest change): round-off.
-  Values changing by no more than that a pass that are in no such cycle pass on, and raise when the
-  passes run out: a drift, a procedure that never gives the same result again, a value that moves
-  only once in a while, and a slow cycle that moves further, by steps that small, are no round-off.
-  A larger change raises at once; so does a value whose change exceeds a billion times its
-  smallest (its first change -- a chain read ahead, a value crossing a threshold -- sets that
-  smallest; a first change of round-off size followed by a real one therefore raises, and an array
-  counts as one value here), and one that turns inf or NaN after changing as a number (a loop that
-  overflows, or leaves a function's domain): a value with no meaning in some state is better None
-  there. A value near zero dithering at the round-off of a larger term it is computed through (a
-  difference of two large numbers) moves by more than 1e-9 of itself and raises: compute the
-  difference directly. In the window an array is judged element by element, a complex value by
-  both its parts. A value that is inf or NaN by design from its first change is kept as it is: it
-  shows as inf or NaN. The check sees the fields of the components the system holds in its slots
-  and collections, by assignment: keep what a procedure computes in fields, or compute it when it
-  is read; a plain attribute (any `_name` is one), a component kept in a list or a dict, and an
-  array or a list changed in place (`self.x += dx`: assign `self.x = self.x + dx`) are not checked.
+  fixed_point.py`) — is iterated until a pass changes nothing (compared exactly), up to 25,000
+  passes. The engine accepts nothing short of that unless the verb states a tolerance:
+  `settle_tol=1e-9` ends the settle at a pass whose every change is within it, measured against
+  `max(1, |value|)` (element by element for an array, by its modulus for a complex value). A loop
+  that ends in a cycle of its last bits (an under-damped loop, a value computed through a much
+  larger one) therefore needs a tolerance; the stop at the cap names the values still moving and by
+  how much, which is the tolerance to state. A number that turns infinite or NaN after changing as
+  a number in the settle (a loop that overflows, or leaves a function's domain) stops the run at
+  once: a value with no meaning in some state is better None there; a value that is infinite or
+  NaN by design from its first change (a read-ahead) is kept as it is. A kept transient, which
+  marches the clock at every pass, is no fixed point: it has 10 passes. The check sees the fields
+  of the components the system holds in its slots and collections, by assignment: keep what a
+  procedure computes in fields, or compute it when it is read; a plain attribute (any `_name` is
+  one), a component kept in a list or a dict, and an array or a list changed in place
+  (`self.x += dx`: assign `self.x = self.x + dx`) are not checked.
   When a solve fails, the last x it tried are checked too, so a read-ahead that shows only there is
   reported and the solve is made again repeating passes.
 - A procedure that starts a problem selecting it again is refused (`IllegalArgument`): tag it with
@@ -690,35 +677,34 @@ move = Time.integrate("x", "v")            # checked: [m] = [m/s]·[s]
 `result.units` maps each recorded column to the unit declared on it, and `result.dataframe` carries
 that mapping in `df.attrs["units"]`.
 
-## The problem map
+## The access map
 
-The map says which values each piece of the model reads and writes, and how that is known. It is
-advisory: nothing in it changes how a problem is solved or what a row records.
+The access map says what each getter, procedure and declaration reads and writes. A cached getter
+is kept until something its row reads is written ("What a solve costs"), and a problem whose answer
+reads an input a reverting child put back stops (see "The verbs", children); nothing else in a run
+depends on it.
 
-**Observing a run.** Every verb takes `observe=True`: `res = s.eval(observe=True)()`. The run is
-recorded as it happens: every field write with the code that made it (a procedure, step code, a
-signal, a getter, the loop body, or the engine: the solver, the integrator, an input point, a lifted
-unknown, a child), same-value writes included; every read of a property and what read it; every
-getter call with its value and time. `res.observation` holds those records, and `res.map` (made
-when first read) draws them. `with graph.observe() as obs:` observes any block. Observing changes no
-value; off, it costs one bool test per field write and nothing per read. A put-back is not recorded
-as a write. In-place changes of a list, dict or array, values kept outside fields and C code are not
-seen, nor is an engine write of an unchanged value. `observe` is a verb option like `revert` and
-`carry`: a model with a field named `observe` gives that field in `inputs={"observe": ...}`.
+**Rows.** `engforge.access.row_of(cls, name)` gives what a getter reads, and what a procedure reads
+and writes, as paths of its object, read off its source by a small rule: each use of `self` starts an
+attribute chain whose links are slots, or fields typed by a component class, and whose end is a field
+of a number or text type, a property, a class constant or the clock (`time`); a call of the object's own method is followed (on the concrete
+class: an override is followed where it leads); a verb call opens a child problem; the engine's
+logging and `identity` read nothing; a getter writes nothing. A declaration's row is what it names: a
+signal reads its source and writes its targets, an unknown is written by the solve, an equation, an
+objective and an integrator's rate are read. Anything else is refused (a `Refusal`: its reason, the
+line, and the decorator that states the row), for example `component` (a path ends at a component),
+`container` (at a list, dict or array field), `method-call`, `computed`, `getter-writes`.
+`reach(cls, name)` takes a row through the rows of the properties it reads. `addresses(obj, name)`
+resolves it on live objects into the graph's ids (which component a slot holds is read too), and
+`AccessMap(root)` holds the reads `R` and the writes `W` of every getter, procedure and declaration
+under `root` as sparse matrices (`readers(gid)`, `writers(gid)`; the refused ones in `refused`).
 
-**What the source says.** `graph.inspection(cls)` reads each getter and procedure of a class with
-Python's `ast`. A function is *covered* when every use of its object, and of every value taken from
-it, is one the reader knows: `self.a` read or written, a chain through the components in its slots
-(`self.comp.b`), a value read off a field used in arithmetic or passed to a function known to leave
-its arguments alone (builtins, `math`, numpy but its in-place functions), a method of it known not to
-change it (`self.table.get(k)`), a call to another method or plain property of the same object (the
-caller is covered only if what it calls is). Anything else is *flagged* with a reason and never
-guessed: `alias`, `iteration`, `computed`, `escape`, `slot-call`, `unknown-call`, `closure`,
-`super`, `in-place`, `no-source`. The first time a class is inspected, one `MapWarning` lists its
-flagged functions, where, and the decorator that states what each touches:
+**Statements.** A statement on the decorator is the row, in place of what the rule reads off the
+source: `reads=` on a getter, `reads=` and `writes=` on a procedure (with one of the two stated, the
+rule must follow the source for the other):
 
 ```python
-@system_property(reads=["a", "comp.x"])     # a getter the reader cannot follow
+@system_property(reads=["a", "comp.x"])     # a getter the rule cannot follow
 def odd(self) -> float: ...
 
 @Solver.procedure(reads=["a"], writes=["b"])
@@ -729,17 +715,26 @@ A stated path that names nothing, or a stated write of a property, is refused wh
 starts; a path may fan out over a collection's members, and `reads=["time"]` states a read of the
 clock.
 
-**The map.** `graph.map(root, problem=None, stance="pessimistic")` is a `networkx.MultiDiGraph` of
-everything `root` reaches: a node per field, slot, property, declaration (signal, unknown, equation,
-limit, objective, integrator, procedure) and axis, keyed `(uid, name)` with its dotted `path`, its
-`kind` and its `units`. Edges go the way values flow, keyed `(kind, source)`: `declared` (the
-declarations), `spec` (the statements), `static` (the source, covered or not), `observed` (from
-`problem`: an observed problem or its `Result`), and `assumed`. The stance says what a
-flagged function is assumed to touch: `pessimistic` assumes it reads every attribute and the clock
-(through a node `<everything>`) and, a procedure, writes every field (through `<every field>`),
-whatever it states; `optimistic` assumes nothing. `graph.report(root)` lists what
-the map cannot follow. `system.xdsm(path, map=graph.map(system, stance="optimistic"), **selection)`
-draws the map's procedure edges, getter reads and integrator couplings on the diagram.
+**Functions the rule cannot follow.** The first problem (or diagram) on an object of a class whose
+getters or procedures the rule refuses, and nothing states, warns once for the class
+(`engforge.access.MapWarning`), at the call that started it: each such function with its reason,
+where it is, and the decorator that states its row. It runs as written. Cached, its first read
+raises; read by a problem's answer while an input a reverting child was given is pending, it stops
+the run and asks for `reads=`. Where a filter turns warnings into errors, every such start raises
+until the functions are stated or the warning is filtered.
+
+**Mapping mode.** `with engforge.mapping() as tally:` runs the block with every getter, procedure, step
+code and signal counted as a context: what the model's own code reads (a field, through
+`__getattribute__` put on the model classes for the block only; a property) and writes, as the mean
+count per opening, with its calls and its total and own time: `tally.row(cls, name)`. A write of the
+value a field already holds counts; a copy the engine skips because the value is already there, and
+a put-back, do not. `tally.disagreements()` lists what a context with a known row read or wrote
+outside it, and `tally.suggest(cls, name)` writes the statement a refused one needs, where the tally
+sees all it reads: it refuses one that read the object's storage (`__dict__`, `vars`) or a name kept
+outside the fields, or that reads a module's value. A member of a collection is counted under the
+collection's path (`legs.dP`). A mapped run computes the same values, though a chain of getters
+reaches less than half as deep before Python's recursion limit; it is slow (a field read costs about
+twenty times what it does otherwise), and outside the block nothing is left. It does not nest.
 
 ## Responses
 
@@ -776,8 +771,10 @@ An objective makes the driver an optimizer, equations alone a solver; a list amo
 the sweep around it. Each component that owns an unknown, an equation, a limit, an objective or a
 signal end is a function, and so is each selected procedure; an objective or an equation written
 as an expression is drawn from each component whose value it reads. What a getter reads and what
-a procedure writes are not declared: they are drawn when a map is given (`map=`, see "The problem
-map").
+a procedure writes are not declared: `map=True` draws them from the access rows (see "The access
+map"): what each selected procedure reads and writes, and what a getter or an integrator reads of
+another component, each by its own row (a property it reads is drawn by its name); a function the
+rule cannot follow draws nothing.
 
 ## What a solve costs
 
@@ -800,9 +797,15 @@ engine's part, in the order it is paid:
   structure) is written by the engine straight to the object, with the bookkeeping a write has
   anywhere: an unchanged value is no write, the first old value is kept for the put-back, and every
   open problem holding the object is told.
-- **Cached getters.** A `@system_property(cache=True)` getter is computed again after a write to
-  anything its object reaches (or, outside every problem, after any write). Any other getter is
-  computed at every read.
+- **Cached getters.** A `@system_property(cache=True)` getter is kept until something its row
+  reads is written: a field it reads, the slot it reads a component through, which members a
+  collection it fans over holds, or what a property it reads reads (the rows: "The access map").
+  A value that reads the clock is computed again at another time. A write to anything else keeps
+  it, inside a problem or not, and a hit costs about what a plain getter's read does. A getter
+  whose row the rule cannot follow cannot be cached: its first read raises a `TypeError` that
+  names the line and asks for `reads=` (a statement may fan over a collection: `reads=["legs.dP"]`).
+  A list or an array changed in place is no write, and a value kept on an object or a module
+  outside its fields is not followed. Any other getter is computed at every read.
 
 ## Input-set files
 
@@ -822,7 +825,7 @@ from engforge.results import Result, Case
 from engforge.inputs import count_points
 from engforge.run_config import RunConfig
 from engforge.dims import Dim
-from engforge.problem_graph import graph          # graph.map, graph.observe, graph.inspection
-from engforge.inspection import MapWarning
+from engforge.problem_graph import graph
+from engforge.access import row_of, AccessMap, MapWarning
 from engforge.audit import audit, CacheAuditError
 ```

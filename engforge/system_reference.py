@@ -30,7 +30,7 @@ _NOTHING = object()
 
 def _address(comp, key, use_dict):
     """where a ref's value lives, and whether that is final. On a forge object it is ``(uid, key)``:
-    the key of its node in the problem map, never another object's (an id() is given again once
+    the address the graph numbers (``graph.gid``), never another object's (an id() is given again once
     its object is collected). A forge object being built has no uid yet (its declarations make
     their refs before it joins the graph): by identity until it does. A dict's key, or another
     object's attribute: by identity."""
@@ -144,7 +144,7 @@ class Ref:
 
     The key can be a callable of (*args,**kw) only in which case Ref.value(*args,**kw) will take input, and the ref will be evaluated as the result of the callable (allow_set=False), this renders the component unused, and disables the ability to set the value of the reference.
 
-    A ref is an address: where its value lives (`address`: ``(uid, key)`` on a forge object, the key of its node in the problem map), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem_context.Layout).
+    A ref is an address: where its value lives (`address`: ``(uid, key)`` on a forge object, the address the graph numbers), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem_context.Layout).
     """
 
     __slots__ = [

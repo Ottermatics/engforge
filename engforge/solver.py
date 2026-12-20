@@ -80,7 +80,7 @@ class SolverMixin(SolveableMixin):
     # nothing; the problem is called, stepped or opened. Run inside another problem (e.g. from a procedure)
     # it has its own selection and Result, and what it keeps belongs to the enclosing problem.
     def eval(
-        self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, observe=None, **kwargs
+        self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, **kwargs
     ) -> "Problem":
         """build the problem that sets the inputs, runs the signals and procedures and records a
         row, once per point of the input matrix. No solver. Call it to run it: ``s.eval(x=1)()``.
@@ -90,8 +90,6 @@ class SolverMixin(SolveableMixin):
         :param carry: each point starts from what the previous point left (default True); else from
             the state the run started with
         :param sequence: override rows crossed innermost
-        :param observe: observe each run (every verb takes it): the `Result` holds what was written
-            and read, by which code (``result.observation``), and its map (``result.map``)
         :param kwargs: inputs, the selection (``combos``, ``ign_combos``, ``only_combos``,
             ``activate``, ``deactivate``: which signals and procedures are on).
             A solver option raises: use `solve`.
@@ -109,13 +107,12 @@ class SolverMixin(SolveableMixin):
         if bad:
             raise IllegalArgument(f"eval does not solve: {bad} configure a solver, use solve()")
         return Problem(
-            self, "eval", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift,
-            observe=observe,
+            self, "eval", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift
         )
 
     def solve(
         self, inputs=None, *, revert=False, carry=True, scope=None, config=None, sequence=None, lift=None,
-        observe=None, **kwargs
+        **kwargs
     ) -> "Problem":
         """build the problem that solves the selection at each point of the input matrix, applies
         the answer and records a row. Call it to run it: ``s.solve()()``. The answer stays on the
@@ -151,8 +148,7 @@ class SolverMixin(SolveableMixin):
         if config is not None:
             kwargs["run_config"] = config
         return Problem(
-            self, "solve", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift,
-            observe=observe,
+            self, "solve", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift
         )
 
     def search(self, inputs=None, *, config=None, **kwargs) -> "Problem":
@@ -187,7 +183,6 @@ class SolverMixin(SolveableMixin):
         sequence=None,
         lift=None,
         integrator=None,
-        observe=None,
         **kwargs,
     ) -> "Problem":
         """build the problem that marches the integrated states from the time the system reads
@@ -234,7 +229,6 @@ class SolverMixin(SolveableMixin):
             carry=carry,
             sequence=sequence,
             lift=lift,
-            observe=observe,
             args={"dt": dt, "endtime": endtime, "time": time, "integrator": integrator},
             dxdt=True,
             run_solver=run_solver,

@@ -5,11 +5,11 @@
 > each with `revert=` and `carry=` (see [GUIDE.md](GUIDE.md)); a verb builds a problem, which is
 > called, stepped or opened (XI.10), with child problems, step code and expressions; the coupled-loop
 > settle, the root solver, the gradient-free one-unknown solve and `lift=`. The ready board of Part
-> VIII is 11 of 11. The problem map is used, each use checking itself: small-int uids and addresses
+> VIII is 11 of 11. The problem graph is used, each use checking itself: small-int uids and addresses
 > in the graph, references bound once per arrangement and kept on the system, the engine's own writes
 > of plain fields, the pre signals laid out once per build, a march's rates by position, the stop on a reverting child's input read at the answer
-> (declared reads checked before the run, assumed ones armed at run time). Not built:
-> positional undo logs and routes, a validity-bit cache, block solves, folding, coloured differences,
+> (by the access rows since 2026-12-17; a reader they cannot follow stops and asks for `reads=`). Not built:
+> positional undo logs and routes, block solves, folding, coloured differences,
 > mock and batch evaluation. Not adopted: the static function scanner, state snapshots, the event
 > bus. The idea ledger is [IDEAS.md](IDEAS.md).
 >
@@ -18,9 +18,19 @@
 > opt-in settling order of the pre signals, the engine's switches, four verb options nobody passed,
 > names nothing used, the cached-property family, `stochastic=`, `always_save_data` and the row
 > dedup, the save modes, the system's second result surface (`system.dataframe`, `data_dict`,
-> `last_result`, `last_context`, `solved`), and plots, `Analysis` and the reporters (for
-> engforge-data) (IDEAS.md, section 11). The property is `@system_property(cache=, save=)`; the
-> Result a verb's problem returns is the one record of a run.
+> `last_result`, `last_context`, `solved`), plots, `Analysis` and the reporters (for
+> engforge-data), and the advisory map with what fed it: `graph.map` with its stances and report,
+> observed runs (`observe=`, `Result.observation`, `Result.map`) and the source inspector
+> (IDEAS.md, section 11). The property is `@system_property(cache=, save=)`; the
+> Result a verb's problem returns is the one record of a run. Built: the access map's rows
+> (`engforge.access`: a default-deny rule over each getter's and procedure's source, statements,
+> declared rows, the sparse reads and writes of a root, mapping mode), and its first consumer: a
+> cached getter is kept until something its row reads is written (the per-problem stamps and
+> `graph.version` are gone; a getter the map cannot follow cannot be cached); and its second: the
+> reverting-child stop reads the rows of the answer's readers (the tripwire descriptors are gone).
+> The settle is strict: a loop has settled when a pass changes nothing, or within a tolerance the
+> verb states (`settle_tol=`); the acceptance of round-off cycles is gone. The XDSM draws the rows
+> (`map=True`), and a class whose functions the rule cannot follow warns once, at its first problem.
 
 *The unified design for engforge 1.0. Parts I–IV are the drawing-board foundation: the update
 cycles our problem classes require, what the current system executes, the measured gap, and the
