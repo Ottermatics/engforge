@@ -40,9 +40,9 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     (`engforge.access`): what each selected procedure reads and writes, and what a getter or an
     integrator reads of another component, each by its own row (a property it reads is drawn by its
     name). A getter or a procedure the rule cannot follow draws nothing."""
-    from engforge.problem_context import ProblemExec, slv_dflt_options, dflt_parse_kw
-    from engforge.problem_context import refuse_removed_options
-    from engforge.problem_graph import graph
+    from engforge.problem.options import get_extra_kws, refuse_removed_options, RUN_OPTIONS
+    from engforge.problem.options import slv_dflt_options
+    from engforge.problem.graph import graph
     from engforge.binding import bind, declaring
     from engforge.solver_utils import filter_combos
 
@@ -63,7 +63,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     inputs = {
         k: v
         for k, v in merged.items()
-        if k not in slv_dflt_options and k not in dflt_parse_kw and k not in _NOT_INPUTS
+        if k not in slv_dflt_options and k not in RUN_OPTIONS and k not in _NOT_INPUTS
     }
     # what a verb would refuse, the diagram refuses too
     refuse_removed_options(system, (), merged)
@@ -76,7 +76,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     for row in selection.get("sequence") or []:
         swept += [k for k in row if k not in swept]
 
-    slv_kw = ProblemExec.get_extra_kws(dict(options), slv_dflt_options)
+    slv_kw = get_extra_kws(dict(options), slv_dflt_options)
     dxdt = slv_kw.get("dxdt")
     # the declarations follow the components in the slots now, as a problem's build makes them
     for _, conf in declaring(system):
@@ -100,7 +100,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
 
 def _document(system, refs, procedures, swept, map=False) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
-    from engforge.problem_graph import graph
+    from engforge.problem.graph import graph
 
     from engforge.binding import parts
 
@@ -183,7 +183,7 @@ def _row_edges(system, paths, procedures, node, edge):
     from or to the component that holds the attribute (`paths`: id(component) -> its path). An edge
     inside one component is not drawn, nor anything of a function the rule cannot follow."""
     from engforge.access import Refusal, addresses, contexts_of, row_of, written
-    from engforge.problem_graph import graph
+    from engforge.problem.graph import graph
 
     selected = set(procedures)
     for _, comp in graph.walk(system):

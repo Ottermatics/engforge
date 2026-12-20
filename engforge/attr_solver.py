@@ -66,7 +66,7 @@ class SolverInstance(AttributeInstance):
 
     def compile(self, **kwargs):
         """establishes the references for the solver to use directly"""
-        from engforge.problem_graph import graph
+        from engforge.problem.graph import graph
 
         def locate(path):
             # a path, or an expression of the declaring object's paths (`RSS(p1, p2, config.y)`)
@@ -239,8 +239,8 @@ class Solver(ATTR_BASE):
     def class_validate(cls, instance, **kwargs):
         """an unknown must be an int or float field, the sides of an equation or a limit and an
         objective fields or properties, through what the object being built holds
-        (problem_graph.check_declaration)"""
-        from engforge.problem_graph import graph
+        (graph.check_declaration)"""
+        from engforge.problem.graph import graph
 
         graph.check_declaration(instance, cls)
 
@@ -446,7 +446,7 @@ class Solver(ATTR_BASE):
 
     # what a declaration names (an unknown is an int or float field; an equation's sides, a limit
     # and an objective name fields or properties) is checked when the object is built
-    # (class_validate) and when a problem starts (engforge.problem_graph.ProblemGraph.verify)
+    # (class_validate) and when a problem starts (engforge.problem.graph.ProblemGraph.verify)
 
     @classmethod
     def create_instance(cls, system: "System") -> SolverInstance:
@@ -461,7 +461,7 @@ class Solver(ATTR_BASE):
             1. less than for max
             2. more than for min
 
-        During the evaluation of the limit function system.X should be set, and pre_execute() have already run.
+        During the evaluation of the limit function system.X should be set, and the run's pre phase (`settle.pre_execute`) has already run.
 
         :param type: str, must be either min or max with var value comparison, or with a function additionally eq,ineq (same as max(0)) can be used
         :value: either a numeric (int,float), or a function, f(system)

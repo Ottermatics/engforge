@@ -24,7 +24,7 @@ shelved and what would bring it back, and what was dropped.
 `property_changed` (`engforge/configuration.py:168`). `Ref.set_value`, signals and the solver all
 write through it. attrs does not run it during `__init__` (measured). Three other write sites exist:
 collection membership (`engforge/component_collections.py:75,216`), the clock
-(`engforge/problem_context.py:1292`), and an explicit `mark_changed()` for state kept outside fields.
+(`Scope.set_time`, `engforge/problem/scope.py`), and an explicit `mark_changed()` for state kept outside fields.
 
 **Reads.** Nothing sees a read. A field read is a dict lookup (20 ns measured), and a getter body is
 arbitrary Python. Reads can only be learned by inspecting getter bytecode, by nudging inputs and
@@ -39,7 +39,7 @@ when we tried to make it complete.
 | `@system_property(cache=True)` (the 2026-12-16 surface; before it `cached_system_property` and `solver_cached`) | on the graph by object (`graph._kept`), read by `system_property.__get__` | no address its row reaches has been written (registered when computed: `engforge.access`, 2026-12-17); a value that reads the clock, at the time it was computed. Before 12-17: nothing its object reached had been written (`graph.version`) |
 | a value computed once per object: `functools.cached_property` (before 12-16 `instance_cached`) | the class | forever (never invalidated) |
 | component and ref tables `_prv_*` | `engforge/solveable.py:136-192,566-615` | until asked with `recache=True` |
-| the problem's refs, constraints, procedures | `engforge/problem_context.py:810-915` | rebuilt at every context entry |
+| the problem's refs, constraints, procedures | a run's `plan` (`engforge/problem/compiled.py`) | built when a run opens and when the structure changes |
 | refs inside declarations | `engforge/attr_signals.py:31`, `engforge/attr_solver.py:61` | forever |
 | dynamics matrices | `engforge/dynamics.py:228-275` | the session flag |
 | row de-duplication | removed 2026-12-16: every `save_data` records a row | — |
@@ -58,7 +58,7 @@ when we tried to make it complete.
 | Collection mutators other than `__setitem__` / `append` | caught once per point in P2 |
 | Declarations bound to a swapped-out component | fixed in P2 |
 | Dynamics flag cleared by an unrelated write | fixed in P1 |
-| A cached getter that reads outside its own subtree: `self.parent`, a back-reference, the clock, an external solver's results | since 2026-12-17 the getter's row decides: a component held in a typed field is followed, the clock is kept with the value, and anything the rule cannot follow (a back-reference that is no field, an external solver's state) cannot be cached without `reads=` (an error at its first read). Real cases: structures `Beam.von_mises_stress_l` reads `self.structure.frame`; the engine's `cache_dXdt` became a memo of its own, kept while nothing is written and the clock stands. |
+| A cached getter that reads outside its own subtree: `self.parent`, a back-reference, the clock, an external solver's results | since 2026-12-17 the getter's row decides: a component held in a typed field is followed, the clock is kept with the value, and anything the rule cannot follow (a back-reference that is no field, an external solver's state) cannot be cached without `reads=` (an error at its first read). Real cases: structures `Beam.von_mises_stress_l` reads `self.structure.frame`; the rates of a state-space component (once `cache_dXdt`) are kept by the run that reads them, while nothing is written and the clock stands. |
 | Stochastic properties | always recomputed, by design |
 
 **Options, with the recommendation**
@@ -82,7 +82,7 @@ and wrote, counted, and nudging an unknown shows which outputs respond. The prob
 
 **Today.** A ref's address is a path resolved to `(object, field)`. The engine finds refs by name on
 every evaluation: it builds a `{name: value}` dict from x (`engforge/solver_utils.py:61,198`), then
-copies two ref dicts and builds a key set to write it (`engforge/problem_context.py:2555`,
+copies two ref dicts and builds a key set to write it (then `engforge/problem_context.py:2555`,
 `engforge/system_reference.py:28`). Measured on the Spool (17 refs in the tree): writing a 2-unknown
 x by name costs 6 µs more than writing it by position, and that part grows with the tree.
 
@@ -114,7 +114,7 @@ step.
 **In the 1.0 core (P3):** `Layout` is the state vector with positional `gather` and `scatter`, and
 `Ref` gets a write accessor beside its read accessor plus an `address` identity. Two places compare
 ref identities (`engforge/solveable.py:746,776`) and constraint labels use `ref.comp`
-(`engforge/problem_context.py:1844-1938`); with those on `address`, a new kind is a pair of
+(`compiled.sys_solver_constraints`, `engforge/problem/compiled.py`); with those on `address`, a new kind is a pair of
 accessors and an identity. Item and cell addresses are not built.
 
 ## 3. Item broadcast for container fields (designed, not built)
@@ -360,12 +360,12 @@ integration goes, `#FIXME` where the migration changes code).
 
 ### The lay of the land (how points are assembled today)
 
-A verb builds a `Problem` (`problem_context.py`); the problem's points are built **eagerly**:
-`Problem._points` runs `points = list(expand_point_factors(singles, groups, sequence))`
+A verb builds a `Problem` (`engforge/problem/problem.py`); the problem's points are built **eagerly**:
+`drivers._points` runs `points = list(expand_point_factors(singles, groups, sequence))`
 (`inputs.py`). `expand_point_factors` is the whole algebra today: plain keys **cross** (the outer
 product, `itertools.product`), a comma-group `"a,b": [(1,2),(3,4)]` **zips** (an inner, joint
 factor), and `sequence=[{...}]` overrides innermost. A collection that is not `wide` adds one more
-cross: `Problem._run_points` wraps the point loop in `for itercomp in system._iterate_components()`
+cross: `drivers._run_points` wraps the point loop in `for itercomp in system._iterate_components()`
 (`solveable.py`), which sets each such collection's stored `current_item` one member at a time.
 
 Two things are worth separating, because they are what the language rests on:
@@ -425,13 +425,13 @@ choice into the outer solve (plan §7) is the same boundary seen from the verb s
 ### The seam (confirmed, marked in code — not built)
 
 The assembly already separates *building the points* from *running them*, so an iterator plan slots
-in at `Problem._points` without touching the verbs. The markers:
+in at `drivers._points` without touching the verbs. The markers:
 
 - `inputs.expand_point_factors` — `#TODO`: the operators (`outer`/`inner`/`filter`/`map`,
   grouped iteration, `sub_search`) compose here; the result is a lazy stream, not a list.
-- `Problem._points` — `#FIXME`: `list(expand_point_factors(...))` becomes a lazy iterator;
+- `drivers._points` — `#FIXME`: `list(expand_point_factors(...))` becomes a lazy iterator;
   `#TODO`: take `points=` / `choose=` / `iter=` / `iterfilter=` and build the iteration plan.
-- `Problem._run_points` — `#TODO`: grouped iteration and `iter=` / `iterfilter=` replace the
+- `drivers._run_points` — `#TODO`: grouped iteration and `iter=` / `iterfilter=` replace the
   collection cross.
 - `Problem.__init__` — `#TODO`: the assembly point where the iteration plan is taken and checked.
 - `solveable.iterable_components` / `_iterate_components`, `component_collections.wide` — `#FIXME`:
@@ -470,6 +470,39 @@ declaration drives a solve.
   for the state-space mixin; **unit conversion at the edges** with pint (U4); **axis calculus**
   (`slope(f, axis)` taking a `Dim`).
 - **numpy 2**: one name in `engforge/typing.py` and the `np.trapz` fallback, then the pins.
+
+## 10c. Points the loop body adds (shelved 2026-12-19)
+
+**What it would be.** The body of a stepped solve or search asks, at a candidate, for a point of its
+own to be evaluated: `proc.add({"x": 2.0, "y": 1.0})`, by the unknowns' paths (as a search's first
+population is given). Refused at an eval, a simulate, an answer step, after `proc.stop()`, and for a
+path that is no unknown. The point is a step of its own, after the step it was asked at and before
+the optimizer's next point: the next `next()` hands it over, the body runs there as at any
+candidate, its runs are in the record keyed by that step, and its objective and limits are read as a
+candidate's.
+
+**Three ways it could act**, each including the one before:
+
+1. a step of its own, evaluated and kept: in the record, and among the points `stop()`'s best is
+   chosen from;
+2. also a restart of the optimizer from it (a solve: `scipy.optimize.minimize`'s methods take a start
+   and run their own iterates, so no outside point enters a run under way: a new run from the point);
+3. also a member of a running search's population: `differential_evolution` takes a first population
+   and a start and nothing after; its solver class
+   (`scipy.optimize._differentialevolution.DifferentialEvolutionSolver`, not public, scipy 1.13 to
+   1.17 in the matrix) holds a population that could take the point in place of its worst member
+   between generations.
+
+**Why it is shelved.** Kevin, 12-19: "Hmm shelve this, its not a conventional mechnism in
+optimization, add an idea to cover this". What it needs is already open to the body: a solve started
+from the point (`s.solve(vars=..., x=2.0)`) and a search's first population
+(`config={"options": {"init": {...}}}`).
+
+**Where the design is**: `agents/kn/design.md` section RB.2 (decision K-R22) in the engforge gate
+folder.
+
+**Waiting for**: a model whose optimizer stalls where the body knows a better point than any it is
+given, and that a restart or a first population cannot serve.
 
 ## 11. The ledger
 
@@ -534,9 +567,10 @@ drawn from the rows.
 | Selector grammar (`@group`, `-item`), `groups=`, `Solver.group` | readable selection; the combos traps | built only inside the dropped kernel | after the verbs have been used; the XDSM export shows what a selection kept |
 | Expressions beyond I3 (Kevin's item 1, 12-04: "a pluggable strategy ... RSS(p1,p2,p3+p4,config.y)") | one language for every value the API names | I3 built the grammar, the registry (`function`, `strategy`), paths of the system, children's values by name (end value per case, rows inside INT LAST FIRST PEAK RMS AVG, masks), the functions SUM MEAN RSS SS MAX MIN ABS SQRT EXP LOG, and today's two strategies registered (WSUM, SS). Not built: a path through a collection that fans out (`SUM(legs.w)`); a bare child name as its objective (`RSS(p1, p2)` over child problems); the sample functions E STD VAR CVAR QUANTILE WMEAN, NORM, LSE; the vector strategies PARETO LEX EPS CHEB and a residual strategy chosen on the verb (RSS MAX L1); expressions in signal sources; children's values in declarations; a member's number inside an expression (`cells.0.T` works only as a whole path) | each with its first model; a strategy chosen on the verb when a second one is registered |
 | Selecting an unknown brings its equation | `slv_vars` filters every declaration kind by name | not built | the XDSM export's unknown and equation counts make the trap visible first |
-| Signals ordered by dependency | chains mis-order silently | built 2026-12-14 as an opt-in (a settling order from the inspector's reads, tried on the first settle that needed it), removed 2026-12-16: it was bit-identical only where the map saw every read (a loop hidden behind a module's table moved a fixed point by 23 ulp; one that woke mid-solve fooled the trial) | blocks from the access map, with a full pass in the declared order as the check |
+| Signals ordered by dependency | chains mis-order silently | **built**: the pre pass is laid out in blocks from the access map's rows (`compiled._lay_out_pre_pass`, `access.blocks`): each signal or procedure after what feeds it, a loop's members iterated alone, a full pass in the declared order as the check, the row at fault named. An opt-in before it (a settling order from the inspector's reads, tried on the first settle that needed it) was removed because a loop hidden behind a module's table moved a fixed point by 23 ulp and one that woke mid-solve fooled the trial; the blocks answer both: a read of a module's table is one the rule refuses, so that pass keeps the declared order, and the rows are the source's (every branch) at each build, not learned from a trial, with the check made as often as before. A loop with two fixed points can rest at the other one (it starts from what feeds it) | statements for the passes that keep the declared order (thermo, econ) |
 | Declarations that reach a sibling or a parent | declare a coupling where it lives | raises today; declare at the common parent | a model that cannot |
 | Black-box learning | section 9 | prior art in structures | a procedure ≥ 100 ms inside a solve |
+| Points the loop body adds (`proc.add({...})`, section 10c) | a body that knows a better point than the optimizer's next | designed, not built: a step of its own, a restart from it, or a member of a running search's population (through scipy's non-public solver class) | a model a restart or a first population cannot serve |
 | Continuing an inner solve from the last accepted iterate | cheaper nested solves | 56 ms against 49 ms restarting and 41 ms today on the nested test | an inner solve expensive enough that restarts dominate |
 | Rows recorded at Runge-Kutta stages | (how transients record today) | unchanged | a complaint |
 | Dependency slimming, numpy ≥ 2, repo template and CI, the business track | packaging and scale | not engine work | separate |

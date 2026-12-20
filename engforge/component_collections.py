@@ -17,7 +17,7 @@ from engforge import configuration
 from engforge.components import Component
 from engforge.attr_slots import Slot
 from engforge.configuration import forge
-from engforge.problem_graph import graph
+from engforge.problem.graph import graph
 from engforge.typing import *
 from engforge.system_reference import Ref, system_property
 from engforge.properties import *
@@ -265,7 +265,11 @@ class ComponentIter(Component):
 
     def __copy__(self):
         """a shallow copy: the same members, in a container of its own (the copy of UserDict and
-        UserList reads `data` off __dict__, where a collection does not keep it)"""
+        UserList reads `data` off __dict__, where a collection does not keep it). Refused where the
+        collection declares something (`tabulation.shallow`)"""
+        from engforge.tabulation import shallow
+
+        shallow(self)
         inst = type(self).__new__(type(self))
         inst.__dict__.update(self.__getstate__())
         box = inst.__dict__.get("_data")

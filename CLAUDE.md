@@ -41,7 +41,8 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 #### Component (`engforge/components.py`) 
 - `SolveableInterface`: Common base providing tabulation, configuration, and solving
 - `Component`: Basic building block with evaluation and caching capabilities
-- `DynamicsMixin`: Provides time-based integration capabilities
+- State-space (A/B/C/D) models are the `engforge-3dyn` package's (`engforge_3dyn.DynamicsMixin`); the core
+  reads a state-space part through the attributes `engforge.binding.STATE_SPACE` names
 
 #### System (`engforge/system.py`)
 - `System`: Orchestrates components and manages solver execution
@@ -51,34 +52,70 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 
 #### Solver Framework (`engforge/solver.py`, `engforge/attr_solver.py`)
 - Verbs on `System`: `eval()` (inputs, signals, procedures, a row; no solver), `solve()`,
-  `search()` (global optimization), `simulate()` (transients, `dynamics.py`). A verb BUILDS a
+  `search()` (global optimization), `simulate()` (transients, `problem/drivers.py`). A verb BUILDS a
   problem and runs nothing: `s.solve(...)()` runs it and returns the Result; `with s.solve(...) as
-  pb:` opens it (the points run when the block is left); `for step in s.solve(...):` steps it (the
-  loop body runs at each step; `step.final`; `step.tell(value)` gives a solve its objective
-  there). Each takes `revert=` (what stays
+  pb:` opens it (the points run when the block is left); `while pb.next():` (or `for i, state in
+  pb:`) in that block steps it (the loop body runs at each step; `next()` returns the step `(i,
+  state)`, None when none is left; `pb.final`; `pb.stop(revert=None)` ends the run: an eval with
+  this point, a simulate at this output time, a solve or a search tries no more candidates and its
+  next step is the answer at the best one tried, where the body runs once; leaving the loop at a step
+  any other way is an error; the first `next()` checks that the `with` statement that opened the
+  problem runs below it, run by no generator or coroutine, and a problem left open past its block (a
+  wrapper whose `__exit__` does not end it) is refused and put back when another problem opens once
+  the code of that `with` has returned; a problem the body runs is a result of the step, read by its
+  label, `name=`). Every run inside the problem run outermost is in that one's record (`results.Record`;
+  `result.record`, one DataFrame), keyed by its label and the step of each loop it ran inside. A
+  simulate whose output times run code (step code, a laid-out child, a loop body) is
+  given `dt`. A solve, search or eval holds no value over time: a declaration reading a state a run
+  inside it marched and put back raises, at any depth of the problems it ran, naming the query of the
+  runs in the record (`runs.quality[-1]`, `runs.quality[-1, mid=-1]`); a state a run kept is read as it is (a warm start),
+  and a simulate that keeps its march inside a march of the same states raises. Each takes
+  `revert=` (what stays
   afterwards; eval and simulate put the system back, solve and search keep the answer) and
-  `carry=` (where each point starts; steady verbs carry, simulate does not). Each run opens its own
-  problem (`ProblemExec(..., root=True)`) and one context per input point, so a verb run from a
-  procedure nests; a verb called on an open problem (`pb.simulate(...)`) attaches a child the
-  problem runs at each of its steps. `run` is gone; the table is in `docs/GUIDE.md`.
+  `carry=` (where each point starts; steady verbs carry, simulate does not). Each run opens a run of its own
+  (a `Scope`) and a block per input point, so a verb run from a procedure nests; a verb called on an open problem (`pb.simulate(...)`) attaches a child the
+  problem runs at each of its steps. The table is in `docs/GUIDE.md`.
 - Declarations: `Solver.declare_var`, `Solver.constraint_equality` / `con_eq`,
   `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`, selected by `combos=`.
 - Expressions (`engforge/expressions.py`): an objective, an equation's side or `obj=` / `zeros=`
   may be an expression (`"RSS(p1, p2, cfg.y)"`): paths of the system (of the declaring object, in
-  a declaration). At the call, `obj=` / `zeros=` may also read child problems' values by name
-  (`"SUM(runs.quality)"` for `pb.simulate(..., name="runs")` or the step code `runs`; a
-  component's step code by its path, `inner.runs`): the end value of each case, or its rows inside
-  INT / AVG / RMS / PEAK / FIRST / LAST (over runs of adjacent rows), masks in brackets. Parsed
+  a declaration). At the call, `obj=` / `zeros=` may also read the runs in the record by their label
+  (`"SUM(runs.quality[-1])"` for `pb.simulate(..., name="runs")`, the step code `runs`, or a run the
+  loop body labels so, wherever it ran; a component's step code by its slot's path): a label's column
+  is every row of each run, by default those of the current step; a pattern has a `*` anywhere in a
+  label (`run_*`, `*sims*`; no `**`); brackets select rows by position (`[-1]` the end value,
+  `[-10:]`), by time (`[time=5:]`, both ends in; `-1` as its end the run's end) or by a mask, and
+  runs by key: a loop's step by its name (`[outer=-1]`, `[inner=:]`), `case=`, `nth=`; a loop below
+  that ran the runs at several of its steps is named, else it raises naming both. The reduction: SUM
+  MEAN MAX MIN RSS SS with no `by=` reduce everything they are given (every selected row of every run,
+  and the values beside) to one number, as pandas reduces a column; INT integrates each run along its
+  own time and adds the integrals; `by=` segments (`run`, `label`, `nth`, `case`, a loop's name,
+  `time`, a recorded value, or a tuple of them): one value per segment, which an enclosing reducer
+  reduces (`MEAN(MEAN(x[time=5:-1], by=run))`, the mean of run means); a segmented value as a whole
+  value raises; with no `by=` over rows of several runs, several in one, a reducer warns
+  (`MultiValuedWarning`, once per run of a problem and expression) naming `x[-1]` and `by=run`; AVG
+  RMS PEAK LAST FIRST raise, naming their spelling. A run left or failed is refused when read; a
+  stopped one is read where it stopped. Parsed
   with `ast` against a fixed grammar, never run; arithmetic is numpy's. Functions and the
   strategies that combine declarations (WSUM, SS) are registered (`function`, `strategy`).
 - `@Solver.procedure(combos=None, mode="pre"|"post"|"both"|"each")`: a method the problem runs
   with the pre signals on every evaluation, or with the post signals at the answer and before every
   row (a transient's at its output times), or (`each`: step code) once per step of the problem
-  (each eval point, each x a solve evaluates and its answer, each output time). Procedures must
-  settle: a second pass of signals and procedures must change nothing. `update()` is an ordinary
-  method the engine never calls.
-- One engine: `ProblemExec` (`problem_context.py`) owns what it changed (a change log, undone
-  exactly on revert); `solver_utils.run_minimizer` / `global_search` call scipy.
+  (each eval point, each x a solve evaluates and its answer, each output time). The pre signals and
+  pre procedures run in the order their access-map rows give (a loop's members iterated alone; the
+  declared order where a row is not known). Procedures must settle: a second pass of signals and
+  procedures, in the declared order, must change nothing. `update()` is an ordinary method the engine
+  never calls.
+- One engine, the iteration control in `engforge/problem/`: a verb builds a `Problem` (`problem.py`);
+  a `Scope` (`scope.py`) runs it on the live objects and owns what it changed (a change log, undone
+  exactly on revert); `compiled.py` builds a run's references and selection (its `plan`, with the
+  pre pass laid out in blocks from the rows), `settle.py` brings the system up to date (one pass,
+  the settle rule), `kernel.py` writes an x
+  (`bring_to`) and runs a step, `drivers.py` runs the points, the solve and the march, `stepping.py`
+  steps a problem in its block (`while p.next():`), `checks.py` holds what a problem checks of its
+  children, its expressions, `dt`, transients and the inputs a reverting child put back, `options.py`
+  holds the options, and `graph.py` is the graph the classes, the objects and the open problems are
+  mapped on (`graph`); `solver_utils.run_minimizer` / `global_search` call scipy.
 
 #### Attributes System (`engforge/attributes.py`, `engforge/attr_*.py`)
 - `ATTR_BASE`: Base attribute system with dependency tracking
@@ -133,6 +170,7 @@ The domains live in sibling repos, each depending on engforge:
 | Structures | `engforge-structures` | beam/FEA (PyNite), section + geometric properties, solid materials |
 | Economics | `engforge-econ` | time value of money, cost categorization/breakdown |
 | Data / reporting sinks | `engforge-data` | database, google sheets/drive, cloud, distributed; plots and reports |
+| State-space models | `engforge-3dyn` | `DynamicsMixin` (A/B/C/D matrices), its models, tests and `transient_control` example |
 
 When a task mentions domain physics, work in that sibling repo (they are separate
 working directories). Do NOT re-add domain code or its deps here.
@@ -236,8 +274,8 @@ The project uses a comprehensive CI/CD pipeline that can be validated locally:
 
 #### Optional Dependencies
 Core deps are deliberately minimal (attrs, numpy, scipy, pandas,
-networkx, greenlet, randomname, termcolor). greenlet runs a problem
-being iterated (`for step in pb:`) so it can pause at each step. There is **no auto-installation** and no
+networkx, greenlet, randomname, termcolor). greenlet runs the points of a problem
+stepped in its block (`while pb.next():`) so it can pause at each step. There is **no auto-installation** and no
 `engforge.datastores` — storage sinks moved to `engforge-data`.
 
 **Extras in this repo:**

@@ -4,7 +4,7 @@ from engforge.engforge_attributes import AttributedBaseMixin
 from engforge.logging import LoggingMixin, log, change_all_log_levels
 from engforge.properties import *
 from engforge.env_var import EnvVariable
-from engforge.problem_graph import graph
+from engforge.problem.graph import graph
 import randomname
 import datetime
 import copy
@@ -167,15 +167,31 @@ def meta(title, desc=None, **kwargs):
 
 
 # Change tracking: one sink for every change to a forge object. The problem graph routes it to the
-# open problems the object is part of (engforge.problem_graph.graph); each problem owns its change
+# open problems the object is part of (engforge.problem.graph.graph); each problem owns its change
 # logs and its scope.
 _MISSING = object()
 _SCALARS = (int, float, str)
 #: a run is mapped (engforge.access.mapping keeps it in step with graph.observing): the write
 #: hook's one test while it is off, a module name rather than an attribute of the graph
 _observing = False
+#: loop bodies whose writes are watched now (`kernel._step`): while it is not 0, a field assigned the
+#: value it holds is noted as written on the innermost open problem holding it (`_note_assigned`)
+_assigning = 0
 # resolved on first use: these modules import this one
 _TabulationMixin = None
+
+
+def _note_assigned(instance, name):
+    """`instance.name` was assigned the value it holds while a loop body is watched: noted on the
+    innermost open problem holding `instance` (its `_assigned`, set only while its body runs), where
+    a change would have been logged. A write the body makes inside a problem it opens is that
+    problem's."""
+    u = instance.__dict__.get("_uid")
+    probs = graph.membership.get(u) if u is not None else None
+    if probs:
+        seen = probs[-1].__dict__.get("_assigned")
+        if seen is not None:
+            seen.add((u, name))
 
 
 def _late_imports():
@@ -190,15 +206,23 @@ class ChangeLog(dict):
     """the first old value of every field changed while it is open: ``{(uid, name): (obj, name,
     old)}``. It belongs to a problem (`problem`) and answers for its scope (`tree`: uid -> object,
     growing while the problem is open). `seq` orders the open logs of every problem: logs open and
-    close nested in time."""
+    close nested in time. A log is also a block (``with``; `kernel.bring_to` gives one):
+    leaving it closes it, its values put back (`revert`) or handed down."""
 
-    __slots__ = ("tree", "problem", "seq")
+    __slots__ = ("tree", "problem", "seq", "revert")
 
     def __init__(self, problem):
         super().__init__()
         self.problem = problem
         self.tree = problem._scope
         self.seq = next(graph._log_order)
+        self.revert = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        scope_close(self, self.revert)
 
 
 def property_changed(instance, variable, value):
@@ -218,12 +242,16 @@ def property_changed(instance, variable, value):
             if value == cur or (value != value and cur != cur):  # unchanged; NaN to NaN too
                 if _observing:
                     graph.observe_write(instance, name)
+                if _assigning:  # (a loop body's write, whatever its value: `kernel._step`)
+                    _note_assigned(instance, name)
                 return value
         except (ValueError, TypeError):
             pass  # the field holds an array: not a scalar comparison
     elif value is cur and (value is None or isinstance(value, Configuration)):
         if _observing:  # the same component (or None) assigned again
             graph.observe_write(instance, name)
+        if _assigning:
+            _note_assigned(instance, name)
         return value
 
     if _observing:
@@ -283,9 +311,11 @@ def engine_write(instance, name, value):
         except (ValueError, TypeError):
             pass  # the field holds an array: not a scalar comparison
         else:
-            if isinstance(cur, _SCALARS) and log.log_level > 6:
+            if isinstance(cur, _SCALARS):
                 # one plain value for another: no structure moves (a plain field is no slot and
                 # decides none), so the write goes to the problems holding the object at once
+                if log.log_level <= 6:
+                    log.debug(f"changed {instance}.{name}: {cur!r} -> {value!r}")
                 graph.written(instance, name, cur)
                 d[name] = value
                 return
@@ -543,8 +573,6 @@ def signals_slots_handler(
 
     Customize initalization with slots,signals,solvers and sys flags.
     """
-    from engforge.problem_context import ProblemExec
-
     log.debug(f"transforming signals and slots for {cls.__name__}")
 
     # Fields
@@ -644,9 +672,25 @@ def signals_slots_handler(
                 log.warning(
                     f"{cls.__name__} overriding inherited attr: {o.name} as {cls_dict[k]} in cls"
                 )
-                # FIXME: should we deepcopy?
-                val = copy.copy(cls_dict[k])
-                cls.__anony_store[k] = sscb = lambda: val
+                # each instance gets a deep copy of the class value (a component given this way
+                # is its own, its declarations bound to it)
+                val = cls_dict[k]
+
+                def sscb(val=val, where=f"{cls.__name__}.{k}"):
+                    """the class value's deep copy for an instance; one that cannot be copied is
+                    refused by name (the class holds the value: it can change after the class)"""
+                    try:
+                        return copy.deepcopy(val)
+                    except Exception as error:
+                        raise TypeError(
+                            f"{where}: a class value that overrides an inherited field is "
+                            f"copied for each instance (copy.deepcopy), and this one cannot be "
+                            f"({type(error).__name__}: {error}); give the field a factory instead "
+                            f"(field(factory=...))"
+                        ) from None
+
+                sscb()  # (once here: a value that cannot be copied fails at the class, by name)
+                cls.__anony_store[k] = sscb
                 out.append(o.evolve(default=attrs.Factory(sscb)))
             else:
                 log.msg(f"{cls.__name__} adding attr: {o.name}")
@@ -758,8 +802,8 @@ class Configuration(AttributedBaseMixin):
     @classmethod
     def validate_class(cls):
         """A customizeable validator at the end of class creation in forge. A class that declares
-        state-space states (``dynamic_state_vars``) without the state-space mixin is refused: its
-        states would not be marched."""
+        state-space states (``dynamic_state_vars``) and is no state-space part (its class sets no
+        ``_state_space``: `engforge.binding.STATE_SPACE`) is refused: its states would not be marched."""
         if getattr(cls, "_state_space", False):
             return
         states = getattr(cls, "dynamic_state_vars", None)
@@ -770,8 +814,8 @@ class Configuration(AttributedBaseMixin):
         if states:
             raise TypeError(
                 f"{cls.__name__} declares the states {list(states)} (dynamic_state_vars): a "
-                f"state-space model inherits engforge.dynamics.DynamicsMixin, as in "
-                f"class {cls.__name__}(..., DynamicsMixin)"
+                f"state-space model inherits engforge_3dyn.DynamicsMixin (the engforge-3dyn package), as "
+                f"in class {cls.__name__}(..., DynamicsMixin)"
             )
 
     @classmethod

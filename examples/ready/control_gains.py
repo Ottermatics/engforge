@@ -6,7 +6,7 @@ faster and stronger. Which proportional and integral gains give the best control
 error plus control effort, integrated over the transient, weighted by how often each condition
 occurs)?
 
-Where the gains are named decides what they are (Kevin's example):
+Where the gains are named decides what they are:
 - named by a search AROUND the per-condition simulates, they are ONE pair for every condition;
 - named by a solve around EACH condition's simulate, they become a schedule, one pair per condition;
 - the choice is made var by var: kp named by the search, ki by a solve around each condition,
@@ -19,8 +19,8 @@ A nested problem never takes over the vars of the problem around it unless it na
   controller's declarations.
 - The block's own problem owns only its vars and objective. Each nested verb selects its own
   signals (`combos="sine_input"` picks the sine setpoint for the simulates).
-- The objective names the nested simulates by name: `SUM(runs.control_quality)` sums the
-  control quality each simulate named `runs` ended with.
+- The objective reads the nested simulates by their label: `SUM(runs.control_quality[-1])` sums
+  the control quality each simulate labelled `runs` ended with (`[-1]`: its last row).
 - No procedure runs a nested verb, and nothing outside the engine solves.
 
 The global search runs 2 simulates per candidate; a 10 s transient takes about 0.5 s (51 rows at
@@ -137,7 +137,7 @@ def plant(**kw) -> Loop:
 def global_gains(SYS: Loop, config=None) -> tuple:
     """one pair of gains for every condition: the search names them, around the simulates"""
     with SYS.search(
-        vars="control.kp,control.ki", obj="SUM(runs.control_quality)", config=config
+        vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])", config=config
     ) as pb1:
         for condition in SYS.env.conditions:
             pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="runs")
@@ -148,7 +148,7 @@ def schedule(SYS: Loop) -> dict:
     """a pair of gains per condition: a solve names them around each condition's simulate"""
     out = {}
     for condition in SYS.env.conditions:
-        with SYS.solve(vars="control.kp,control.ki", obj="run.control_quality") as pb:
+        with SYS.solve(vars="control.kp,control.ki", obj="run.control_quality[-1]") as pb:
             pb.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="run")
         out[condition.name] = (SYS.control.kp, SYS.control.ki)
     return out
@@ -161,7 +161,7 @@ def kp_global_ki_scheduled(SYS: Loop, config=None) -> tuple:
     minimizing the summed quality over the per-condition ki's is each condition's own minimum), at a
     fraction of the cost."""
     conds = list(SYS.env.conditions)
-    with SYS.search(vars="control.kp", obj="SUM(runs.control_quality)", config=config) as pb1:
+    with SYS.search(vars="control.kp", obj="SUM(runs.control_quality[-1])", config=config) as pb1:
         runs = [
             pb1.simulate(
                 site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs", lift="control.ki"

@@ -16,13 +16,34 @@ class TableLog(LoggingMixin):
 log = TableLog()
 
 
+def shallow(obj):
+    """refuse a shallow copy of `obj` where it holds declarations (a signal, an unknown, an equation,
+    an integrator): each is bound to `obj`, so a copy would read and solve `obj`'s parts"""
+    from engforge.attributes import AttributeInstance
+
+    if any(isinstance(v, AttributeInstance) for v in obj.__dict__.values()):
+        way = "clone() (copy.deepcopy)" if callable(getattr(obj, "clone", None)) else "copy.deepcopy"
+        raise TypeError(
+            f"copy.copy of {type(obj).__name__}: its declarations (signals, unknowns, equations, "
+            f"integrators) are bound to it, so the copy would solve the original's parts; use "
+            f"{way}, which makes them anew"
+        )
+
+
 class TabulationMixin(SolveableMixin):
     """In which we define a class that can enable tabulation"""
+
+    def __copy__(self):
+        """a shallow copy: its values and the same components in its slots. Refused where the object
+        declares signals, unknowns, equations or integrators (`shallow`)"""
+        shallow(self)
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__getstate__())
+        return new
 
     def __getstate__(self):
         """remove references and storage of properties, be sure to call super if overwriting this function in your subclass"""
         vs = super().__getstate__()
-        vs.pop("_problem_refs", None)  # the original's, while a problem holds it
         vs.pop("_system_properties_def", None)
         vs.pop("_uid", None)  # a copy (System.clone, deepcopy, pickle) is another node of the graph
         vs.pop("_bindings", None)  # the bindings kept for its problems: a copy binds its own

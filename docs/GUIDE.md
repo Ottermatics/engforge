@@ -8,8 +8,9 @@ the [examples](../examples) folder; for the ideas designed but not built yet, [I
 
 ## The verbs
 
-Every verb is a method on a `System` and builds a problem. Nothing runs until the problem is called,
-stepped or opened; calling it runs every point of its input matrix and returns a `Result`.
+Every verb is a method on a `System` and builds a problem. Nothing runs until the problem is called
+or opened (and stepped in its block); calling it runs every point of its input matrix and returns a
+`Result`.
 
 ```python
 res = s.solve(x=[1, 2, 3])()      # build the problem and run it
@@ -65,7 +66,7 @@ s.simulate(dt=0.1, endtime=10, revert=False)()  # keep the state and the clock .
 s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
 ```
 
-**A problem is called, stepped or opened.**
+**A problem is called, or opened and stepped in its block.**
 
 - **`pb()`** opens the problem, runs every point and closes it. It returns the `Result`, which is
   also `pb.result`. Each call is a run of its own: it starts from the system as it is then and has
@@ -86,7 +87,13 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
   part of the problem: it is where the points start, and it is kept or put back with them. Leaving
   the block runs the points. A call in the block (`p()`) runs them there instead, each call once
   more, into the same `Result`. An error in the block puts back what the block changed, and no
-  point runs.
+  point runs. A problem the block runs before the points, on the problem's system, runs once there:
+  one that keeps what it does (`revert=False`; a solve's default) sets where the points start (a
+  warm start); one that puts it back (an eval's and a simulate's default) would reach nothing, and
+  is refused, naming the loop, a child and `revert=False`. A child laid out on the problem is not
+  called in its block (`p.simulate(...)()` raises, naming the spelling without the call, and, where
+  the problem's expressions do not read the child by its name, the warm start, `revert=False`, and a
+  run of its own before the block).
 
   ```python
   with s.eval(x=[1, 2, 3]) as p:    # eval puts back what changed
@@ -94,61 +101,109 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
   p.result.dataframe                # three rows; s.gain is back
   ```
 
-- **`for step in pb:`** steps the problem: it opens, and the loop body runs at each of its steps
-  (see "A problem's steps" below), with the problem open at the step's state. `step.final` is true
-  where the problem records the state (an eval point, an output time, the answer of a solve or a
-  search) and false for a candidate, which is put back. `step.tell(value)` gives a solve or a search
-  its objective at that step, in place of the declared one (it is minimized), so a problem named
-  only by its unknowns is solved against what the loop computes:
+- **`while p.next():`** in the block steps the problem: the loop body runs at each of its steps (see
+  "A problem's steps" below), with the problem open at the step's state. `p.next()` returns the step,
+  `(i, state)`: `i` its number, from 0 in the run (what runs at it is keyed by it in the record),
+  `state` its point's inputs, the unknowns at the step (a solve, a search) and the time (a march),
+  read-only; None when the problem has none left. It is then at its end state (a solve's or a
+  search's answer, the last point, the end time reached, whatever its `revert`; a solve's answer
+  that failed is put back already, as `fail_revert` says), open until the block ends, which keeps
+  it or puts it back as `revert` says. `for i, state in p:` is the same loop. `p.final`, read at a
+  step, is true where the problem records the state (an eval point, an output time, the answer of a
+  solve or a search) and false for a candidate, which is put back.
 
   ```python
-  for step in s.search(vars="control.kp,control.ki"):
-      worst = 0.0
-      for c in s.env.conditions:                        # your Python, at every candidate
-          r = s.simulate(site=c, endtime=10.0, dt=0.2)()
-          worst = max(worst, r.dataframe["quality"].iloc[-1])
-      step.tell(worst)
+  with s.search(vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])") as p:
+      for i, state in p:
+          for c in s.env.conditions:                    # your Python, at every candidate
+              s.simulate(site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs")()
   ```
 
-  The solver is not rewritten: it pauses at each step (on a greenlet, in the same thread), so the
-  loop and the same computation as step code give the same answer bit for bit. A told solve
-  reports its objective as `told` (`Ystart`, and `Yobj`: what the answer's step told, else what the
-  solver minimized there).
-  - **Leaving early** (`break`, an error in the body, `close()` on the loop, or the loop dropped)
-    leaves the problem: it puts back what it changed and closes with no answer (at a prompt:
-    `left`). A loop is left when nothing holds it any more, as a generator is closed: a loop kept
-    in a variable (`it = iter(pb)`), or by the frame of an error that is kept (a comprehension's,
-    a function's that was given the loop; IPython keeps the last error), stays at its step until it
-    is closed or dropped, and a problem run meanwhile runs inside that step, on its state (the
-    engine says so when it opens from code other than the loop's; a generator or an iterator
-    that passes the steps on, `for st in pb: yield st` or a progress bar, is the loop's code). It
-    cannot always tell: a loop kept by the error of a comprehension in the function that opens the
-    problem (Python 3.12 runs a comprehension in its function's frame), or of a generator
-    expression that stepped the loop, is not said.
-  - **`close()` is refused** while a problem or a block opened at the loop's step is still open
-    (leaving the loop would put back what that one is working on), and in another thread; the
-    loop stays as it was. A loop dropped then, or dropped in another thread, is left once those
-    have closed, in its own thread, and the engine says so: its problem stayed open until then,
-    so what was written on its objects meanwhile goes back with it.
-  - **Loops nest;** only the innermost open problem is stepped: asking an outer loop for its next
-    step while a problem or a block opened in its step is still open raises `IllegalArgument`,
-    and the outer loop stays usable. One loop steps a problem at a time. At its own step a problem
-    is not called again (`pb()`) and is given no child (`pb.simulate(...)`): a problem run there is
-    called (`s.simulate(...)()`). A loop is stepped in its own thread and from outside its problem
-    (not from its step code).
-  - `step.tell` in an eval or a simulate raises `IllegalArgument`, as does a loop that does not
-    tell a problem named with no objective at a candidate; a `StopIteration` raised inside the
-    problem ends the loop with a `RuntimeError`, as in a generator.
-  - A problem stepped in the block of its own `with` steps its points there; a problem named with
-    nothing to solve for is stepped directly (`for step in s.solve(vars=...)`), not in its `with`,
-    which opens it before the loop is known.
+  A problem the body runs is a result of the step: its declarations read it by its label (`name=`,
+  on any verb), however many of them and whatever its system (see "Expressions": the record of the
+  runs). A value computed in Python is written
+  to a field the declarations name (`s.worst = w`, with `obj="worst"`): what the body writes is the
+  step's, put back with a candidate, kept at the answer, recorded in a point's row. A field a solve's
+  or a search's answer reads is written by the body at every step or at none: written at some steps
+  only (`if p.final: s.worst = w`), it would hold the step's start value at the others, and that
+  raises `IllegalArgument`. A write counts whatever its value (the value the field already holds
+  too), the body's own or that of a problem it runs that keeps what it did. An attribute that is no
+  field (`s.extra = w` where the class declares no `extra`) is plain Python: it is not recorded in
+  the rows and not put back. Python in the body reads the system as the step has it: after a run
+  that puts back what it did (a simulate's default), the start state (`s.total = s.quality` right
+  after `s.simulate(...)()` reads the quality the step started with). That is not checked: read the
+  run's result by its label (`obj="SUM(runs.quality[-1])"`, or the `Result` the call returns), or
+  keep the run (`revert=False`). The solver is not rewritten: it pauses at each step (on a greenlet, in
+  the same thread), so the loop and the same computation laid out as children or as step code give
+  the same answer bit for bit.
+  - **Stopping early** is `p.stop()`, in the body. The body goes on to the end of this iteration
+    and the step finishes. An eval ends with this point (the points done are kept, this one
+    included); a simulate ends at this output time. A solve or a search at a candidate tries no
+    more candidates: the next `p.next()` is its answer step at the best point it tried (`p.final`
+    true), where the body runs once, and the answer, its row and the state it keeps are that
+    point's, reported not converged (`success` false, `stopped` true; a solve's failed answer goes
+    back, `fail_revert`, and a search out of its budget keeps its best). `p.stop()` at the answer
+    step adds nothing. Then `p.next()` returns None, and points of the input matrix after the one
+    stopped at are not run. `p.stop(revert=True)` puts back everything the problem changed;
+    `p.stop(revert=False)` keeps the end it reached; another keyword raises, naming `revert=`. A
+    stopped run is read by its name like any run, where it stopped (a stopped nested solve at its
+    answer, as a nested solve that did not converge). The best point is the feasible point of least
+    objective, else the point of least violation; a point whose limit is NaN ranks after every point
+    of numbers (among such points, by the limits that are numbers, then the objective), and a point
+    whose objective is NaN after those. Where no point tried gave numbers in everything a warning
+    names what gave NaN: a limit (the answer step is at the least objective among the points tried,
+    whether its limits are met not known) or the objective (the answer step is at the first point
+    tried). A stopped solve or search whose objective and limits
+    took one value at every point it tried warns, as one not stopped does.
+  - **Leaving the loop another way** while the problem is at a step (`break`, `return`, an error
+    caught inside the block) is an error: when the block ends, the step and everything the problem
+    changed go back, then `IllegalArgument` is raised, naming `p.stop()`. Nothing can tell it
+    earlier: code after a `break` runs at the step it left (what it writes goes back with it, a
+    problem it runs runs inside the step), and `p.next()` there resumes the loop. An error raised
+    out of the block puts back the same way and is the error raised. A `break` after `p.stop()` at
+    an eval point, an output time or a solve's answer step is no error. After `p.stop()` at a solve's
+    or a search's candidate its answer step is still to come: a `break` there leaves the loop, and
+    the error names the answer step.
+  - **In its block only:** `p.next()` on a problem that is not open (no `with`, or after its block),
+    on a child (its parent runs it at each of its steps), after it returned None (a problem is
+    stepped once in its block; `p()` there raises too: open it again for another run), and after a
+    call ran its points in the block raises `IllegalArgument`. The first `p.next()` checks that the
+    `with` statement that opened the problem runs below it: a helper function, a progress bar
+    wrapping `iter(p.next, None)`, a notebook cell, and a class whose `__enter__` opens the problem
+    (itself, through a method or a decorator of its own, at any depth of wrapping; one that takes the
+    first step in its `__enter__` or the last ones in its `__exit__`) step it. Refused, naming the
+    fix: a `with` run by a generator or a coroutine (a contextmanager or a fixture that yields the
+    open problem, a cell with an `await`, an `async def`), and a problem no `with` opened (an
+    `ExitStack`, `__enter__` called by hand). The later steps are not checked. A problem left open
+    past its block (a class wrapping it whose `__exit__` does not end it) is caught when another
+    problem opens once the code that ran its `with` has returned, whether or not its loop ran: the
+    new problem is refused, naming the one left open, which is put back. Until that code returns it
+    is not caught: a problem opened after the block in the same function runs inside the one left
+    open (one that puts back what it does is refused as run before its steps), and a later block
+    that steps a problem left open (a wrapper that hands the open problem back on a second entry)
+    steps it. A refused problem is put back and closed where it is refused, so nothing is left
+    open, and the block's end then runs nothing. `while p:` and `while p.next:` raise too:
+    neither has a truth value. A wrapper over `iter(p.next, None)` that asks for the next step
+    before it hands over the one it has (one that reads ahead, as `more_itertools.mark_ends` does)
+    runs the body a step late: the first step's body never runs, and one runs after `p.next()` gave
+    None. That is not checked; step through a wrapper that hands each step over before asking for
+    the next (tqdm's does).
+  - **Loops nest;** only the innermost open problem is stepped: asking an outer problem for its next
+    step, or stopping it, while a problem or a block opened in its step is still open raises
+    `IllegalArgument`, naming the inner problem (where its loop has ended or the code of its `with`
+    has returned, a class wrapping it whose `__exit__` does not end it). At its own step a problem is not called again (`p()`), is given no child
+    (`p.simulate(...)`), and its laid-out children are not called (it runs them there already): a
+    problem run there is its own (`s.simulate(..., name=...)()`). A loop is stepped in its own
+    thread and from outside its problem (not from its step code). A `StopIteration` raised inside
+    the problem is a `RuntimeError` of the loop.
 - **A problem that is built and never run warns** (`RuntimeWarning: <solve problem of ...: not
   run> was never run`) when its last reference goes, as Python warns of a coroutine never awaited:
   for a bare `s.solve()`, which solves nothing, that is the statement itself; for a problem kept in
   a function's variable, the line that called the function; at the end of a script, no line. Like
   the coroutine's, the warning cannot stop the script, even with warnings made errors.
 - At a prompt a problem shows what it is: `not run`, `open`, `ran`, `failed` (its opening or its
-  last run raised), or `left` (its loop was left early).
+  last run raised), `left` (its loop was left at a step), or `stopped` (`p.stop()` ended it before
+  its end: a candidate, a point or an output time left). Its `Result.outcome` says the same.
 - While problems are open inside one another, only the innermost runs its points.
 
 `solve`, `search` and `simulate` take the selection options (`combos=`, `ign_combos=`,
@@ -163,6 +218,22 @@ solver option raises `IllegalArgument`.
 `scipy.optimize.differential_evolution` (`seed`, `maxiter`, `popsize`, …). A search that uses up
 its iterations or evaluations keeps its best point and reports `success` false; when that point
 breaks a limit it is put back, like any failed point.
+
+**The optimizer's inputs.** Where it starts, and how it searches, each said one way:
+- **The start** is the unknowns as the point has them: given as inputs (`s.solve(vars="x,y",
+  obj="f", x=4.0, y=3.0)`), else as the system holds them. A list is several starts, a point of the
+  input matrix each, each solved from its own (`x=[4.0, -4.0]`: two answers, a row each). A search
+  starts there too (its first step), its start a member of its first population.
+- **A search's first population** is given by the unknowns' paths, a value per member for each (at
+  least five): `config={"options": {"init": {"x": [...], "y": [...]}}}`; it is evaluated as given (the
+  start is not put in it). A positional array is refused, naming that spelling; differential
+  evolution's own methods (`"latinhypercube"`, `"sobol"`, `"halton"`, `"random"`) are taken as they are.
+- **The settings** are `config=` alone: a solve's `method` (any of `scipy.optimize.minimize`'s), its
+  `tol`, and the method's own `options` passed through (budgets such as `maxiter`, a `seed`, a
+  `popsize`). A key that is no setting of the run is refused, naming it inside `options`; an option
+  differential evolution does not take is refused, naming those it takes; a `method` given to a
+  search is refused, naming `solve(config={"method": ...})`; `min_kw=` on a solve or a search is
+  refused, naming `config=` (it sets the solves a simulate makes at its rates, `run_solver=True`).
 
 **Naming the problem at the call.** `solve` and `search` take the problem by path:
 
@@ -184,9 +255,9 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
 - A named unknown is the one declared on that field and keeps every bound declared on it, whatever
   their combos. A field no declaration names is an unknown without bounds.
 - Names that leave no unknown raise `IllegalArgument`, and so do names that leave nothing to solve
-  it for, unless a loop steps the problem directly and tells it its objective (`step.tell`); so
-  does a path that is not on the system, and an integrated state (its steady value is solved with
-  `dxdt=0`).
+  it for (name an `obj=` or `zeros=`: a value of the system, a field the loop body writes, or a
+  problem run at each step by its label, `obj="SUM(runs.q[-1])"`); so does a path that is not on the
+  system, and an integrated state (its steady value is solved with `dxdt=0`).
 - `slv_vars=` is not this: it filters every selected declaration by name (unknowns, objectives,
   equations and limits alike).
 
@@ -215,7 +286,10 @@ so a warm start or a physical initial guess selects the branch. A solve with an 
 where its solver converges, whatever the objective's value there; it is held to a threshold only
 where one is given (`success_thresh=` on the verb, or a `success_thresh` of the system's): the
 value minimized must end below it (for `kind="max"`, the objective's negative). A threshold of 0 or
-None is none, and a solve that does not converge fails whatever its threshold.
+None is none, and a solve that does not converge fails whatever its threshold. A solve or a search
+whose objective and constraints took exactly one value at every one of two or more points it tried
+warns once (`RuntimeWarning`), naming what it reads: what it reads did not change with its unknowns
+(a value put back before it is read, a field the loop body does not write).
 
 **Problems nest.** A problem run while another is open (from a procedure, or in the block of a
 `with`) has its own selection and `Result`, and the outer problem resumes when it returns.
@@ -238,21 +312,22 @@ nothing has been read yet: each eval point, each x a solve or a search evaluates
 time of a transient. Three things run there, in this order, once per step, and never in a settle
 pass, a rate evaluation or the refresh after a revert:
 - step code, `@Solver.procedure(mode="each")` (see Procedures). It may return a problem (or a
-  list) or yield problems: its problem runs them there, named by the procedure, and sends each
-  yielded one's `Result` back into the generator. They may be on any system, one the problem does
+  list) or yield problems: its problem runs them there, each read by the name it was given
+  (`name=`), else by the procedure's, and sends each yielded one's `Result` back into the
+  generator. They may be on any system, one the problem does
   not hold too: each is a child of the step's case. A component's step code names its problems by
   its path (`inner.runs`: the step code `runs` of the component in the slot `inner`);
 - the problem's children. A verb called on an open problem builds a child and attaches it:
 
   ```python
-  with s.search(vars="control.kp,control.ki", obj="quality") as pb:
+  with s.search(vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])") as pb:
       for c in s.env.conditions:
-          pb.simulate(site=c, endtime=10.0, dt=0.2, name="runs")   # laid out, not run here
+          pb.simulate(site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs")  # laid out, not run here
   ```
 
   The block runs once and lays out; leaving it runs the search, and every candidate (and the
   answer) runs each child from the state the step leaves. The objective reads the children by their
-  name (`obj="SUM(runs.quality)"`, see "Expressions"). A child's own `with` block runs nothing:
+  label (`obj="SUM(runs.quality[-1])"`, see "Expressions"). A child's own `with` block runs nothing:
   it lays out the child's children (`with pb.solve(...) as fit: fit.simulate(...)`). A child's
   `Result` goes under the problem's current case (`case.children`), named by `name=` (else the
   verb and its place, `simulate0`); `child.result` is its last run. A verb called on the system
@@ -262,10 +337,17 @@ pass, a rate evaluation or the refresh after a revert:
   A child that reverts (an `eval`, by default) leaves only its `Result`: the inputs it was given
   are put back when it ends, so they are gone before its parent reads anything. To have a child set
   the condition its parent evaluates at, keep it (`pb.eval(c=3.0, name="sub", revert=False)`: what
-  it keeps belongs to the step), or read the child's own value by name (`obj="sub.q"`: the value the
-  child recorded at its condition). A field a child of the step (attached, or given by the step
-  code) put back -- an input it was given (at its source where that is a signal's target, by the
-  child's own signals), a component it put in a slot, an unknown it solved, and the same of the
+  it keeps belongs to the step), or read the child's own value by its label (`obj="sub.q"`: the value
+  the child recorded at its condition). In a simulate's body only keeping applies, by an eval or a
+  solve: what a march reads is its rates, which no value read by name stands for. A simulate there
+  does not keep: kept, it would march the state on while the march's clock stands at the output
+  time (two clocks on one state), and that raises, naming what works: the input written in the loop
+  body (`s.q = 2.0`) or kept by an eval (`s.eval(q=2.0, revert=False)()`), a look ahead that puts
+  its run back, a run after the march's block. An input a child was given at the value the
+  field held, at every point, loses nothing when it is put back, and is not watched. A field a child
+  of the step (attached, given by the step code, or run by the loop body) put back -- an input it
+  was given (at its source where that is a signal's target, by the child's own signals), a
+  component it put in a slot, an unknown it solved, and the same of the
   problems within it -- that the problem's objective, equations or limits read, by their rows (the
   access map: directly, through a property, an expression, a component in a slot, through the
   selected signals and pre procedures that feed what they read, and, where the child or the problem
@@ -274,7 +356,8 @@ pass, a rate evaluation or the refresh after a revert:
   both ways out. Where the map cannot follow one of those readers, or what feeds them, whether it
   reads the field cannot be known: the run stops the same way, and the message names the reader and
   asks what it reads (`reads=`). A child that keeps puts back only what reverting problems within it
-  put back. The problem's own fields are never watched: its unknowns and its inputs, by
+  put back. The problem's own fields are never watched: its unknowns (a simulate solves for none of
+  the system's unless `run_solver=True`: its own are its inputs and its states) and its inputs, by
   any of their names, and the fields of a component it puts in a slot; a sequence row's input is its
   own only where every row gives it, or where the first row does and each point carries on from the
   one before (`carry=True`). A value the step itself writes to the field (its code, the loop body, a
@@ -290,7 +373,9 @@ pass, a rate evaluation or the refresh after a revert:
   search over `(kp, ki per condition)`. The child does not solve the lifted unknown; its bounds come
   from the field's declaration. (This is composition by *lifting*; plain nesting and the `over`
   reduction over named children are the other ways a problem composes its children.)
-- the loop body, when the problem is stepped (`for step in pb:`).
+- the loop body, when the problem is stepped (`while p.next():`). A problem it runs is a result of
+  the step: its `Result` goes under the step's case whatever its system, and into the record, keyed
+  by its label (`name=`) and the step; it is watched as a child is.
 
 Then the objective and the equations are read. What the step code and the children leave changed
 reaches what the signals and the pre procedures feed (one pass) before the loop body runs, and what
@@ -311,8 +396,10 @@ there is put back with it.
 A solve with no unknown of its own (all left to a problem around it) evaluates: its one step is
 the state as it is, as an eval point's.
 
-**A raw block** follows the same rule: `with ProblemExec(system, {...}, revert=False): ...` keeps
-what the block changed, and the default puts it back, inside another block too.
+**A raw block** follows the same rule: `with Scope(system, {...}, revert=False): ...` keeps
+what the block changed, and the default puts it back, inside another block too. Entered, a block
+gives its run (`with Scope(system, {}) as run:`): the problem's options and what it compiled are read
+there. The block object itself holds only how it closes (`revert`, `fail_revert`, `exit_on_failure`).
 
 **Time goes with the state.** While a transient marches, every object it holds reads its clock
 (`self.time`), a system in a slot included. A transient that keeps what it marched
@@ -331,68 +418,172 @@ An expression writes a value a problem combines, in its definition strings:
 ```python
 s.solve(vars="x", obj="RSS(p1, p2, p3 + p4, cfg.y)")()      # paths of the system
 
-with s.search(vars="control.kp,control.ki", obj="SUM(runs.quality)") as pb:
+with s.search(vars="control.kp,control.ki", obj="SUM(runs.quality[-1])") as pb:
     for c in s.env.conditions:
-        pb.simulate(site=c, endtime=10.0, dt=0.2, name="runs")   # the children named runs
+        pb.simulate(site=c, endtime=10.0, dt=0.2, name="runs")   # the runs labelled runs
 
 total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
 ```
 
 - **A path** (`cfg.y`) is a field or a property of the problem's system, through its slots, read as
   the system is at the step. In a declaration, a path is read from the object that declares it.
-- **A child's value** (`runs.quality`) is what the problems named `runs` recorded: the children
-  laid out on the problem (`pb.<verb>(..., name="runs")`; several may share a name) or the problems
-  the step code `runs` gives. It is read from their rows at each step: by default the end value of
-  each case (its last row), so `runs.quality` holds one value per case of every child named `runs`.
-  Inside a row function it is each case's rows. Each case keeps its own times (a transient's rows
-  have times, an eval's none), so children of different verbs may share a name. A child is named
-  apart from its system's values: `name=` that is a field, a property or a slot of the system
-  raises.
+- **The record of the runs.** Every run (one call of a verb: a simulate, an eval, a solve, a search)
+  made inside a problem run outermost is kept in that problem's record, a block for each point of the
+  run's input matrix, its rows keyed by: its label (the `name=` given on its verb, else the verb); the
+  step of each loop it ran inside, named by that loop's problem (its name, else its verb): a solve's
+  or a search's candidate and its answer, an eval's point, a simulate's output time, numbered from 0
+  in each run of the loop; its number among the runs of its label at that step (`nth`); its point
+  (`case`); its outcome (`ran`, `stopped`, `left`, `failed`). A label is plain (`name="sims"`) or
+  built with numbers of your own (`name=f"sims_{i}_{k}"`): the steps are recorded either way, so a
+  plain label in a loop body never meets itself at another step. The record is kept for the life of
+  the run of the outermost problem; `record_rows=` on that problem caps the rows it keeps (1,000,000
+  by default): past it the oldest runs' rows are dropped, with one warning naming the cap, and a read
+  that reaches them raises, naming it. See "What a run returns" for the record as one DataFrame.
+- **A label's column** (`runs.quality`) is the value `quality` the runs labelled `runs` recorded: every
+  row of each run (a transient's rows at its output times; an eval point's row; a solve's answer).
+  By default, the runs of the current step: the step of the problem whose expression it is, and of
+  each problem around it. A run is read by its label wherever it ran: laid out on the problem
+  (`pb.simulate(..., name="runs")`), given by step code (named by the procedure, else by the name it
+  was given), run by the loop body, or run inside any of those. A label is named apart from its
+  system's values (`name=` that is a field, a property or a slot of the system raises), and from the
+  record's keys (`label`, `nth`, `case`, `outcome`, `row`, `time`); a name that is no single name
+  (`runs.a`, a list) raises.
+- **A pattern** has a `*` anywhere in a label: `run_*.quality` reads every label that starts with
+  `run_`, `*sims*.q` every label that holds `sims`, `*.q` every label. `**` raises, naming `*`. A
+  product is written apart from a label: `w * runs.q` (`w*runs.q` reads the labels the pattern `w*runs`
+  matches; a number or a bracket before the `*` is a product too: `2*runs.q`, `(w)*runs.q`).
+- **Brackets select.** Rows by position, in each run, as Python counts them: `runs.q[-1]` its last row
+  (the value it ended with), `runs.q[0]` its first, `runs.q[-10:]` its last ten, `runs.q[::2]` every
+  other one. Rows by time: `runs.q[time=5:]` the rows recorded at t >= 5, `runs.q[time=2:4]` those at
+  2 <= t <= 4 (both ends in; a time within round-off of an end is at it: an output time 3 × 0.1 is
+  0.30000000000000004, in a window that ends at 0.3), `-1` as a window's end the run's end
+  (`runs.q[time=5:-1]` is `runs.q[time=5:]`), `runs.q[time=5]` the row at 5. A run with no row in the
+  window, a negative time otherwise (naming the positions), and a time of a run that records no time
+  (an eval's point: naming its positions) raise. A mask selects the rows where it holds
+  (`runs.q[runs.q > 2]`); a run it keeps no row of drops out of what reduces it. Runs by key: the step
+  of a loop, by its problem's name: `runs.q[outer=-1]` the runs of outer's last step, `outer=3` of its
+  step 3, `outer=-3:` of its last three (a range has both ends in), `outer=:` of every one; negative
+  numbers count from the end (the step a loop is at, while it runs); `case=` and `nth=` the same way.
+  Keys and one position or mask share a bracket: `runs.q[-1, outer=-2]`. A key of a loop the problem
+  runs inside, or of the problem itself, replaces its current step; the loops inside it are then
+  loops below.
+- **A loop below.** Where the runs of a label ran inside a loop below the step (a nested solve's
+  candidates, an eval's points, a simulate's output times) at several of its steps, the read says
+  which: it raises, naming `runs.q[-1, inner=-1]` (its last step: a solve's answer) and
+  `runs.q[-1, inner=:]` (every one). So a problem a simulate's loop body ran at each output time is
+  read by the simulate's key: `SUM(look.m[-1, sim=:])` adds the value each one ended with, at every
+  output time. A key that names no loop the runs ran inside raises, naming those they did; one that
+  names two loops on the way to them (two problems of one name) raises, naming `name=` on a verb.
+- **What ran.** A label no run of the step has raises, naming what ran there (and the steps of the
+  problem where the label ran); one no problem laid out on the problem (at any depth), no step code
+  and no loop body can supply raises when the points start. A run that was left at a step (a `break`,
+  an error caught) or failed with its error caught has no value: reading it raises, and so does
+  reading a run that ran inside a loop run that was left or failed. A run stopped with `p.stop()`
+  ended where it stopped, and is read there like any run. A run that recorded no row raises.
+- **The reduction.** The runs a column reads are a table: a row per output time (or per point), `time`
+  a column of it, each run's rows its own. A reducer (`SUM MEAN MAX MIN RSS SS`) reduces everything it
+  is given to one number, as pandas reduces a column: every selected row of every run of each column,
+  with the numbers and values given beside them. `MEAN(runs.q)` is the mean of every row of every run;
+  `MAX(runs.q, 0.05)` the largest row, or 0.05. `MEAN` over rows is their plain mean (a time average is
+  `INT(runs.q[time=a:b]) / (b - a)`). `INT` integrates each run's selected rows along that run's own
+  time and adds the integrals: an integral never crosses from one run into the next (trapezoids between
+  adjacent rows; a gap a mask makes is not bridged; a run spans the time from its first row to its
+  last); over a run that records no time it raises. Positions, time windows and masks select rows
+  within each run, so `SUM(runs.q[-1])` adds each run's end value.
+- **`by=` segments.** Every reducer, `INT` too, takes `by=<name>` or `by=(<name>, <name>)` and gives one
+  value per distinct value of what it names: `run` (each run), `label`, `nth`, `case`, the name of a
+  loop the runs ran inside (its steps: `by=outer`), `time` (rows grouped by their time), or a value the
+  runs record (`by=site.g`: rows grouped by that value). The result is a segmented value; an enclosing
+  reducer reduces its values with whatever else it is given:
+  `MEAN(MEAN(runs.q[time=5:-1], by=run))` is the mean of the run means, `MAX(MEAN(runs.q, by=run))`
+  the worst run's mean, `MAX(MEAN(runs.q, by=run), 0.05)` the largest run mean or 0.05,
+  `MEAN(INT(runs.q, by=run))` the mean of the runs' integrals. An enclosing reducer with a `by=` of its
+  own regroups the segments by names they carry (a segment by run carries its run's label, nth, case
+  and loops' steps: `MEAN(MEAN(runs.q, by=run), by=label)`, each label's mean of run means); a name they
+  do not carry raises, naming those they do. A number given beside a reducer with `by=` joins each
+  segment (`MAX(runs.q, 0.05, by=run)`). `INT(runs.q, by=time)` raises (one time per segment leaves
+  nothing to integrate), naming `by=run`. `by=run` always means each run: where a loop is named `run`
+  too, it raises (a problem named `run` that is no loop, a laid-out simulate, is only a label). A name
+  that is no key, loop or recorded value raises, naming the loops and the values the runs have.
+- **Arithmetic on segmented values.** With a number it acts on each value (`MEAN(runs.q, by=run) * 2`);
+  two segmented values act value by value where they carry the same names and segments
+  (`MAX(runs.q, by=run) - MIN(runs.q, by=run)`), and raise otherwise, naming both; a column with one
+  takes each row with its segment's value (`SUM(runs.q - MEAN(runs.q, by=run))`: each run's rows less
+  its own mean; `runs.q[runs.q > MEAN(runs.q, by=run)]`).
+- **The multi-valued warning** (`engforge.expressions.MultiValuedWarning`, a `UserWarning`, given once
+  per run of a problem and expression). A reducer or `INT` with no `by=` whose columns hold rows of more
+  than one run, more than one row in one of them, warns: it says what it pooled and names, in your
+  expression, each run's end value and one value per run: `SUM(runs.h)` over two marches names
+  `SUM(runs.h[-1])` and `SUM(runs.h, by=run)`. One run of many rows, or many runs of one row each
+  (`SUM(runs.h[-1])`), does not warn. A `by=` value that changes within a run (its rows fall in more
+  than one segment) warns, naming the value and how many runs it splits; `by=time` splits runs by
+  design and does not.
+- **AVG, RMS, PEAK, LAST and FIRST are no functions**: each raises, naming its spelling: `AVG(x)` is
+  `MEAN(x)`, `RMS(x)` is `SQRT(MEAN(x**2))`, `PEAK(x)` is `MAX(ABS(x))`, `LAST(x)` is `x[-1]`,
+  `FIRST(x)` is `x[0]`.
+- **The value** of an objective, an equation or a limit is one number: a column of one run with one
+  row is that row (`sub.q`, an eval's), and so is the end value of one run (`ten.late_miss[-1]`). A
+  column of a run with several rows, as the whole value, raises, naming its end value
+  (`ten.late_miss[-1]`) and the reducers; several runs' values raise, naming SUM, MEAN, MAX and MIN. A
+  segmented value of more than one segment raises, naming the reducers written around it
+  (`MEAN(MEAN(runs.q, by=run))`, `MAX(MEAN(runs.q, by=run))`).
+- **A value over time is a result.** A state a transient integrates (and every property or rate
+  that reads it, and a field a signal or a procedure of any phase writes from it) is marched by a
+  run and put back when the run ends. A solve, a search or an eval in which a run marched it and
+  put it back (a child, its step code, its loop body, its block) does not hold it: its objective or
+  equations reading it plainly (`obj="quality"` where `quality = w * J`; a field a post signal
+  copies `h` into) raise when the points start (where a laid-out child marches) or at the first
+  read, naming the queries that read the runs from the record: one run's `runs.quality[-1]`,
+  `MEAN(runs.quality[-10:])`; several of one label, `SUM(runs.quality[-1])`, `MEAN(runs.quality[-1])`;
+  several labels, the pattern that matches them, `SUM(run_*.quality[-1])`; with a key for each loop
+  below that ran them at several of its steps (`runs.quality[-1, inner=-1]`). So at any depth: a
+  value of a problem that does not march (`SUM(inner.J)`, where the eval `inner` ran the runs, inside
+  `mid`) raises, naming the runs' query. Where a run that kept its march ran after the ones that put
+  it back, the error names both. The problem's own unknowns and inputs are its own (`x=0.5` given
+  to the solve; a steady solve, `dxdt=0`); a state a run kept (`revert=False`) is read as it is, at
+  that run's end (a warm start: see Transients); and a problem inside a march reads at its time a
+  state the march marches and no run inside the problem put back. In a problem whose runs marched,
+  where the map cannot follow code that may feed what a declaration reads (a pre procedure that
+  reads a module-level table and writes a field the declaration reads), the run raises, naming the
+  term that may read a marched state and the code, and asking what that code reads and writes
+  (`reads=`, `writes=`); code whose writes reach nothing the declaration reads is not asked about.
+- **Problems of one name that each keep what they did** (a solve keeps its answer): a value two or
+  more of them changed, read plainly, is what the last of them left, and raises where the answer
+  reads it, naming the read by their label (`SUM(inner.cost)`, `MEAN(inner.cost)`); problems named
+  apart (`coarse`, then `fine` from where it ended) are read as they left the system.
 - **Operators:** `+ - * / **` and unary `-`; comparisons, `&`, `|` and `~` make masks (bracket each
   comparison joined with `&`: `(a > 1) & (b < 2)`). Arithmetic is numpy's for every value: a negative
   number to a fractional power is NaN and a division by zero is inf, without an error (as `SQRT` of
-  a negative number is NaN). A mask in brackets selects the rows of each case inside a row
-  function, and the cases outside one:
-
-  ```python
-  "INT(runs.dJ[runs.time >= 2])"             # the integral of dJ over the rows at t >= 2, per case
-  "SUM(runs.quality[runs.site.weight > 1])"  # the end values of the cases that weigh more than 1
-  ```
-
-  Row functions integrate and average over runs of adjacent rows: a gap a mask makes is not
-  bridged (`INT(runs.x[(runs.time < 1) | (runs.time > 3)])` is the integral over the rows before 1
-  plus the one over the rows after 3), and a run spans the time from its first row to its last.
-  Times are the recorded floats (an output time 7 × 0.1 is 0.7000000000000001, which is > 0.7): a
-  bound between output times selects what it says. The rows of two children combine only when
-  they are the same rows (as many, at the same times, the same ones kept): `INT(ca.x - cb.x)` of
-  children recorded at other times raises.
+  a negative number is NaN). The rows of two labels combine only when they are the same rows (as
+  many, at the same times, the same ones kept): `INT(ca.x - cb.x)` of runs recorded at other times
+  raises. A mask of two time windows is `runs.x[(runs.time < 1) | (runs.time > 3)]`; its integral is
+  the one over the rows before 1 plus the one over the rows after 3.
 
 - **Functions,** registered by what they reduce:
 
   | over | functions | what they give |
   |---|---|---|
-  | values | `SUM MEAN RSS SS MAX MIN` | one number from every value given: numbers, and a child's values per case. Of no value (a mask that keeps none), `SUM`, `SS` and `RSS` give 0, and `MEAN`, `MAX`, `MIN` raise |
-  | rows | `INT LAST FIRST PEAK RMS AVG` | one value per case from its rows: `INT` integrates over time (trapezoids; a transient's), `PEAK` is the largest magnitude, `AVG` and `RMS` are time averages (the rows' means without time) |
+  | values (reducers) | `SUM MEAN RSS SS MAX MIN` | every selected row of every run of the columns given, with the values given beside them, to one number; with `by=`, one value per segment. Of no value (a mask that keeps none), `SUM`, `SS` and `RSS` give 0, and `MEAN`, `MAX`, `MIN` raise |
+  | rows (run reducers) | `INT` | a column's selected rows to one value within each run (`INT` integrates over time); several runs' values add; with `by=`, one value per segment |
   | each value | `ABS SQRT EXP LOG` | the value, value by value |
 
+  A function's name is one name whatever its case (`sum` is `SUM`).
   `engforge.expressions.function(name, over="terms" | "rows" | "each")` registers your own; keyword
   options in an expression (`f(x, alpha=0.9)`) are numbers (negative ones too) passed to it: a
   string is refused when the expression is read, and an option the function does not take when it
-  is evaluated. Registering a name again, or removing it from `FUNCTIONS`, applies to what is read
+  is evaluated. A reducer's `by=` is its segmentation, not an option passed to it. Registering a name again, or removing it from `FUNCTIONS`, applies to what is read
   from then on: a problem reads its expressions when it is built and when it opens, and an
   `Expression` you hold keeps the functions it was read with.
-- **The value** of an objective or an equation is one number: a child's values that are not reduced
-  are one number only when there is one case (`zeros="ten.late_miss"` reads the one simulate named
-  `ten`); with several, a `SUM`, `MEAN`, `MAX` ... says how they combine. A case that recorded no
-  row has no end value: reading it raises.
 - **Checked:** an expression's grammar and its functions when the problem is built (a declaration's
   where it is declared), and the paths of the system it names then (a declaration's when its object
-  is built); the children it names when the points start, before any step runs (a block attaches
-  them after the build), and the value it reads of a child laid out is a field or a property its
-  system has, or a transient's time. A value read through a component the child puts in a slot
-  (`ev.spot.extra`, with `spot=` given to the child) is checked when it is read, as is whether the
-  child records the value.
-- **In a declaration** an expression reads the declaring object's paths: a child's value is named
+  is built); the labels it reads when the points start, before any step runs (a block attaches its
+  children after the build): a label laid out on the problem or inside its children, at any depth,
+  given by step code, or (where a loop steps it) run by the loop body, and the value it reads of a
+  laid-out run is a field or a property its system has, or a transient's time. A value read through
+  a component the child puts in a slot (`ev.spot.extra`, with `spot=` given to the child) is checked
+  when it is read, as is whether the run recorded the value. A nested path (`inner.runs.q`) reads a
+  value `runs.q` of inner's rows: inner records none, and the error says `runs` is a label of its own.
+- **In a declaration** an expression reads the declaring object's paths: a run's value is named
   at the call (`obj=`, `zeros=`).
 - **Strategies:** how a problem's declarations become what its solver minimizes is registered by
   name too: `WSUM`, several objectives' weighted sum with a maximized one counted negative, and
@@ -401,8 +592,9 @@ total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
   `cells.0.T`) is that path; anything else is read as an expression (`p1-p2` is a
   subtraction). So a member whose key is neither an identifier nor a number (`pump-1`) cannot be
   named in a declaration's or an option's string.
-- Not part of the grammar: Python's own calls, attributes of a call, strings, slices, `and`/`or`.
-  An expression is parsed (Python's `ast`), never run by Python.
+- Not part of the grammar: Python's own calls, attributes of a call, strings, `and`/`or`.
+  An expression is parsed (Python's `ast`), never run by Python; the keys in its brackets are read
+  before Python parses the rest.
 
 ## Procedures
 
@@ -435,33 +627,58 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
   post signals once the state is final: at the answer of a steady point and before every row, so
   each row holds what it wrote. A transient's rows are at its output times: a post signal or a post
   procedure there runs once per output time, and what it writes holds until the next one (a rate
-  that reads it sees it change every `dt`: feed a rate from the pre phase).
+  that reads it sees it change every `dt`, from the output time on: the march goes on from there,
+  as after step code; feed a rate from the pre phase for a value that follows the state), so such a
+  simulate is given `dt` (see "Transients").
   The post signals are applied once, before the post procedures: a post signal does not see what a
   post procedure writes in the same phase. The post phase runs once per state, so a post procedure
   or a post signal may book or count (`self.total += ...`). `mode="both"` runs in both phases.
   `mode="each"` is step code: it runs once per step of its problem (see "A problem's steps").
 - An untagged procedure runs in every problem; `@Solver.procedure(combos="design")` runs only
   when that combo is selected.
-- Procedures run parents before children, and in definition order within a class, each once per
-  pass. A procedure may put a component in a slot: that component runs its own procedures in the
-  same pass (a component whose procedure keeps putting a new copy of itself in the tree is refused:
-  that pass would never end). The members of a wide collection run theirs, as components in slots
-  do (a procedure on the owner that also does a member's work does it twice); the members of a
-  one-at-a-time collection do not.
+- The pre signals and the pre procedures run in an order their rows give (what each reads and
+  writes: the access map's rows, `engforge.access`, resolved on the objects the system holds when
+  its problem is built): each after every signal or procedure that writes what it reads, each once
+  per pass; where no row orders two, as declared: the signals in declaration order, then the
+  procedures, parents before children and in definition order within a class. A pass keeps the
+  declared order where one of them has a row the rule cannot follow (the class warning names it and
+  the statement it needs), runs a problem (itself, through a getter it reads, or as a stated
+  function whose source may), reads through a component held in a field that is no slot, or where
+  two of them write one field. A procedure may put a component in a slot: that component runs its
+  own procedures in the same pass, the rest of that pass as declared (a component whose procedure
+  keeps putting a new copy of itself in the tree is refused: that pass would never end). The members
+  of a wide collection run theirs, as components in slots do (a procedure on the owner that also
+  does a member's work does it twice); the members of a one-at-a-time collection do not.
 - Pre procedures take only `self` and run many times per solve, so they must give the same result
   when they run again from the same inputs. The engine checks it: a second pass of signals and
-  procedures must change nothing. If it does, the engine warns once, naming the fields, and repeats
-  passes. A **coupled loop** — signals feeding each other toward a fixed point (`examples/ready/
-  fixed_point.py`) — is iterated until a pass changes nothing (compared exactly), up to 25,000
-  passes. The engine accepts nothing short of that unless the verb states a tolerance:
-  `settle_tol=1e-9` ends the settle at a pass whose every change is within it, measured against
+  procedures, in the declared order, must change nothing (where the pass ran in the rows' order and
+  the verb states `settle_tol=`, a check whose every change is within it is confirmed by one more
+  such pass). If it does, the engine warns once and repeats passes in the declared order. Where the
+  pass ran in the rows' order the warning says a row is wrong and names, for each field that moved,
+  the signals and procedures whose rows write it, the statements (`reads=`, `writes=`) on their rows
+  as the objects held have them, and the causes it cannot tell apart from one pass (a read a row
+  leaves out, a write a row leaves out, a field another one writes past its row, a procedure that
+  does not repeat itself); `engforge.mapping()` names the exact read or write outside a row
+  (`tally.disagreements()`). Where the pass ran in the declared order it names the fields that one
+  pass left unsettled. A pass with no pre signal and no pre procedure runs nothing and is not
+  checked. A **coupled loop** — signals and procedures feeding each other toward a fixed point
+  (`examples/ready/fixed_point.py`) — is a block of the pass: its members alone iterate, in their
+  declared order, until a round of them changes nothing (compared exactly), up to 25,000 rounds,
+  and what it feeds runs once it rests (passes repeated in the declared order stop at 25,000 too).
+  The engine accepts nothing short of that unless the verb states a tolerance: `settle_tol=1e-9`
+  ends a loop's rounds, and the passes, at one whose every change is within it, measured against
   `max(1, |value|)` (element by element for an array, by its modulus for a complex value). A loop
   that ends in a cycle of its last bits (an under-damped loop, a value computed through a much
   larger one) therefore needs a tolerance; the stop at the cap names the values still moving and by
-  how much, which is the tolerance to state. A number that turns infinite or NaN after changing as
-  a number in the settle (a loop that overflows, or leaves a function's domain) stops the run at
-  once: a value with no meaning in some state is better None there; a value that is infinite or
-  NaN by design from its first change (a read-ahead) is kept as it is. A kept transient, which
+  how much, which is the tolerance to state. A settle starts a loop from what feeds it: what the
+  loop reads from outside it runs first, then its members iterate from the values they hold. A loop
+  with more than one fixed point rests at the one that start leads to; a bound or a floor on a value
+  (clipped to where it has a physical meaning) keeps a model off a branch with none. A number that
+  turns infinite or NaN after changing as a number in the settle (a loop that overflows, or leaves a
+  function's domain) stops the run at once, and so does a member of a loop that was a number when
+  its rounds began and rests at infinity or NaN (it left its domain): a value with no meaning in
+  some state is better None there; a value that is infinite or NaN from its first change (a value a
+  loop feeds, computed once the loop rests, or a read-ahead's) is kept as it is. A kept transient, which
   marches the clock at every pass, is no fixed point: it has 10 passes. The check sees the fields
   of the components the system holds in its slots and collections, by assignment: keep what a
   procedure computes in fields, or compute it when it is read; a plain attribute (any `_name` is
@@ -566,6 +783,26 @@ res["input_sets"][0]      # -> {'x': 1}
 A column has the name its field or property was recorded under, with its path through the slots:
 `T`, `leg.dP`. A row holds every field, property and component value of the system.
 
+**The record.** The `Result` of a problem run outermost holds every run made inside it, at any
+depth (see "Expressions": the record of the runs), as one DataFrame, `res.record`: its index the keys
+of each run, `label`, the step of each loop it ran inside (a level per loop, named by its problem; a
+loop a run did not run inside is NaN), `nth`, `case`, `outcome`, and of each row, `row` (its place in
+its run); its columns the values recorded (`time` among them). It is built when it is read, never
+while the problem runs; the expressions read the runs themselves. Segmenting is pandas':
+
+```python
+with s.search(vars="kp", obj="MEAN(sims.quality[-1])", name="outer") as p:
+    for i, state in p:
+        s.simulate(endtime=2.0, dt=0.1, name="sims")()
+df = p.result.record
+df.xs("sims", level="label")                                       # every run labelled sims
+df.xs(3, level="outer")                                            # every run of outer's step 3
+df.groupby(level=["label", "outer", "nth", "case"]).quality.last() # each run's end value
+```
+
+The `Result` of a run made inside another is that run's own; its `record` raises, naming the
+outermost problem's.
+
 ## Transients
 
 `simulate(dt, endtime, **inputs)()` marches every integrated state from the time the system reads
@@ -573,22 +810,69 @@ to `endtime` (or for a duration: `simulate(dt, time=10.0)`), once per point of t
 and returns a `Result`: one `Case` per point whose rows are the time series
 (`res.cases[i].dataframe`; `res.dataframe` combines them). A row is recorded at every `dt` from the
 start and at the end, each at exactly that time: the engine steps scipy's RK45 (a step is at most
-`max_step_dt`, 0.01 by default) and reads the states at the output times off each step's
-interpolant, as `solve_ivp(t_eval=...)` does. Without `dt` (`simulate(time=10.0)`) the rows are the
-start and 100 equal intervals of the march (101 rows): `dt` is the duration over 100, and it is the
-`dt` the rate hooks of state-space components are handed. The values a transient ends with (what
-`runs.x` reads of a child) do not depend on `dt`, since the stepper's steps are its own, unless
-step code changes a field at an output time (or with `run_solver=True`, whose solves start from the
-last one: within the solver's tolerance); a row function (`INT`, `AVG`, `RMS`, `PEAK`) reads the
-rows, so how finely it sees the series does. Give `dt` when the output times matter.
+0.01 by default: `integrator={"max_step": ...}` sets it, with `"method"`, `"rtol"`, `"atol"`) and
+reads the states at the output times off each step's interpolant, as `solve_ivp(t_eval=...)` does.
+Without `dt` (`simulate(time=10.0)`) the rows are the start and 100 equal intervals of the march
+(101 rows): `dt` is the duration over 100, and it is the `dt` the rate hooks of state-space
+components are handed. The values a transient ends with (what `runs.x[-1]` reads of a run) do not
+depend on `dt`, since the stepper's steps are its own, unless code at an output time (step code, a
+post signal, a post procedure) changes a field the rates read (or with `run_solver=True`, whose
+solves start from the last one: within the solver's tolerance); a reduction of its rows
+(`INT(runs.x)`, `MEAN(runs.x)`, `MAX(runs.x)`) reads the rows, so how finely it sees the series does.
+Give `dt` when the output times matter. A simulate that runs code at each output time (its selected
+step code, its post signals and post procedures, a child laid out on it, a loop body stepping it)
+runs that code as often as its output times are spaced, so it is given `dt`: without it, it raises
+when its points start (or at its first step), naming `dt=`. A signal or a procedure of both phases
+(`mode="both"`) runs at every rate evaluation too, and needs no `dt`. `dt` is one positive time: a
+list is refused (a sweep of spacings is written as one simulate per `dt`).
 Scalar inputs set the starting state; lists sweep.
 By default the system is put back (fields and time) when the run ends; `revert=False` keeps the
 last transient's state and the time it ended at. `run_solver=True` solves the problem's unknowns at
 every rate evaluation, and at every output time for its row: an output spacing well below the step
-(`dt` < `max_step_dt`, 0.01) adds a solve per row. An output time is a step of the transient: step
-code, children and a loop body run there, and when they change a field the stepper restarts from
-the state they leave (an input that steps at t = 5 is written at the output time 5; a component
-put in a slot there is marched from there on).
+(`dt` below the integrator's `max_step`, 0.01) adds a solve per row. An output time is a step of the
+transient: step code, children and a loop body run there, and when they change a field the stepper
+restarts from the state they leave (an input that steps at t = 5 is written at the output time 5; a
+component put in a slot there is marched from there on); so does the post phase there, when it
+changes a field the rates read (a post signal holding `u = h` every `dt` gives the hold's values at
+any `max_step`).
+
+**Warm starts: what a run keeps.** What state a run leaves is said by these options, each once:
+- `revert=` (every verb): put back what the run changed when it ends (eval and simulate, by
+  default), or keep it (solve and search keep their answer, by default; `simulate(revert=False)`
+  keeps the end state and the time it ended at, and the next transient starts there).
+- `carry=` (every verb): each point of the input matrix starts from what the point before left
+  (eval, solve, search, by default), or from the state the run started with (simulate, by default).
+- `fail_revert=` (every verb): a point that fails (a solve that did not converge) is put back (the
+  default), or kept.
+- `p.stop(revert=)`: what a run stopped early leaves (None, the default: as the options above say).
+
+Two ways to use them, both right where they are meant:
+- **Many transients from one start** (reverting): run the warm-up once and keep it, then the
+  transients, each putting back what it did, so each starts from the warm state:
+
+  ```python
+  with s.solve(vars="q", obj="(SUM(runs.h[-1]) - 1.5)**2") as p:
+      s.simulate(time=1.0, dt=0.5, revert=False)()          # the warm start, kept: t = 1
+      while p.next():
+          for _ in range(2):
+              s.simulate(time=0.5, dt=0.25, name="runs")()  # each from t = 1 and its state, put back
+  ```
+
+  The warm start runs once, in the block before the steps (a run there that puts back is refused:
+  it would reach nothing). Every step's transients start at its end, time and state.
+- **Chaining** (kept): a transient that keeps, then another that goes on from its end:
+
+  ```python
+  s.simulate(time=0.5, dt=0.25, revert=False, name="leg1")()
+  s.simulate(time=0.5, dt=0.25, revert=False, name="leg2")()   # from leg1's end: time and state go on
+  ```
+
+  in a loop body, in step code (yielded one after the other), or in the block before the steps.
+  `time=` is a duration from where a transient starts; with `endtime=` the second would end where
+  it starts, which raises, naming `time=`.
+
+A problem that does not march reads a kept state as it is (its end); the transients it runs that
+put back are read by their labels (see "A value over time is a result", in Expressions).
 
 Make a variable a dynamic state with `Time.integrate(var, rate)`.
 
@@ -602,62 +886,10 @@ integrator declared on another scalar axis (`Years = Dim.define_axis("years", un
 `Years.integrate("capital", "growth")`) is marched the same way; one simulate marches one axis, and
 integrators spanning two are refused.
 
-**State-space components.** A component whose dynamics are matrices takes `DynamicsMixin`:
-`class Plant(Component, DynamicsMixin)`. A class that lists dynamic variables without the mixin is
-refused when it is made. It names its fields in three lists, each checked to be a field of the class
-when an object is made:
-
-| list | the vector | its size |
-|---|---|---|
-| `dynamic_state_vars` | the state X, integrated | n |
-| `dynamic_input_vars` | the input U, read | m |
-| `dynamic_output_vars` | the output Y, written | p |
-
-The matrices come from methods it overrides; each defaults to zeros of its shape:
-
-| method | matrix | shape |
-|---|---|---|
-| `create_state_matrix` | A | n × n |
-| `create_input_matrix` | B | n × m |
-| `create_output_matrix` | C | p × n |
-| `create_feedthrough_matrix` | D | p × m |
-| `create_state_constants` | F | n |
-| `create_output_constants` | K | p |
-
-```python
-@forge
-class Mass(Component, DynamicsMixin):
-    x: float = field(default=0.0)       # position
-    v: float = field(default=0.0)       # speed
-    f: float = field(default=0.0)       # the force on it (an input)
-    a: float = field(default=0.0)       # its acceleration (an output)
-    m: float = field(default=2.0)
-    dynamic_state_vars = ["x", "v"]
-    dynamic_input_vars = ["f"]
-    dynamic_output_vars = ["a"]
-
-    def create_state_matrix(self, **kw):
-        return np.array([[0.0, 1.0], [0.0, 0.0]])
-
-    def create_input_matrix(self, **kw):
-        return np.array([[0.0], [1.0 / self.m]])
-
-    def create_feedthrough_matrix(self, **kw):
-        return np.array([[1.0 / self.m]])
-```
-
-The matrices are built when a problem holding the component opens, and built again before the next
-rate whenever a field of the component other than its states was written (a parameter changed). In
-a `simulate`, each rate reads X and U off the fields and gives dX/dt = A X + B U + F for the states,
-integrated with the system's other integrators; Y = C X + D U + K is written to the output fields at
-each output time, from the state at that time.
-
-With `nonlinear = True` (a class attribute) the matrices change with the state: before each rate,
-`update_state(t, A, X)`, `update_input(t, B, X, U)`, `update_output_matrix(t, C, X)`,
-`update_feedthrough(t, D, X, U)`, `update_state_constants(t, F, X)` and
-`update_output_constants(t, K, X)` are called with the built matrix and return the one to use (each
-returns it unchanged by default). With `nonlinear = False` (the default) the built matrices are used
-as they are.
+**State-space components.** A component whose dynamics are matrices (A/B/C/D) inherits the mixin of the
+engforge-3dyn package, `engforge_3dyn.DynamicsMixin`, whose README describes it. The core marches and solves
+such a part through the attributes `engforge.binding.STATE_SPACE` names, and refuses a class that lists
+dynamic state variables without being one when it is made.
 
 ## Units
 
@@ -787,10 +1019,13 @@ engine's part, in the order it is paid:
   its options, and kept on the system: a solve made again, a nested problem made again at every
   outer evaluation, or a slot swapped back, takes the kept one. A system keeps 8 and lets the one
   used least recently go. A component with `volatile_references = True` is walked every time.
-- **Each evaluation.** The unknowns are written to their fields, the pre signals run in one pass,
-  then the pre procedures, and a second pass checks that nothing moves. In a
+- **Each evaluation.** The unknowns are written to their fields, the pre signals and the pre
+  procedures run in one pass, in the order their rows give (a loop's members iterated to rest), and a
+  second pass, in the declared order, checks that nothing moves. In a
   solve the second pass is made the first time an x moves each unknown, and again at the answer; at
-  a rate evaluation of a transient it is made every time. The objective and the constraints are
+  a rate evaluation of a transient it is made every time; a pass with no pre signal and no pre
+  procedure is not checked. The order is laid out when the problem is built and kept for a build of
+  the same classes held the same way. The objective and the constraints are
   read, and everything written is put back. An x seen before in the same solve is answered from
   memory.
 - **Writes.** A plain field (one with no validator or converter of its own, no slot, deciding no
@@ -825,7 +1060,7 @@ from engforge.results import Result, Case
 from engforge.inputs import count_points
 from engforge.run_config import RunConfig
 from engforge.dims import Dim
-from engforge.problem_graph import graph
+from engforge.problem.graph import graph
 from engforge.access import row_of, AccessMap, MapWarning
 from engforge.audit import audit, CacheAuditError
 ```

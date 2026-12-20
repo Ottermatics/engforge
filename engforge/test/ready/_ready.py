@@ -29,7 +29,7 @@ def load(name):
 
 def forget_examples():
     """take every class an example registered out of the problem graph"""
-    from engforge.problem_graph import graph
+    from engforge.problem.graph import graph
 
     for cls in [c for c in graph.registry if c.__module__.startswith(PREFIX)]:
         graph.forget(cls)

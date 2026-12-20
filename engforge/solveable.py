@@ -10,12 +10,11 @@ import datetime
 import typing
 
 
-# from engforge.dynamics import DynamicsMixin
 from engforge.attributes import AttributeInstance
 from engforge.engforge_attributes import AttributedBaseMixin
 from engforge.configuration import Configuration, forge
-from engforge.problem_graph import graph, is_collection, member_type, members_of, owns
-from engforge.problem_graph import Missing, member_items
+from engforge.problem.graph import graph, is_collection, member_type, members_of, owns
+from engforge.problem.graph import Missing, member_items
 from engforge.properties import *
 from engforge.system_reference import *
 from engforge.system_reference import Ref, RefFan
@@ -101,7 +100,7 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     # internals caching
     # instance attributes
 
-    # TODO: move all system / property & identification to the problem_context or new system_identificaiton class (problem/base)
+    # TODO: move all system / property & identification to the problem package or a new system identification class
     @functools.cached_property
     def signals(self):
         """this is just a record of signals from this solvable. dont use this to get the signals, use high level signals strategy #TODO: add signals strategy"""

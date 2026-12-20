@@ -2,6 +2,8 @@ from engforge.system_reference import *
 from engforge.logging import LoggingMixin
 
 # from engforge.execution_context import *
+import inspect
+
 import numpy as np
 import fnmatch
 
@@ -15,7 +17,7 @@ log = SolverUtilLog()
 
 # Constraints of a problem. Each is ``{"type": "eq" | "ineq", "value": f}`` where ``f()`` reads
 # the constraint off the system as it is now. The problem evaluates them together with its
-# objective, once per x (ProblemExec.solve_min).
+# objective, once per x (drivers.solve_min).
 def ref_to_val_constraint(
     system,
     comp,
@@ -99,7 +101,10 @@ def run_minimizer(objective, Xo, vars, constraints=(), **kw):
 
 def global_search(Fc, Xo, vars, bounds=None, constraints=(), tol=None, options=None, **kw):
     """`scipy.optimize.differential_evolution` over the problem's bounds, seeded with the current
-    state and polished locally. The engine's SLSQP-style constraint dicts become NonlinearConstraints.
+    state (a member of its first population) and polished locally. Its options are differential
+    evolution's own, refused by name where it takes no such keyword; a first population given by the
+    unknowns' paths (`_population`) is evaluated as given, the current state not put in it. The
+    engine's SLSQP-style constraint dicts become NonlinearConstraints.
     """
     bounds = bounds or [[None, None]] * len(vars)
     open_ = [v for v, (lo, hi) in zip(vars, bounds) if lo is None or hi is None]
@@ -110,13 +115,66 @@ def global_search(Fc, Xo, vars, bounds=None, constraints=(), tol=None, options=N
         for c in constraints or ()
     ]
     opts = dict(options or {})
+    check_search_options(opts)
     if tol is not None:
         opts.setdefault("tol", tol)
     lo, hi = np.array(bounds, dtype=float).T
     x0 = np.clip(np.asarray(Xo, dtype=float), lo, hi)
+    if opts.get("init") is not None and not isinstance(opts["init"], str):
+        opts["init"], x0 = _population(opts["init"], vars), None  # (the population as given)
     return sciopt.differential_evolution(
         Fc, bounds=bounds, x0=x0, constraints=cons or (), **opts
     )
+
+
+def check_search_options(options):
+    """refuse an option of a search that differential evolution takes no keyword for, naming the ones it
+    takes (``seed`` and ``rng`` are one: scipy takes either)"""
+    from scipy.optimize import differential_evolution
+
+    from engforge.problem.options import IllegalArgument
+
+    takes = set(inspect.signature(differential_evolution).parameters) | {"seed", "rng"}
+    takes -= {"func", "bounds", "args", "constraints", "x0"}
+    bad = sorted(set(options or ()) - takes)
+    if bad:
+        raise IllegalArgument(
+            f"config options {', '.join(map(repr, bad))}: differential evolution takes no such option; it "
+            f"takes {', '.join(sorted(takes))}"
+        )
+
+
+def _population(init, names) -> np.ndarray:
+    """a first population of a search given by the unknowns' paths, ``{name: [values]}``, as the array
+    differential evolution takes (a row per member, the unknowns in the order of `names`). Anything
+    else (a positional array, whose columns would be the unknowns by an order of the engine's) is
+    refused, naming that spelling"""
+    from collections.abc import Mapping
+
+    from engforge.problem.options import IllegalArgument
+
+    spelled = "config={'options': {'init': {" + ", ".join(f"{n!r}: [...]" for n in names) + "}}}"
+    if not isinstance(init, Mapping):
+        raise IllegalArgument(
+            f"init: a first population is given by the unknowns' paths, a list of values for each: "
+            f"{spelled} (or a method of differential evolution's own, 'latinhypercube', 'sobol', "
+            f"'halton', 'random')"
+        )
+    extra = [str(k) for k in init if k not in names]
+    missing = [n for n in names if n not in init]
+    if extra or missing:
+        said = [f"{', '.join(extra)} names no unknown of the search"] if extra else []
+        said += [f"no values for {', '.join(missing)}"] if missing else []
+        raise IllegalArgument(f"init: {'; '.join(said)}. Its unknowns: {', '.join(names)}: {spelled}")
+    columns = [np.asarray(init[n], dtype=float).ravel() for n in names]
+    sizes = sorted({len(c) for c in columns})
+    if len(sizes) > 1 or sizes[0] < 5:
+        raise IllegalArgument(
+            f"init: a value for each member of the population, the same number for each unknown and at "
+            f"least 5 (differential evolution's least): "
+            f"{', '.join(f'{n} {len(c)}' for n, c in zip(names, columns))}"
+        )
+    return np.column_stack(columns)
 
 
 def handle_normalize(norm, Xref, Yref):
@@ -163,7 +221,7 @@ def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=
 
     # TODO: allow solver_inst to be None for dyn-classes
     # proceed to filter active items if vars / combos inputs is '*' select all, otherwise discard if not active
-    # corresondes to problem_context.slv_dflt_options
+    # corresponds to problem.options.slv_dflt_options
     if extra_kw is None:
         extra_kw = {}
 
@@ -250,7 +308,7 @@ def filter_combos(var, inst, extra_kw=None, combos_in=None):
         return None  # no combos to filter to match, its permanent
 
     # taken when one of its combos is (the problem graph's combo index)
-    from engforge.problem_graph import graph
+    from engforge.problem.graph import graph
 
     return any(graph.combo_taken(extra_kw, combo) for combo in combos)
 
@@ -259,7 +317,6 @@ def filter_vals(var, inst, extra_kw=None):
     from engforge.attr_solver import SolverInstance
     from engforge.attr_dynamics import IntegratorInstance
     from engforge.attr_signals import SignalInstance
-    from engforge.dynamics import DynamicsMixin
 
     groups = ext_str_list(extra_kw, "slv_vars", "")
     if groups is None:
@@ -268,10 +325,10 @@ def filter_vals(var, inst, extra_kw=None):
     if log.log_level <= 2:
         log.info(f"checking vals: {var} {inst} {extra_kw}")
 
-    # vars not considered
-    if not isinstance(
-        inst,
-        (SolverInstance, IntegratorInstance, SignalInstance, DynamicsMixin),
+    # vars not considered (a state-space part's states are: `engforge.binding.STATE_SPACE`)
+    if not (
+        isinstance(inst, (SolverInstance, IntegratorInstance, SignalInstance))
+        or getattr(inst, "_state_space", False)
     ):
         return True
 

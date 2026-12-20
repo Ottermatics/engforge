@@ -53,15 +53,27 @@ class RunConfig:
     @classmethod
     def from_dict(cls, data) -> "RunConfig":
         """build from a plain dict (or pass through an existing RunConfig /
-        None). Unknown keys are rejected so a typo'd setting fails loudly."""
+        None). Unknown keys are refused, naming where a method's own setting goes
+        (``options``), so a typo'd setting fails loudly."""
+        from engforge.problem.options import IllegalArgument
+
         if data is None:
             return cls()
         if isinstance(data, cls):
             return data
-        assert isinstance(data, dict), f"run_config must be a dict, got {data!r}"
+        if not isinstance(data, dict):
+            raise IllegalArgument(
+                f"config={data!r}: the optimizer's settings are a dict (or a RunConfig) of method, tol and "
+                f"options: config={{'method': ..., 'tol': ..., 'options': {{...}}}}"
+            )
         known = {f.name for f in attrs.fields(cls)}
-        unknown = set(data) - known
-        assert not unknown, f"unknown run_config key(s) {unknown}; allowed: {known}"
+        unknown = sorted(set(data) - known)
+        if unknown:
+            moved = {k: data[k] for k in unknown}
+            raise IllegalArgument(
+                f"config: {', '.join(unknown)} is no setting of the run ({', '.join(sorted(known))}); a setting "
+                f"of the method goes in its options: config={{'options': {moved!r}}}"
+            )
         return cls(
             method=data.get("method"),
             tol=data.get("tol"),

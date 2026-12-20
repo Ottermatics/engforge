@@ -6,7 +6,7 @@ the same force over the same 10 s; the misfit is the integral of the squared dif
 model's x and the recorded x, carried as a state (err) so the march itself computes it. The fit is
 an optimization over a whole march: every evaluation of (k, c) is one simulate.
 
-- The fit is one problem with its unknowns (`vars="k,c"`) and objective (`obj="march.err"`) named
+- The fit is one problem with its unknowns (`vars="k,c"`) and objective (`obj="march.err[-1]"`) named
   at the call. Opened as a block, the solve lays out one `simulate`, named `march`; each evaluation
   of (k, c) runs the march from the block's state, and the objective is the err it ended with.
 - The recording is a component the rig holds; it answers the measured x at the rig's clock
@@ -80,7 +80,7 @@ def rig(t_rec, x_rec, **kw) -> Rig:
 
 def identify(r: Rig) -> tuple:
     """the (k, c) whose march over the recording's 10 s misses it least; kept on the rig"""
-    with r.solve(vars="k,c", obj="march.err") as fit:
+    with r.solve(vars="k,c", obj="march.err[-1]") as fit:
         fit.simulate(endtime=10.0, dt=0.05, name="march")
     return r.k, r.c
 

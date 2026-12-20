@@ -38,7 +38,7 @@ def _address(comp, key, use_dict):
     if use_dict:
         return ("dict", id(comp), key), True
     if _graph is None:
-        from engforge.problem_graph import graph as _graph
+        from engforge.problem.graph import graph as _graph
         from engforge.configuration import Configuration as _Configuration
     if isinstance(comp, _Configuration):
         if comp.__dict__.get("_uid") is None:
@@ -144,7 +144,7 @@ class Ref:
 
     The key can be a callable of (*args,**kw) only in which case Ref.value(*args,**kw) will take input, and the ref will be evaluated as the result of the callable (allow_set=False), this renders the component unused, and disables the ability to set the value of the reference.
 
-    A ref is an address: where its value lives (`address`: ``(uid, key)`` on a forge object, the address the graph numbers), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem_context.Layout).
+    A ref is an address: where its value lives (`address`: ``(uid, key)`` on a forge object, the address the graph numbers), how to read it (`value`) and how to write it (`set_value`). A problem's state vector is an ordered list of refs (problem.compiled.Layout).
     """
 
     __slots__ = [
@@ -273,19 +273,10 @@ class Ref:
         return cy
 
     def value(self, *args, **kw):
-        if log.log_level <= 10:
-            try:
-                o = self._value_eval(*args, **kw)
-                if self._log_func:
-                    self._log_func(o)
-                return o
-            except Exception as e:
-                log.error(e, f"issue with ref: {self}|{self.key}|{self.comp}")
-        else:
-            o = self._value_eval(*args, **kw)
-            if self._log_func:
-                self._log_func(o)
-            return o
+        o = self._value_eval(*args, **kw)
+        if self._log_func:
+            self._log_func(o)
+        return o
 
     def set_value(self, val):
         if self.allow_set:

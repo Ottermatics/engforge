@@ -23,7 +23,7 @@ class IntegratorInstance(AttributeInstance):
         self.compile()
 
     def compile(self):
-        from engforge.problem_graph import graph
+        from engforge.problem.graph import graph
 
         self.var_ref = graph.locate(self.system, self.solver.var)
         self.rate_ref = graph.locate(self.system, self.solver.rate)
@@ -50,7 +50,7 @@ class IntegratorInstance(AttributeInstance):
 
     @property
     def current_rate(self):
-        from engforge.problem_graph import graph
+        from engforge.problem.graph import graph
 
         return self.rate_ref.value(self.system, graph.innermost(self.system))
 
@@ -130,8 +130,8 @@ class Integrator(ATTR_BASE):
     @classmethod
     def class_validate(cls, instance, **kwargs):
         """the integrated var must be an int or float field and the rate a field or a numeric
-        property, through what the object being built holds (problem_graph.check_declaration)"""
-        from engforge.problem_graph import graph
+        property, through what the object being built holds (graph.check_declaration)"""
+        from engforge.problem.graph import graph
 
         graph.check_declaration(instance, cls)
 

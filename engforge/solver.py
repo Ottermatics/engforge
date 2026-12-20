@@ -3,7 +3,7 @@
 Additionally the Solver attribute is defined to add complex behavior to a system as well as add constraints and transient integration.
 
 ### The verbs
-A verb builds a `Problem` (engforge.problem_context) and runs nothing: ``pb = system.solve(...)``.
+A verb builds a `Problem` (engforge.problem) and runs nothing: ``pb = system.solve(...)``.
 Calling the problem runs it and returns its `Result` (``system.solve(...)()``); ``with pb as p:``
 opens it, runs the block once inside it and runs the points when the block is left.
 
@@ -26,13 +26,14 @@ reverts and carries, solve and search keep and carry, simulate reverts and does 
 """
 
 import attrs
+import math
+import numbers
 import uuid
 import numpy
 from contextlib import contextmanager
 import copy
 import datetime
 
-# from engforge.dynamics import DynamicsMixin
 from engforge.properties import *
 from engforge.solveable import SolveableMixin
 from engforge.system_reference import *
@@ -41,7 +42,10 @@ import itertools, collections
 import inspect
 
 from engforge.solver_utils import *
-from engforge.problem_context import *
+from engforge.solver_utils import check_search_options
+from engforge.problem.drivers import resolve_integrator
+from engforge.problem.options import IllegalArgument, ROOT_OPTIONS, SOLVER_ONLY
+from engforge.problem.problem import Problem
 from engforge.attr_solver import Solver, SolverInstance
 import sys
 
@@ -53,21 +57,8 @@ class SolverLog(LoggingMixin):
 log = SolverLog()
 
 #: options that select or configure a solver: `eval` does not solve and refuses them (the names are
-#: kept with the problem: problem_context.SELECTION_OPTIONS, SOLVER_ONLY)
+#: kept with the problem's options: problem.options.SELECTION_OPTIONS, SOLVER_ONLY)
 SOLVER_OPTIONS = SOLVER_ONLY
-
-
-def _out_of_budget(problem, answer) -> bool:
-    """a search that used up its iterations or evaluations without converging. Its best point is
-    kept (reported as not converged): it is the best of everything the search tried, unlike the
-    last iterate of a solve that failed. Not when that point breaks a limit."""
-    config = getattr(problem.sesh, "_run_config", None)
-    return (
-        getattr(config, "method", None) == "differential_evolution"
-        and answer is not None
-        and not answer.success
-        and not getattr(answer, "maxcv", 0.0) > 0
-    )
 
 
 # add to any SolvableMixin to allow solver use from its namespace
@@ -80,16 +71,19 @@ class SolverMixin(SolveableMixin):
     # nothing; the problem is called, stepped or opened. Run inside another problem (e.g. from a procedure)
     # it has its own selection and Result, and what it keeps belongs to the enclosing problem.
     def eval(
-        self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, **kwargs
+        self, inputs=None, *, revert=True, carry=True, sequence=None, lift=None, name=None, **kwargs
     ) -> "Problem":
         """build the problem that sets the inputs, runs the signals and procedures and records a
         row, once per point of the input matrix. No solver. Call it to run it: ``s.eval(x=1)()``.
 
-        :param inputs: the input matrix, ``{field: value | [values]}``; flat keywords work too
+        :param inputs: the input matrix, ``{field: value | [values]}``; flat keywords work too (the
+            field ``name`` is given here: ``name=`` names the problem)
         :param revert: put back every field the run changed when it ends (default True)
         :param carry: each point starts from what the previous point left (default True); else from
             the state the run started with
         :param sequence: override rows crossed innermost
+        :param name: names the problem where a problem's step runs it (a child laid out on it, or a
+            problem its loop body runs): that problem's expressions read its values by this name
         :param kwargs: inputs, the selection (``combos``, ``ign_combos``, ``only_combos``,
             ``activate``, ``deactivate``: which signals and procedures are on).
             A solver option raises: use `solve`.
@@ -107,12 +101,13 @@ class SolverMixin(SolveableMixin):
         if bad:
             raise IllegalArgument(f"eval does not solve: {bad} configure a solver, use solve()")
         return Problem(
-            self, "eval", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift
+            self, "eval", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift,
+            name=name,
         )
 
     def solve(
         self, inputs=None, *, revert=False, carry=True, scope=None, config=None, sequence=None, lift=None,
-        **kwargs
+        name=None, **kwargs
     ) -> "Problem":
         """build the problem that solves the selection at each point of the input matrix, applies
         the answer and records a row. Call it to run it: ``s.solve()()``. The answer stays on the
@@ -140,15 +135,25 @@ class SolverMixin(SolveableMixin):
         differentiates through this answer, and scipy's default stops an inner solve before a
         finite-difference step can move it.
         """
+        from engforge.run_config import RunConfig
+
         if scope:
             assert isinstance(scope, dict), "scope must be a dict of selection options"
             kwargs = {**scope, **kwargs}
         if config is None:
             config = kwargs.pop("run_config", None)  # the same settings by the problem's name
         if config is not None:
+            RunConfig.from_dict(config)  # (its settings checked as it is built)
             kwargs["run_config"] = config
+        if "min_kw" in kwargs and "min_kw" not in attrs.fields_dict(type(self)):
+            raise IllegalArgument(
+                f"min_kw={kwargs['min_kw']!r}: the optimizer of a solve or a search is set with config= "
+                f"(config={{'method': ..., 'tol': ..., 'options': {{...}}}}); min_kw= sets the solves a "
+                f"simulate makes at its rates (simulate(..., run_solver=True, min_kw=...))"
+            )
         return Problem(
-            self, "solve", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift
+            self, "solve", inputs, kwargs, revert=revert, carry=carry, sequence=sequence, lift=lift,
+            name=name,
         )
 
     def search(self, inputs=None, *, config=None, **kwargs) -> "Problem":
@@ -157,13 +162,22 @@ class SolverMixin(SolveableMixin):
         default). Call it to run it: ``s.search()()``.
 
         Every unknown needs a min and a max (``add_var_constraint``). ``config.options`` go to
-        `scipy.optimize.differential_evolution` (``maxiter``, ``popsize``, ``seed``, ...).
+        `scipy.optimize.differential_evolution` (``maxiter``, ``popsize``, ``seed``, ...); its first
+        population is given by the unknowns' paths, ``config={"options": {"init": {"x": [...],
+        "y": [...]}}}`` (at least five points), and evaluated as given.
         """
         from engforge.run_config import RunConfig
 
         if config is None:
             config = kwargs.pop("run_config", None)  # the same settings by the problem's name
         cfg = RunConfig.from_dict(config)
+        if cfg.method not in (None, "differential_evolution"):
+            raise IllegalArgument(
+                f"search(config={{'method': {cfg.method!r}}}): a search is scipy's differential evolution "
+                f"over the unknowns' bounds; a method of scipy.optimize.minimize is a solve's: "
+                f"solve(config={{'method': {cfg.method!r}}})"
+            )
+        check_search_options(cfg.options)  # (named as it is built)
         cfg = RunConfig(method="differential_evolution", tol=cfg.tol, options=cfg.options)
         problem = self.solve(inputs, config=cfg, **kwargs)
         problem.verb = "search"
@@ -183,6 +197,7 @@ class SolverMixin(SolveableMixin):
         sequence=None,
         lift=None,
         integrator=None,
+        name=None,
         **kwargs,
     ) -> "Problem":
         """build the problem that marches the integrated states from the time the system reads
@@ -197,11 +212,13 @@ class SolverMixin(SolveableMixin):
         declarations. ``run_solver=True`` solves the problem's unknowns at every rate evaluation.
         Run inside another problem (e.g. from a procedure) it is its own problem.
 
-        :param dt: the output spacing, and the ``dt`` the rate hooks of state-space components are
-            handed. None (not given): the duration over 100 (`OUTPUT_INTERVALS`). The values a
-            transient ends with do not depend on it (the stepper's steps are bounded by
-            ``max_step_dt``) unless step code changes a field at an output time, or, within the
-            solver's tolerance, with ``run_solver=True`` (each solve starts from the last one)
+        :param dt: the output spacing (one positive time), and the ``dt`` the rate hooks of
+            state-space components are handed. None (not given): the duration over 100
+            (`OUTPUT_INTERVALS`). The values a transient ends with do not depend on it (the
+            stepper's steps are its own, at most ``integrator={"max_step": ...}``, 0.01 by default)
+            unless code at an output time (step code, a post signal or procedure) changes a field
+            the rates read, or, within the solver's tolerance, with ``run_solver=True`` (each solve
+            starts from the last one)
         :param revert: put back every field, and the time, when the run ends (default True);
             ``revert=False`` keeps the last transient's state and the time it ended at, so a second
             simulate continues from there (and a system it holds reads that time too)
@@ -217,8 +234,18 @@ class SolverMixin(SolveableMixin):
             raise IllegalArgument(
                 "simulate takes the end time (endtime=) or the duration (time=): one of the two"
             )
-        from engforge.problem_context import resolve_integrator
-
+        if dt is not None and (isinstance(dt, bool) or not isinstance(dt, numbers.Real) or not (dt > 0 and math.isfinite(dt))):
+            raise IllegalArgument(
+                f"dt={dt!r}: dt is one positive time, the spacing of the output times (inputs sweep as "
+                f"lists; a sweep of spacings is one simulate each: for dt in (...): "
+                f"system.simulate(dt=dt, ...)())"
+            )
+        if "max_step_dt" in kwargs and "max_step_dt" not in attrs.fields_dict(type(self)):
+            step = kwargs["max_step_dt"]
+            raise IllegalArgument(
+                f"max_step_dt={step!r}: the integrator's step limit is given as integrator={{'max_step': "
+                f"{step!r}}} (with 'method', 'rtol', 'atol' as wanted; 0.01 by default)"
+            )
         resolve_integrator(integrator)  # reject an unknown stepper now, when the problem is built
         return Problem(
             self,
@@ -229,6 +256,7 @@ class SolverMixin(SolveableMixin):
             carry=carry,
             sequence=sequence,
             lift=lift,
+            name=name,
             args={"dt": dt, "endtime": endtime, "time": time, "integrator": integrator},
             dxdt=True,
             run_solver=run_solver,
@@ -238,71 +266,5 @@ class SolverMixin(SolveableMixin):
     def jacobian(self, of=None, wrt=None, step=None, **selection):
         """the Jacobian (`Problem.jacobian`) of the problem ``solve(**selection)`` builds: `of`
         against `wrt` at the system's state now, on an evaluation of its own. It changes nothing."""
+        ### FIXME: jacobean is only valid at one point? What does selection mean if its a iter map input (N-D)
         return self.solve(**selection).jacobian(of=of, wrt=wrt, step=step)
-
-    def execute(self, **kw):
-        """Solves the system's system of constraints and integrates transients if any exist. A point
-        of a `solve` problem calls it.
-
-        Override this function for custom solving functions, and call `solver` to use default solver functionality.
-
-        :returns: the result of this function is returned from solver()
-        """
-        # steady state
-        dflt = dict()  # obj=None, cons=True, X0=None, dXdt=0)
-        dflt.update(kw)
-        return self.solver(**dflt)
-
-
-    # TODO: code options for transient integration
-    def solver(self, save_on_exit=True, **kw):
-        """solve the problem the options select (the options of `ProblemExec`: ``combos``,
-        ``slv_vars``, ``activate``, ...) from the system's state now, apply the answer and record
-        a row. A solve that fails raises when ``opt_fail`` is set; a verb's points leave it off, so
-        a failed point records its row with ``success`` False. Unless it raises, a failed solve is
-        put back (``fail_revert``) or kept."""
-
-        # to your liking sir
-        opts = {}  # TODO: add defaults
-        opts.update(kw)  # your custom args!
-
-        # use problem execution context
-        self.debug(f"starting solver: {opts}")
-
-        # this should be the outer context
-        with ProblemExec(self, opts, level_name="sys_slvr", save_on_exit=save_on_exit) as pbx:
-            # Use Solver Context to Solve (the answer is applied by solve_min)
-            out = pbx.solve_min(**opts)
-            has_ans = "ans" in out
-            # depending on the solver success, failure or no solution, we can exit the solver
-            if has_ans and out["ans"] and out["ans"].success:
-                # this is where you want to be! <<<
-                pbx.exit_to_level("sys_slvr", False)
-
-            elif has_ans and out["ans"] is None:
-                # deterministic input based case for updates / signals
-                self.debug(f"exiting solver with no solution {out}")
-                pbx.exit_with_state()
-
-            else:
-                # handle failure options
-                if pbx.opt_fail:
-                    # if log.log_level < 15:
-                    pbx.warning(
-                        f"Optimization Failed: {pbx.sys_refs} | {pbx.constraints}"
-                    )
-
-                    # if log.log_level < 5:
-                    pbx.debug(f"{pbx.__dict__}")
-
-                    ve = f"Solver failed to converge: {out['ans']}"
-                    raise ValueError(ve)
-
-                if pbx.fail_revert and not _out_of_budget(pbx, out["ans"]):
-                    pbx.exit_and_revert()
-                else:
-                    pbx.exit_with_state()
-            # close context
-
-        # return output
-        return out

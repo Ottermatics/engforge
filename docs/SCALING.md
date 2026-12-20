@@ -56,7 +56,7 @@ point binds to a Case. It becomes an executor strategy:
   pickler would fail, §2) or loky; pool reused across runs (warmup).
 - `backend="ray"` — cluster scale-out (§4).
 
-`backend` / `max_workers` ride `dflt_parse_kw` exactly like `run_config` — recognized
+`backend` / `max_workers` ride `RUN_OPTIONS` exactly like `run_config` — recognized
 context options, stripped from the input matrix, settable from `run()`, the JSON `settings` section,
 or the CLI. Core gains `engforge/execution.py` (imports no backend); only `engforge/exec_ray.py`
 imports ray (optional extra). `cb`/`post_callback` are driver-side closures: rejected (or explicitly
@@ -194,6 +194,6 @@ the known-fatal order of operations.
 ## 8. Decisions needed before P0
 1. Bless cloudpickle as the transport (it already works; stdlib never will without renaming the
    dynamic attr classes — a bigger refactor for little gain).
-2. `backend` naming + home (proposed: `dflt_parse_kw`, like `run_config`).
+2. `backend` naming + home (proposed: `RUN_OPTIONS`, like `run_config`).
 3. Whether the stable parametric hash should become the default `input_hash` (excluding the random
    `name`) — also fixes cache identity.

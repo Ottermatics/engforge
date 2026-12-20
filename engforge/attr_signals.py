@@ -29,7 +29,7 @@ class SignalInstance(AttributeInstance):
         self.compile()
 
     def compile(self, **kwargs):
-        from engforge.problem_graph import graph
+        from engforge.problem.graph import graph
 
         self.source = graph.locate(self.system, self.signal.source)
         # a target through a collection is that field on every member (a RefFan)
@@ -110,8 +110,8 @@ class Signal(ATTR_BASE):
     @classmethod
     def class_validate(cls, instance, **kwargs):
         """the target must be an attrs field and the source a field or a property, through what
-        the object being built holds (problem_graph.check_declaration)"""
-        from engforge.problem_graph import graph
+        the object being built holds (graph.check_declaration)"""
+        from engforge.problem.graph import graph
 
         graph.check_declaration(instance, cls)
 

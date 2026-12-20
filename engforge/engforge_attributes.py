@@ -26,10 +26,11 @@ log = EngAttr()
 class AttributedBaseMixin(LoggingMixin):
     """A mixin that adds the ability to configure all engforge.core attributes of a class"""
 
-    def collect_inst_attributes(self, **kw):
-        """collects all the attributes for a system"""
+    def collect_inst_attributes(self, kinds=None, **kw):
+        """collects all the attributes for a system, by kind of declaration (`kinds`: the kinds to
+        read, `ATTR_BASE.subclasses()` by default)"""
         out = {}
-        for base_class in ATTR_BASE.subclasses():
+        for base_class in ATTR_BASE.subclasses() if kinds is None else kinds:
             # a template may name its table (integrators file under "time" whatever their axis)
             nm = getattr(base_class, "family", None) or base_class.__name__.lower()
             out[nm] = base_class.collect_attr_inst(self, **kw)

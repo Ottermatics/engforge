@@ -7,17 +7,17 @@ temperature is the one whose cup, cooling at that k, reads 56 C at 10 minutes.
 
 That sentence is the program:
 
-    with cup.solve(vars="room", zeros="ten.late_miss") as outer:   # choose the room ...
-        with outer.solve(vars="k", zeros="five.early_miss") as fit:  # ... fit k at each one
+    with cup.solve(vars="room", zeros="ten.late_miss[-1]") as outer:   # choose the room ...
+        with outer.solve(vars="k", zeros="five.early_miss[-1]") as fit:  # ... fit k at each one
             fit.simulate(endtime=5.0, name="five")                    #     to the 5-min reading
         outer.simulate(endtime=10.0, name="ten")                      # ... and check 10 min
 
 - The cup is marched by its integrator.
 - The nested fit is a block inside the outer block, not a procedure that runs `cup.solve()()`.
 - The room is the cup's own unknown.
-- Unknowns and equations are named at the call (`vars=`, `zeros=`). Each equation names the
-  simulate laid out in its own block and the value it ended with (`ten.late_miss`); the fit keeps
-  its k for the simulate after it.
+- Unknowns and equations are named at the call (`vars=`, `zeros=`). Each equation reads the
+  simulate laid out in its own block by its label, and the value it ended with, its last row
+  (`ten.late_miss[-1]`); the fit keeps its k for the simulate after it.
 - Each equation goes to the solver as a constraint, so the nested solves hold it to a root: the
   room and k to 4e-9 of the closed form.
 """
@@ -63,8 +63,8 @@ class Cup(System):
 
 def room_from_two_readings(cup: Cup) -> tuple:
     """(room, k): the room temperature, and the cup's cooling rate at it"""
-    with cup.solve(vars="room", zeros="ten.late_miss") as outer:
-        with outer.solve(vars="k", zeros="five.early_miss") as fit:
+    with cup.solve(vars="room", zeros="ten.late_miss[-1]") as outer:
+        with outer.solve(vars="k", zeros="five.early_miss[-1]") as fit:
             fit.simulate(endtime=5.0, dt=0.05, name="five")
         outer.simulate(endtime=10.0, dt=0.05, name="ten")
     return cup.room, cup.k

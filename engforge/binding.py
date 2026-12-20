@@ -14,7 +14,7 @@ problem holds the object, kept on it only that long. Nothing is cached on the ob
 
 from typing import NamedTuple
 
-from engforge.problem_graph import WIDE, graph
+from engforge.problem.graph import WIDE, graph
 from engforge.system_reference import Ref
 
 #: the attribute names a sub-component's records leave out
@@ -26,6 +26,28 @@ SKIPPED_NAMES = (
 )
 #: the tables of the dynamics (each empty when nothing of the kind is in the tree)
 DYNAMICS = ("dynamics.state", "dynamics.input", "dynamics.rate", "dynamics.output")
+#: a state-space part: an object whose class sets ``_state_space = True`` (as the engforge-3dyn
+#: package's `engforge_3dyn.DynamicsMixin` does). A problem reads these of it and nothing else: whether
+#: it has states (`is_dynamic`); the field names of its states, inputs and outputs (three lists); the
+#: values of its states and inputs (two arrays); `create_dynamic_matricies()`, which builds its matrices
+#: from its parameters; `step(t, dt, X, U, set_Y)`, the time differential of the state X under the
+#: inputs U (and, with set_Y, its outputs written); and a `Ref` per state, input, output and rate (dicts
+#: by name; a rate's reads ``problem.root._rates(part)``, the run's rates of the part).
+STATE_SPACE = (
+    "_state_space",
+    "is_dynamic",
+    "dynamic_state_vars",
+    "dynamic_input_vars",
+    "dynamic_output_vars",
+    "dynamic_state",
+    "dynamic_input",
+    "create_dynamic_matricies",
+    "step",
+    "Xt_ref",
+    "Ut_ref",
+    "Yt_ref",
+    "dXtdt_ref",
+)
 
 
 class Binding(NamedTuple):
@@ -55,7 +77,8 @@ def _two_under_one_name(named, prefix, first, second):
     """two objects, or an empty slot and an object, under one name: refused, each named by how it
     is held (the slot or the member of what holds it, read off the graph's instance edges, and the
     holder by its name in the walk, `named`)"""
-    from engforge.problem_context import IllegalArgument
+    # (here, not at the top: the problem package imports this module)
+    from engforge.problem.options import IllegalArgument
 
     key = prefix[:-1]
     where = {id(obj): at[:-1] for at, obj in named.items() if obj is not None}
@@ -88,7 +111,6 @@ def bind(system, selection=None, *, check_dynamics=True, records=True) -> Bindin
     activate, ..., add_vars): ONE walk of its parts (`parts`), empty slots included. Without
     `records` only the declarations are taken (a drawing of the problem): no component is asked
     for its references, so nothing it computes to report them runs."""
-    from engforge.dynamics import DynamicsMixin
     from engforge.solver_utils import combo_filter
 
     kw = selection if selection is not None else {}
@@ -112,7 +134,7 @@ def bind(system, selection=None, *, check_dynamics=True, records=True) -> Bindin
             _add(records, key, comp.internal_references(recache=True, numeric_only=False))
             _add(numbers, key, comp.internal_references(recache=True, numeric_only=True))
         declared.add(prefix, comp)
-        if dynamics is not None and isinstance(comp, DynamicsMixin) and comp.is_dynamic:
+        if dynamics is not None and getattr(comp, "_state_space", False) and comp.is_dynamic:
             _add_dynamics(dynamics, prefix, comp)
     solver = declared.finish(dynamics)
     if records is not None and kw.get("add_vars"):
@@ -173,12 +195,15 @@ class _Declarations:
         """the declarations of `conf`, at the dotted prefix `key` ("" for the system)"""
         from engforge.attributes import ATTR_BASE, AttributeInstance
         from engforge.engforge_attributes import AttributedBaseMixin
-        from engforge.problem_context import IllegalArgument
+        from engforge.problem.options import IllegalArgument  # (the problem package imports this module)
 
         check, check_kw = self.check, self.kw
         attr_dict, cls_dict, skipped, missing = self.attrs, self.types, self.skipped, self.missing
-        atrs = conf.collect_inst_attributes()
-        rawattr = conf.collect_inst_attributes(handle_inst=False)
+        # both tables from one list of the kinds of declaration: a kind a forgotten class made can be
+        # collected between two reads of the list (the list holds them weakly)
+        kinds = ATTR_BASE.subclasses()
+        atrs = conf.collect_inst_attributes(kinds)
+        rawattr = conf.collect_inst_attributes(kinds, handle_inst=False)
         self.comps[key] = conf
         for atype, aval in atrs.items():
             ck_type = rawattr[atype]
@@ -289,7 +314,7 @@ class _Declarations:
 
 
 def _add_dynamics(dynamics, prefix, conf):
-    """a dynamic component's state, input, output and rate references, under its path"""
+    """a state-space part's state, input, output and rate references, under its path (`STATE_SPACE`)"""
     tables, comps = dynamics
     tables["dynamics.state"].update({f"{prefix}{k}": v for k, v in conf.Xt_ref.items()})
     tables["dynamics.input"].update({f"{prefix}{k}": v for k, v in conf.Ut_ref.items()})

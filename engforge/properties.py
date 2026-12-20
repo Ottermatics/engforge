@@ -151,10 +151,10 @@ _the_graph = None
 
 
 def _graph():
-    """the problem graph (resolved on first use: engforge.problem_graph imports this module's users)"""
+    """the problem graph (resolved on first use: engforge.problem.graph imports this module's users)"""
     global _the_graph
     if _the_graph is None:
-        from engforge.problem_graph import graph as _the_graph
+        from engforge.problem.graph import graph as _the_graph
     return _the_graph
 
 

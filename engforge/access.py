@@ -19,8 +19,12 @@ Rows are syntax (paths), made once per class and name and kept with the class's 
 resolved on live objects where a consumer needs them. `reach` takes a row through the rows of the
 properties it reads; `addresses` resolves that on an object into the graph's ids of what it reads
 (which component a slot holds is read too); `AccessMap` puts the contexts under a root into two
-sparse matrices, the reads `R` and the writes `W`. A class whose getters or procedures the rule
-refuses (and nothing states) warns once, at the first problem on one of its objects (`alert`).
+sparse matrices, the reads `R` and the writes `W`; `blocks` lays a pass's contexts out from their
+rows (strong components of "writes what the other reads", each after what feeds it); `may_open`
+says whether a stated getter or procedure may run a child problem (its source scanned for a verb).
+A class whose
+getters or procedures the rule refuses (and nothing states) warns once, at the first problem on one of
+its objects (`alert`).
 Mapping mode (`mapping`) counts what each opening of a getter, procedure, step code or signal reads
 and writes (`Tally`)."""
 
@@ -28,6 +32,7 @@ import ast
 import builtins
 import contextlib
 import enum
+import heapq
 import inspect
 import textwrap
 import types
@@ -121,7 +126,7 @@ _CLOCK = {}
 def _graph():
     global _the_graph
     if _the_graph is None:
-        from engforge.problem_graph import graph as _the_graph
+        from engforge.problem.graph import graph as _the_graph
     return _the_graph
 
 
@@ -173,7 +178,7 @@ def _link(cls, name):
 
 
 def _find_link(cls, name):
-    from engforge.problem_graph import is_collection
+    from engforge.problem.graph import is_collection
     from engforge.properties import engforge_prop
 
     graph = _graph()
@@ -554,7 +559,7 @@ _COLLECTIONS = None
 def _collections():
     """(is_collection, member_items, MEMBERS) of the graph, bound once"""
     global _COLLECTIONS
-    from engforge.problem_graph import MEMBERS, is_collection, member_items
+    from engforge.problem.graph import MEMBERS, is_collection, member_items
 
     _COLLECTIONS = (is_collection, member_items, MEMBERS)
     return _COLLECTIONS
@@ -605,15 +610,18 @@ def _resolve(obj, chain, reads, leaves=None, unsteady=None) -> list:
     return out
 
 
-def addresses(obj, name, _seen=None, _unsteady=None, *, through=True):
+def addresses(obj, name, _seen=None, _unsteady=None, *, through=True, _opens=None):
     """the gids the getter, procedure or declaration `name` of `obj` reads now: every link of each
     path of its row, and through each property it reads, what that property reads (its reach on
     the live objects); the `Refusal` of the first row on the way the rule cannot follow. With
     ``through=False``, its own row's links only (a property it reads is read; what that reads,
-    not)."""
+    not). `_opens` (a one-item list) is set where a row on that reach, on the live objects, runs a
+    verb, or is stated and may run one (`may_open`)."""
     r = row_of(type(obj), name)
     if isinstance(r, Refusal):
         return r
+    if _opens is not None and not _opens[0] and (r.opens or may_open(type(obj), name)):
+        _opens[0] = True
     seen = {(id(obj), name)} if _seen is None else _seen
     out = set()
     for path in r.writes:  # which component holds a field written is read
@@ -625,11 +633,76 @@ def addresses(obj, name, _seen=None, _unsteady=None, *, through=True):
             if not through or kind != "property" or (id(leaf), leaf_name) in seen:
                 continue
             seen.add((id(leaf), leaf_name))
-            inner = addresses(leaf, leaf_name, seen, _unsteady)
+            inner = addresses(leaf, leaf_name, seen, _unsteady, _opens=_opens)
             if isinstance(inner, Refusal):
                 return inner
             out |= inner
     return frozenset(out)
+
+
+#: (class, name) -> a stated getter or procedure may run a verb (`may_open`)
+_MAY_OPEN = {}
+
+
+def may_open(cls, name) -> bool:
+    """a getter or procedure whose row is stated may run a child problem: a statement says what it
+    reads and writes, not whether it runs a verb, so its source is scanned for one: a verb called on
+    the object, on what it holds or on a local name, the object (or a component it holds) handed to
+    a call, an own method that does (followed), or no source to read. False for a row the rule read
+    itself (its `opens` says)."""
+    found = _MAY_OPEN.get((cls, name))
+    if found is None:
+        try:
+            getter, fn, reads, writes = _subject(cls, name)
+        except KeyError:
+            found = False
+        else:
+            found = (reads is not None or writes is not None) and _scan_opens(cls, fn, set())
+        _MAY_OPEN[(cls, name)] = found
+    return found
+
+
+def _scan_opens(cls, fn, seen) -> bool:
+    if fn in seen:
+        return False
+    seen.add(fn)
+    try:
+        lines, _ = inspect.getsourcelines(inspect.unwrap(fn))
+        f = ast.parse(textwrap.dedent("".join(lines))).body[0]
+        me = f.args.args[0].arg
+    except Exception:
+        return True  # (no source to read)
+    names = getattr(fn, "__globals__", {})
+    for node in ast.walk(f):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            root = func.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if func.attr in VERBS and isinstance(root, ast.Name) and (root.id == me or root.id not in names):
+                return True
+            if isinstance(func.value, ast.Name) and func.value.id == me:  # an own method: followed
+                value, _owner = _found(cls, func.attr)
+                inner = getattr(value, "__func__", value)
+                if isinstance(inner, types.FunctionType) and _scan_opens(cls, inner, seen):
+                    return True
+        for arg in list(node.args) + [k.value for k in node.keywords]:
+            if isinstance(arg, ast.Name) and arg.id == me:
+                return True  # the object handed on
+            chain = []
+            while isinstance(arg, ast.Attribute):
+                chain.append(arg.attr)
+                arg = arg.value
+            if chain and isinstance(arg, ast.Name) and arg.id == me:
+                try:
+                    kind = _walk(cls, chain[::-1])[0]
+                except _Refused:
+                    kind = None
+                if kind in (None, "slot", "collection"):
+                    return True  # a component it holds handed on
+    return False
 
 
 def expression_addresses(system, text):
@@ -770,6 +843,14 @@ def _user_level() -> int:
     return level
 
 
+def _user_frame(frame):
+    """the first frame from `frame` outward that is outside the engine: the user's code (None: this
+    stack holds none, as on the greenlet a solver runs on)"""
+    while frame is not None and _engine_name(frame.f_globals.get("__name__", "")):
+        frame = frame.f_back
+    return frame
+
+
 class AccessMap:
     """the reads `R` and the writes `W` of the objects under `root`: a row per context (an object
     and the name of its getter, procedure or declaration: `contexts`), a column per address (a
@@ -816,6 +897,98 @@ class AccessMap:
     def writers(self, gid) -> list:
         """the contexts that write the address `gid`"""
         return self._column(self._by_column[1], gid)
+
+
+def blocks(rows):
+    """the blocks of a pass, from the rows of its contexts: `rows` is ``[(reads, writes)]`` (sets of
+    addresses) in the pass's declared order, None where a row is not known. A context feeds another
+    when it writes what the other reads (a writer's column of ``W`` meets a reader's row of ``R``); a
+    block is a strong component of "feeds": a loop when it holds more than one context, or one that
+    feeds itself (it reads what it writes). Returns the blocks as ``((members, in declared order),
+    loop)``, each after every block that feeds it and, where nothing orders two, in declared order
+    (the first member's). None, and the pass keeps its declared order, when a row is not known, or
+    when two contexts write one address (which value a reader between them sees, and which one
+    stands, is then the declared order's)."""
+    if any(r is None for r in rows):
+        return None
+    writer = {}  # an address -> the context that writes it (a column of W)
+    for i, (_, writes) in enumerate(rows):
+        for a in writes:
+            if writer.setdefault(a, i) != i:
+                return None
+    n = len(rows)
+    if all(writer.get(a, -1) < j for j, (reads, _) in enumerate(rows) for a in reads):
+        # (whatever a context reads is written before it, never by itself: the declared order is
+        # the blocks' order, each context alone)
+        return tuple(((i,), False) for i in range(n))
+    readers = {}  # an address -> the contexts that read it (a column of R)
+    for j, (reads, _) in enumerate(rows):
+        for a in reads:
+            readers.setdefault(a, []).append(j)
+    feeds = [sorted({j for a in writes for j in readers.get(a, ())}) for _, writes in rows]
+    comps = _strong_components(n, feeds)
+    of = {v: k for k, comp in enumerate(comps) for v in comp}
+    into = [set() for _ in comps]  # the blocks each block feeds
+    waiting = [0] * len(comps)  # how many blocks feed it
+    for i in range(n):
+        for j in feeds[i]:
+            a, b = of[i], of[j]
+            if a != b and b not in into[a]:
+                into[a].add(b)
+                waiting[b] += 1
+    ready = [(comps[k][0], k) for k in range(len(comps)) if not waiting[k]]
+    heapq.heapify(ready)
+    out = []
+    while ready:
+        _, k = heapq.heappop(ready)
+        members = comps[k]
+        out.append((members, len(members) > 1 or members[0] in feeds[members[0]]))
+        for b in into[k]:
+            waiting[b] -= 1
+            if not waiting[b]:
+                heapq.heappush(ready, (comps[b][0], b))
+    return tuple(out)
+
+
+def _strong_components(n, succ) -> list:
+    """the strong components of the graph ``v -> succ[v]`` on 0..n-1 (Tarjan's, without recursion),
+    each a tuple of its vertices in order"""
+    index, low, on, stack, out = {}, {}, set(), [], []
+    count = 0
+    for root in range(n):
+        if root in index:
+            continue
+        index[root] = low[root] = count
+        count += 1
+        stack.append(root)
+        on.add(root)
+        work = [(root, iter(succ[root]))]
+        while work:
+            v, it = work[-1]
+            for w in it:
+                if w not in index:
+                    index[w] = low[w] = count
+                    count += 1
+                    stack.append(w)
+                    on.add(w)
+                    work.append((w, iter(succ[w])))
+                    break
+                if w in on and index[w] < low[v]:
+                    low[v] = index[w]
+            else:
+                work.pop()
+                if work and low[v] < low[work[-1][0]]:
+                    low[work[-1][0]] = low[v]
+                if low[v] == index[v]:
+                    comp = []
+                    while True:
+                        w = stack.pop()
+                        on.discard(w)
+                        comp.append(w)
+                        if w == v:
+                            break
+                    out.append(tuple(sorted(comp)))
+    return out
 
 
 class _Keyed(dict):
@@ -1018,7 +1191,7 @@ def _member_paths(root) -> dict:
     """``{id(object): prefix}`` for what `root` holds, a member of a collection under the
     collection's own path (``legs.coarse`` is ``legs``): the form a declaration fans with
     (``Signal.define("legs.dP", ...)``)"""
-    from engforge.problem_graph import is_collection, member_items
+    from engforge.problem.graph import is_collection, member_items
 
     graph = _graph()
     out, todo = {id(root): ""}, [(root, "")]

@@ -422,6 +422,9 @@ class ProblemGraph:
         # part of (innermost last). The problems own their scope and change logs.
         self.open_problems = []
         self.membership = {}
+        # the roots open now that have finished opening, innermost last: the problem a context
+        # opened now is part of (a root joins once its opening pass is done)
+        self.active = []
         # every write anywhere and every step of a march's clock: what the engine keeps per state
         # (the post phase, a dynamic component's matrices) keys on it
         self.stamp = 0
@@ -436,6 +439,9 @@ class ProblemGraph:
         self._readers = {}
         self._registered = {}
         self._kept_reads = {}
+        # uid -> {name: Ref}: the references the open problems holding an object share (`ref`), let
+        # go when the last of them closes
+        self._refs = {}
         self._verified_at = {}  # root uid -> (generation, structure) its objects were last checked at
         self._tokens = itertools.count(1)  # each problem's token, in the order problems open
         self._log_order = itertools.count(1)  # each change log's number, in the order logs open
@@ -485,6 +491,7 @@ class ProblemGraph:
             self.times.pop(u, None)
             self._kept.pop(u, None)
             self._kept_reads.pop(u, None)
+            self._refs.pop(u, None)
             for name, reads in self._registered.pop(u, {}).items():
                 for address in reads:
                     keys = self._readers.get(address)
@@ -628,7 +635,7 @@ class ProblemGraph:
                     if not probs:
                         del self.membership[u]
                         # no open problem holds it now: its references go (graph.ref)
-                        obj.__dict__.pop("_problem_refs", None)
+                        self._refs.pop(u, None)
             p._scope.clear()
         del self.open_problems[at:]
 
@@ -716,13 +723,13 @@ class ProblemGraph:
 
     def ref(self, obj, name):
         """the Ref to the field, property or slot `name` of `obj`. While an open problem holds
-        `obj` it is one Ref, kept on the object (`_problem_refs`) until the last of those problems
-        closes, and shared by the problems opened inside the outermost one (a problem builds its
+        `obj` it is one Ref, kept by the graph (`_refs`) until the last of those problems closes,
+        and shared by the problems opened inside the outermost one (a problem builds its
         references before it opens, so that one's first build has its own); otherwise a new one
         each time, kept nowhere."""
         u = obj.__dict__.get("_uid")
-        held = u is not None and u in self.membership
-        refs = obj.__dict__.get("_problem_refs") if held else None
+        held = u is not None and u in self.membership and self.instance(u) is obj
+        refs = self._refs.get(u) if held else None
         found = refs.get(name) if refs is not None else None
         if found is not None:
             return found
@@ -738,7 +745,7 @@ class ProblemGraph:
             raise KeyError(f"{type(obj).__name__} has no field, property or slot {name!r}")
         if held:
             if refs is None:
-                refs = obj.__dict__["_problem_refs"] = {}
+                refs = self._refs[u] = {}
             refs[name] = out
         return out
 
@@ -1205,12 +1212,25 @@ class ProblemGraph:
             s for s in self.registry if s is not held and issubclass(s, held) and not is_collection(s)
         ]
         verdicts = [(s, self.resolve(s, path)) for s in subs]
-        for sub, verdict in verdicts:
-            if isinstance(verdict, Named):
-                return Unknown(f"{path!r} is on {sub.__name__}, a subclass of what {where} holds")
-        for sub, verdict in verdicts:
-            if isinstance(verdict, Unknown):
-                return Unknown(f"{path!r} may be on what {sub.__name__}, a subclass of what {where} holds, holds")
+        # the subclasses by name, sorted, three named at most: a reason does not depend on the order
+        # the registry holds them in (every class the process made, as it made or forgot them); a
+        # name two of them share is given with its module
+        for kind, says in ((Named, "is on"), (Unknown, "may be on what")):
+            found = sorted(
+                (s for s, verdict in verdicts if isinstance(verdict, kind)),
+                key=lambda s: (s.__name__, s.__module__),
+            )
+            if found:
+                shared = {s.__name__ for s in found if [c.__name__ for c in found].count(s.__name__) > 1}
+                named = [
+                    f"{s.__module__.rsplit('.', 1)[-1]}.{s.__name__}" if s.__name__ in shared else s.__name__
+                    for s in found[:3]
+                ]
+                some = named + ([f"{len(found) - 3} more"] if len(found) > 3 else [])
+                which = some[0] if len(some) == 1 else ", ".join(some[:-1]) + " and " + some[-1]
+                what = "a subclass" if len(found) == 1 else "subclasses"
+                tail = "" if kind is Named else (", holds" if len(found) == 1 else ", hold")
+                return Unknown(f"{path!r} {says} {which}, {what} of what {where} holds{tail}")
         return out
 
     def _held_along(self, cls, path) -> tuple:

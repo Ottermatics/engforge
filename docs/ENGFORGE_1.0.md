@@ -499,7 +499,7 @@ tree is *state, not config*, the right model for differential/nonlinear systems.
 problem definition, so per-child re-scoping (different combos per child) is the next increment; the
 resolution/lifecycle groundwork for it is in place.
 
-**Owned graph + cycle detection (Part IX M2/M4/M10 seed) — landed, report-only.** `engforge/problem_graph.py`
+**Owned graph + cycle detection (Part IX M2/M4/M10 seed) — landed, report-only.** `engforge/problem/graph.py`
 (`ProblemGraph`) builds the dependency DAG over a system's fields and properties, keyed by the dotted ref
 name. Edges come from a static bytecode scan of each `@system_property` getter (the `self.<attr>` /
 `self.<comp>.<attr>` read chains, 3.12 method-form aware) — an over-approximation, so a reported
@@ -600,7 +600,7 @@ priority order, each gated on the full suite. **Green throughout: 183 core, 17 e
 The additive per-root foundation is complete and green (165 core, 17 econ, 1 thermo, 7 examples).
 The static part of the graph is now computed at **startup**: `TabulationMixin.cls_property_dependencies`
 scans each `@system_property` getter's read-chains once per class (in `pre_compile`) and caches them
-on the class, so `ProblemGraph` (renamed from the earlier `RefGraph`; `engforge/problem_graph.py`)
+on the class, so `ProblemGraph` (renamed from the earlier `RefGraph`; `engforge/problem/graph.py`)
 assembles the per-problem graph by stitching those cached chains along the instance tree — no
 bytecode scanning per run.
 
@@ -1786,7 +1786,7 @@ the state. Build order and status are tracked in the plan; this part is the desi
 
 ## XI.2 Nodes and edges
 
-`engforge/problem_graph.py`: `graph.G` is a `networkx.MultiDiGraph`.
+`engforge/problem/graph.py`: `graph.G` is a `networkx.MultiDiGraph`.
 
 | node | key | made by |
 |---|---|---|
@@ -2274,7 +2274,7 @@ the vars of the problems around it ... unless they are named there") in the engi
   1e-9 against the straight line).
 - Several targets (XI.5): a signal's target may name several fields, comma separated, one value
   written to each (`Signal.define("comp.W,turb.W", "W")`). Each target is checked when an instance
-  is built and is its own row of the class schema (`problem_graph.split_targets`); `graph.locate`
+  is built and is its own row of the class schema (`engforge.problem.graph.split_targets`); `graph.locate`
   gives one `RefFan` over them, so an unknown on the source moves every target. Before, such a
   signal was refused when built. spool's design holds to 1e-9; its off-design sweep stops 1.2e-6
   from the root (C2).

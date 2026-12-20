@@ -17,7 +17,7 @@ Component's data flow is established via `SignalS` that are defined:
 
 update description to include solver
 
-A system calculates its state when one of its verbs runs (`eval`, `solve`, `search`, `simulate`). This executes `pre_execute()` first which will directly update any attributes based on their `Signal` definition between `Slot` components. Once convergence is reached target_attr's are updated in `post_execute()` for cyclic SignalS.
+A system calculates its state when one of its verbs runs (`eval`, `solve`, `search`, `simulate`). A run brings the system up to date before anything is read (`settle.pre_execute`: the pre signals, then the pre procedures) and runs the post phase at each state it records (`settle.post_execute`).
 
 If the system encounters a subsystem in its solver routine, the subsystem is evald() and its results used as static in that iteration,ie it isn't included in the system level dependents if cyclic references are found.
 
@@ -33,7 +33,7 @@ from engforge.properties import *
 from engforge.logging import LoggingMixin
 from engforge.configuration import Configuration, forge
 from engforge.components import SolveableInterface
-from engforge.problem_graph import graph
+from engforge.problem.graph import graph
 from engforge.solver import SolverMixin
 
 import copy
@@ -61,15 +61,15 @@ class System(SolverMixin, SolveableInterface):
 
     When solving by default the run(revert=True) call will revert the system state to what it was before the system began.
 
-    A system that is itself a state-space model (A/B/C/D matrices) also inherits
-    `engforge.dynamics.DynamicsMixin`.
+    A system that is itself a state-space model (A/B/C/D matrices) also inherits engforge-3dyn's
+    `engforge_3dyn.DynamicsMixin`.
     """
 
     # Properties! (of the innermost open problem holding the system; None outside every problem)
     @system_property
     def converged(self) -> int:
         problem = graph.innermost(self)
-        return None if problem is None else problem.converged
+        return None if problem is None else problem._converged
 
     @system_property
     def run_id(self) -> int:

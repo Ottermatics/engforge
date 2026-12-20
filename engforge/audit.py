@@ -78,7 +78,7 @@ def _check_hit(prop, instance, value):
     """a hit of the cached getter `prop` on `instance`, which served `value`: recompute it where
     nothing is kept and compare"""
     # (resolved here: the audit may be switched on while engforge is still importing)
-    from engforge.problem_graph import graph
+    from engforge.problem.graph import graph
     from engforge import configuration
 
     u = instance.__dict__.get("_uid")

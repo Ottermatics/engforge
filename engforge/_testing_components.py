@@ -8,7 +8,6 @@ from engforge.attr_dynamics import Time
 from engforge.attr_signals import Signal
 from engforge.attr_solver import Solver
 from engforge.properties import system_property
-from engforge.dynamics import DynamicsMixin
 from engforge.logging import LoggingMixin
 
 import unittest
@@ -46,9 +45,6 @@ def wrap_f(function):
     return wrapper
 
 
-cm = -0.01
-
-
 @forge(auto_attribs=True)
 class SpaceMixin(SolveableInterface):
     x: float = attrs.field(default=1.0)
@@ -63,8 +59,6 @@ class SpaceMixin(SolveableInterface):
     budget: float = 100
     max_length: float = 50
     volume_goal: float = 10
-
-    static_A = np.array([[cm, 1, -1], [-1, cm, 1], [1, -1, cm]])
 
     # size constraints
     Xvar = Solver.declare_var("x", combos="x", active=True)
@@ -140,11 +134,7 @@ class SpaceMixin(SolveableInterface):
 
 
 @forge(auto_attribs=True)
-class CubeComp(Component, SpaceMixin, DynamicsMixin):
-    # this should be energy neutral 🤞
-
-    dynamic_state_vars: list = ["x", "y", "z"]
-
+class CubeComp(Component, SpaceMixin):
     base_cost: float = attrs.field(default=10)
     cost_x: float = attrs.field(default=10)
     cost_y: float = attrs.field(default=20)
@@ -156,9 +146,7 @@ class CubeComp(Component, SpaceMixin, DynamicsMixin):
 
 
 @forge(auto_attribs=True)
-class CubeSystem(System, SpaceMixin, DynamicsMixin):
-    dynamic_state_vars: list = ["x", "y", "z"]
-
+class CubeSystem(System, SpaceMixin):
     comp = Slot.define(CubeComp)
 
     x: float = attrs.field(default=0.5)
@@ -238,43 +226,6 @@ class CubeSystem(System, SpaceMixin, DynamicsMixin):
 
 
 @forge(auto_attribs=True)
-class DynamicComponent(Component, DynamicsMixin):
-    dynamic_state_vars: list = ["x", "v"]
-    x: float = 1
-    v: float = 0
-
-    b: float = 0.1
-    K: float = 10
-    M: float = 100
-
-    x0: float = 0.5
-
-    nonlinear: bool = False
-    Fext: float = 0
-
-    acc = Solver.declare_var("x0")
-    no_load = Solver.constraint_equality("a")
-
-    def create_state_matrix(self, **kwargs) -> np.ndarray:
-        """creates the state matrix for the system"""
-        return np.array([[0, 1], [-self.K / self.M, -self.b / self.M]])
-
-    def create_state_constants(self, **kwargs) -> np.ndarray:
-        """creates the input matrix for the system, called B"""
-        return np.array([0, self.K * self.x0 / self.M])
-
-    def update_state_constants(self, t, F, X) -> np.ndarray:
-        """override"""
-        F = F.copy()
-        F[-1] = (self.K * self.x0 - self.Fext) / self.M
-        return F
-
-    @system_property
-    def a(self) -> float:
-        return (-self.v * self.b - (self.x - self.x0) * self.K) / self.M
-
-
-@forge(auto_attribs=True)
 class TransientSys(Component):
     x: float = 0
     v: float = 0
@@ -282,65 +233,6 @@ class TransientSys(Component):
 
     speed = Time.integrate("x", "v", mode="euler")
     accel = Time.integrate("v", "a", mode="euler")
-
-
-@forge(auto_attribs=True)
-class DynamicSystem(System, DynamicsMixin):
-    dynamic_state_vars: list = ["x", "v"]
-
-    x: float = 0
-    v: float = 0
-    a: float = 0
-
-    Force: float = 0.0
-    Damp: float = 10
-    Mass: float = 100.0
-    K: float = 20
-
-    Fref: float = 10
-    omega: float = 1
-
-    comp = Slot.define(DynamicComponent)
-    trns = Slot.define(TransientSys)
-
-    sig = Signal.define("trns.a", "spring_accel")
-    fig = Signal.define("comp.Fext", "Force")
-    slv = Solver.declare_var("Force")
-    # slv = Solver.declare_var("delta_a")
-
-    nonlinear: bool = True
-
-    @system_property
-    def spring_accel(self) -> float:
-        # print(self.comp.v,self.comp.x,self.comp.a)
-        return (
-            -self.comp.v * self.comp.b - (self.comp.x - self.comp.x0) * self.comp.K
-        ) / self.comp.M
-
-    @system_property
-    def delta_a(self) -> float:
-        return (
-            self.Fref * np.cos(self.omega * self.time)
-            - self.Force
-            + self.v * self.Damp
-            - self.K * self.x
-        ) / self.Mass - self.spring_accel
-
-    def create_state_matrix(self, *args, **kwargs) -> np.ndarray:
-        """creates the state matrix for the system"""
-        return np.array([[0, 1.0], [-self.K / self.Mass, -1 * self.Damp / self.Mass]])
-
-    def create_state_constants(self, *args, **kwargs) -> np.ndarray:
-        """creates the input matrix for the system, called B"""
-        return np.array([0, self.Force / self.Mass])
-
-    def update_state(self, *args, **kwargs) -> np.ndarray:
-        """creates the state matrix for the system"""
-        return np.array([[0, 1.0], [-self.K / self.Mass, -1 * self.Damp / self.Mass]])
-
-    def update_state_constants(self, *args, **kwargs) -> np.ndarray:
-        """creates the input matrix for the system, called B"""
-        return np.array([0, self.Force / self.Mass])
 
 
 @forge
@@ -455,10 +347,8 @@ theta = np.concatenate((np.linspace(0, 2 * np.pi, 120), np.array([0])))
 
 
 @forge(auto_attribs=True)
-class SliderCrank(System, DynamicsMixin):
+class SliderCrank(System):
     success_thresh = 1000
-    dynamic_state_vars: list = ["theta", "omega"]
-    dynamic_input_vars: list = ["Tg"]
 
     # outer gear
     Ro: float = 0.33
@@ -538,10 +428,6 @@ class SliderCrank(System, DynamicsMixin):
     size = Solver.con_ineq(
         lambda sys, prob: sys.max_size, "overall_length", combos="max_size"
     )
-
-    # Dynamics
-    nonlinear: bool = True  # sinusoidal-isms
-    # TODO: v_pos = Transient.time_derivative('x_pos)
 
     # Forces & Torques
     @system_property
@@ -695,24 +581,3 @@ class SliderCrank(System, DynamicsMixin):
     @system_property
     def crank_rod_ratio(self) -> float:
         return self.Lo / self.Rc
-
-    # Dynamics Matricies
-    def create_state_matrix(self, *args, **kw):
-        # TODO: add rotational-positional parasitics (if any)
-
-        return np.array([[0, 1], [0, -self.b_rot / self.Imain_gear]])
-
-    def create_input_matrix(self, **kwargs) -> np.ndarray:
-        return np.array([[0], [1 / self.Imain_gear]])
-
-    def create_state_constants(self, **kwargs) -> np.ndarray:
-        return np.array([0, 0])
-
-    def update_state(self, t, A, X):
-        return np.array([[0, 1], [0, -self.b_rot / self.Imain_gear]])
-
-    def update_state_constants(self, t, F, X) -> np.ndarray:
-        # TODO: add torque & force interactions
-        accl_input = self.input_torque / self.Imain_gear
-        accl_react = self.reaction_torque / self.Imain_gear
-        return np.array([0, accl_input + accl_react])

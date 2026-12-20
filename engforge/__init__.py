@@ -8,7 +8,7 @@ from engforge.configuration import Configuration, forge
 from engforge.components import Component
 from engforge.system import System
 from engforge.env_var import EnvVariable
-from engforge.problem_context import ProblemExec, Problem
+from engforge.problem import Problem, Scope
 from engforge.system_reference import Ref
 from engforge.env_var import EnvVariable
 from engforge.logging import LoggingMixin, change_all_log_levels
