@@ -18,15 +18,17 @@ rule.
 Rows are syntax (paths), made once per class and name and kept with the class's schema; they are
 resolved on live objects where a consumer needs them. `reach` takes a row through the rows of the
 properties it reads; `addresses` resolves that on an object into the graph's ids of what it reads
-(which component a slot holds is read too); `AccessMap` puts the contexts under a root into two
-sparse matrices, the reads `R` and the writes `W`; `blocks` lays a pass's contexts out from their
+(which component a slot holds is read too); `ArrangementMap` resolves the rows the problem graph
+holds for every context under a root at once, into the reads `R`, the writes `W` and the influence
+`Rstar` (what each reads through every property); `blocks` lays a pass's contexts out from their
 rows (strong components of "writes what the other reads", each after what feeds it); `may_open`
 says whether a stated getter or procedure may run a child problem (its source scanned for a verb).
 A class whose
 getters or procedures the rule refuses (and nothing states) warns once, at the first problem on one of
-its objects (`alert`).
-Mapping mode (`mapping`) counts what each opening of a getter, procedure, step code or signal reads
-and writes (`Tally`)."""
+its objects (`alert`); the problem graph draws the rows as the static map (the access edges of its
+class layer). Mapping mode (`mapping`) counts what each opening of a getter, procedure, step code or
+signal reads and writes into the one tally (`tally`), kept on the same edges for the life of the
+process."""
 
 import ast
 import builtins
@@ -782,6 +784,9 @@ def contexts_of(cls) -> list:
     from engforge.properties import engforge_prop
 
     sch = _graph().schema(cls)
+    found = sch.__dict__.get("_contexts")
+    if found is not None:
+        return list(found)
     names, seen = [], set()
     for klass in cls.__mro__:
         for name, value in vars(klass).items():
@@ -792,6 +797,7 @@ def contexts_of(cls) -> list:
                 names.append(name)
     names += [n for n in sch.procedures if n not in names]
     names += [n for n in (*sch.signals, *sch.solvers, *sch.integrators) if n not in names]
+    sch._contexts = tuple(names)  # (kept with the class's schema: a class is what it is when made)
     return names
 
 
@@ -851,54 +857,6 @@ def _user_frame(frame):
     return frame
 
 
-class AccessMap:
-    """the reads `R` and the writes `W` of the objects under `root`: a row per context (an object
-    and the name of its getter, procedure or declaration: `contexts`), a column per address (a
-    graph id: `addresses`). `R` holds each row's reach on the live objects, so the contexts that
-    depend on an address are its column; a context the rule refuses is in `refused` instead,
-    keyed ``(object, name)``. Entries are 1: what the rows say (a tally adds counts)."""
-
-    def __init__(self, root):
-        graph = _graph()
-        self.contexts, self.refused = [], _Keyed()
-        rows_r, rows_w = [], []
-        for prefix, comp in graph.walk(root):
-            for name in contexts_of(type(comp)):
-                reads = addresses(comp, name)
-                if isinstance(reads, Refusal):
-                    self.refused[(comp, name)] = reads
-                    continue
-                self.contexts.append((comp, name))
-                rows_r.append(reads)
-                rows_w.append(written(comp, name))
-        self.addresses = sorted(set().union(set(), *rows_r, *rows_w))
-        self.index = {g: i for i, g in enumerate(self.addresses)}
-        self.R = self._matrix(rows_r)
-        self.W = self._matrix(rows_w)
-        self._by_column = (self.R.tocsc(), self.W.tocsc())
-
-    def _matrix(self, rows):
-        r = [i for i, row in enumerate(rows) for g in row]
-        c = [self.index[g] for row in rows for g in row]
-        shape = (len(rows), len(self.addresses))
-        return sparse.csr_matrix((np.ones(len(r)), (r, c)), shape=shape)
-
-    def _column(self, matrix, gid):
-        j = self.index.get(gid)
-        if j is None:
-            return []
-        col = matrix[:, j]
-        return [self.contexts[i] for i in col.nonzero()[0]]
-
-    def readers(self, gid) -> list:
-        """the contexts whose reach reads the address `gid`"""
-        return self._column(self._by_column[0], gid)
-
-    def writers(self, gid) -> list:
-        """the contexts that write the address `gid`"""
-        return self._column(self._by_column[1], gid)
-
-
 def blocks(rows):
     """the blocks of a pass, from the rows of its contexts: `rows` is ``[(reads, writes)]`` (sets of
     addresses) in the pass's declared order, None where a row is not known. A context feeds another
@@ -908,87 +866,439 @@ def blocks(rows):
     loop)``, each after every block that feeds it and, where nothing orders two, in declared order
     (the first member's). None, and the pass keeps its declared order, when a row is not known, or
     when two contexts write one address (which value a reader between them sees, and which one
-    stands, is then the declared order's)."""
+    stands, is then the declared order's). As matrices: W and R over the addresses the rows
+    name (an address's column of W holds its one writer); F = W R^T (i feeds j); its strong
+    components dense up to `DENSE_CONTEXTS` contexts (the closure of F by squaring: i and j in one
+    where each reaches the other), by scipy's csgraph above."""
     if any(r is None for r in rows):
         return None
-    writer = {}  # an address -> the context that writes it (a column of W)
-    for i, (_, writes) in enumerate(rows):
-        for a in writes:
-            if writer.setdefault(a, i) != i:
-                return None
     n = len(rows)
-    if all(writer.get(a, -1) < j for j, (reads, _) in enumerate(rows) for a in reads):
+    if not n:
+        return ()
+    col, wi, wa, ri, ra = {}, [], [], [], []
+    for i, (reads, writes) in enumerate(rows):
+        for a in writes:
+            wi.append(i)
+            wa.append(col.setdefault(a, len(col)))
+        for a in reads:
+            ri.append(i)
+            ra.append(col.setdefault(a, len(col)))
+    writer = np.full(len(col), -1, dtype=np.int64)
+    if wa:
+        wa = np.asarray(wa, dtype=np.int64)
+        if (np.bincount(wa, minlength=len(col)) > 1).any():
+            return None
+        writer[wa] = wi
+    src = writer[np.asarray(ra, dtype=np.int64)]
+    dst = np.asarray(ri, dtype=np.int64)
+    src, dst = src[src >= 0], dst[src >= 0]
+    if (src < dst).all():
         # (whatever a context reads is written before it, never by itself: the declared order is
         # the blocks' order, each context alone)
         return tuple(((i,), False) for i in range(n))
-    readers = {}  # an address -> the contexts that read it (a column of R)
-    for j, (reads, _) in enumerate(rows):
-        for a in reads:
-            readers.setdefault(a, []).append(j)
-    feeds = [sorted({j for a in writes for j in readers.get(a, ())}) for _, writes in rows]
-    comps = _strong_components(n, feeds)
-    of = {v: k for k, comp in enumerate(comps) for v in comp}
-    into = [set() for _ in comps]  # the blocks each block feeds
-    waiting = [0] * len(comps)  # how many blocks feed it
-    for i in range(n):
-        for j in feeds[i]:
-            a, b = of[i], of[j]
-            if a != b and b not in into[a]:
-                into[a].add(b)
-                waiting[b] += 1
-    ready = [(comps[k][0], k) for k in range(len(comps)) if not waiting[k]]
+    feeds_self = set(src[src == dst].tolist())
+    if n <= DENSE_CONTEXTS:
+        C = np.eye(n, dtype=bool)
+        C[src, dst] = True
+        while True:
+            Cf = C.astype(np.float32)
+            nxt = C | ((Cf @ Cf) > 0)
+            if (nxt == C).all():
+                break
+            C = nxt
+        first = (C & C.T).argmax(axis=1)  # each context's component, by its first member
+    else:
+        from scipy.sparse.csgraph import connected_components
+
+        F = sparse.csr_matrix((np.ones(len(src), dtype=np.int8), (src, dst)), shape=(n, n))
+        k, labels = connected_components(F, directed=True, connection="strong")
+        mins = np.full(k, n, dtype=np.int64)
+        np.minimum.at(mins, labels, np.arange(n))
+        first = mins[labels]
+    members = {}
+    for v, f in enumerate(first.tolist()):
+        members.setdefault(f, []).append(v)
+    # each block: the blocks it feeds, and how many blocks feed it
+    into, waiting = {f: set() for f in members}, dict.fromkeys(members, 0)
+    for a, b in set(zip(first[src].tolist(), first[dst].tolist())):
+        if a != b:
+            into[a].add(b)
+            waiting[b] += 1
+    ready = [f for f in members if not waiting[f]]
     heapq.heapify(ready)
     out = []
     while ready:
-        _, k = heapq.heappop(ready)
-        members = comps[k]
-        out.append((members, len(members) > 1 or members[0] in feeds[members[0]]))
-        for b in into[k]:
+        f = heapq.heappop(ready)
+        m = members[f]
+        out.append((tuple(m), len(m) > 1 or m[0] in feeds_self))
+        for b in into[f]:
             waiting[b] -= 1
             if not waiting[b]:
-                heapq.heappush(ready, (comps[b][0], b))
+                heapq.heappush(ready, b)
     return tuple(out)
 
 
-def _strong_components(n, succ) -> list:
-    """the strong components of the graph ``v -> succ[v]`` on 0..n-1 (Tarjan's, without recursion),
-    each a tuple of its vertices in order"""
-    index, low, on, stack, out = {}, {}, set(), [], []
-    count = 0
-    for root in range(n):
-        if root in index:
-            continue
-        index[root] = low[root] = count
-        count += 1
-        stack.append(root)
-        on.add(root)
-        work = [(root, iter(succ[root]))]
-        while work:
-            v, it = work[-1]
-            for w in it:
-                if w not in index:
-                    index[w] = low[w] = count
-                    count += 1
-                    stack.append(w)
-                    on.add(w)
-                    work.append((w, iter(succ[w])))
+#: up to this many contexts a pass's strong components are found dense, by scipy's csgraph above
+DENSE_CONTEXTS = 300
+
+
+#: up to this many addresses an arrangement's influence is computed dense, sparse above
+DENSE_ADDRESSES = 500
+#: from this many objects of a class its rows are resolved for all of them at once (numpy); fewer,
+#: each alone (Python is faster for a handful)
+VECTOR_MIN = 8
+#: a link's kind in an arrangement's resolution: no address (the path ends), an address, a fan over
+#: a collection's members, or a link the rule refuses to name (both resolved for the context alone)
+_NONE, _ADDRESS, _FAN, _ODD = 0, 1, 2, 3
+#: what a link holds where it leaves the arrangement (resolved for the context alone)
+_OUTSIDE = -3
+
+
+class ArrangementMap:
+    """the access map of the objects under a root (an arrangement), from the rows the problem graph
+    holds (`ProblemGraph.access_rows`): each context, a getter, procedure or declaration of one of
+    the objects (`contexts`), with what it reads directly (`R`) and writes (`W`), and a getter's
+    property address (`O`), over the graph ids of what the rows reach (`addresses`).
+
+    The paths of one class's rows are resolved for all its objects at once where it has
+    `VECTOR_MIN` objects or more: each object has a position, and each link a path follows is an
+    array from an object's position to the position of what it holds. The contexts of a class with
+    fewer objects, and a context whose path fans into a collection's members or leaves the
+    arrangement through a component held in a field that is no slot, are resolved one at a time
+    (the paths of the row the graph gave, as `addresses` and `written` resolve them).
+
+    The influence `Rstar` = R (I - G)^-1, with G = O^T R (what each property's getter reads), is
+    what each context reads through every property. It is computed by products to the fixpoint,
+    dense up to `DENSE_ADDRESSES` addresses and sparse above.
+
+    A context reads a `Refusal` where the rule refuses it, or where its influence reaches a
+    property whose getter the rule refuses. With `tally`, a function the rule refuses has its
+    tallied row where the tally saw it access something and can see all it reads
+    (`ProblemGraph.access_rows`). Its `unsteady` and `opens` flags are its row's, carried
+    through its influence: a path through a component held in a field that is no slot; a child
+    problem run."""
+
+    def __init__(self, root, tally=False):
+        graph = _graph()
+        is_collection = (_COLLECTIONS or _collections())[0]
+        comps, pos = [], {}
+        for _, comp in graph.walk(root):
+            if id(comp) not in pos:
+                pos[id(comp)] = len(comps)
+                comps.append(comp)
+        classes = list(dict.fromkeys(type(c) for c in comps))
+        cid = {c: k for k, c in enumerate(classes)}
+        cls_of = np.array([cid[type(c)] for c in comps], dtype=np.int64)
+        rows = {cls: graph.access_rows(cls, tally) for cls in classes}
+        names, inner = {}, set()
+        for table in rows.values():
+            for row in table.values():
+                if isinstance(row, Refusal):
+                    continue
+                for path in (*row[0], *row[1]):
+                    chain = path.split(".")
+                    for link in chain:
+                        names.setdefault(link, len(names))
+                    inner.update(chain[:-1])
+        nn = max(len(names), 1)
+        name_of = {j: n for n, j in names.items()}
+        kind = np.zeros((len(classes), nn), dtype=np.int8)
+        field_ = np.zeros((len(classes), nn), dtype=bool)
+        for k, cls in enumerate(classes):
+            for name, j in names.items():
+                try:
+                    found = _link(cls, name)[0]
+                except _Refused:
+                    kind[k, j] = _ODD
+                    continue
+                if found in ("clock", "constant", "neutral"):
+                    kind[k, j] = _NONE
+                elif found == "unknown" and is_collection(cls):
+                    kind[k, j] = _FAN
+                else:
+                    kind[k, j] = _ADDRESS
+                    field_[k, j] = found == "field"
+        held = {}
+        for name in inner:
+            arr = np.full(len(comps), -1, dtype=np.int64)
+            for i, comp in enumerate(comps):
+                v = comp.__dict__.get(name)
+                if v is not None:
+                    arr[i] = pos.get(id(v), _OUTSIDE)
+            held[names[name]] = arr
+
+        # each context: its row's paths resolved for every object of its class at once
+        self.contexts, getter, refused, opens, own_rows = [], [], {}, [], []
+        reads, writes, alone, unsteady = ([], []), ([], []), set(), set()
+        for k, cls in enumerate(classes):
+            inst = np.flatnonzero(cls_of == k)
+            sch = graph.schema(cls)
+            for name, row in rows[cls].items():
+                base = len(self.contexts)
+                self.contexts.extend((comps[i], name) for i in inst)
+                own_rows.extend([row] * len(inst))
+                ix = np.arange(base, base + len(inst))
+                decl = (
+                    name in sch.signals or name in sch.solvers or name in sch.integrators
+                    or name in sch.procedures
+                )
+                getter.extend([not decl] * len(inst))
+                if isinstance(row, Refusal):
+                    refused.update((int(i), row) for i in ix)
+                    opens.extend([False] * len(inst))
+                    continue
+                opens.extend([row[2]] * len(inst))
+                if len(inst) < VECTOR_MIN:
+                    alone.update(ix.tolist())
+                    continue
+                for path in row[0]:
+                    _gather(
+                        path.split("."), inst, ix, names, nn, kind, field_, held, cls_of, reads, None, alone,
+                        unsteady,
+                    )
+                for path in row[1]:
+                    _gather(
+                        path.split("."), inst, ix, names, nn, kind, field_, held, cls_of, reads, writes, alone,
+                        unsteady,
+                    )
+
+        # addresses as graph ids; the contexts resolved alone, and the properties no context gives
+        def gids_of(pair):
+            r = np.concatenate(pair[0]) if pair[0] else np.zeros(0, dtype=np.int64)
+            c = np.concatenate(pair[1]) if pair[1] else np.zeros(0, dtype=np.int64)
+            keep = ~np.isin(r, list(alone)) if alone else np.ones(len(r), dtype=bool)
+            r, c = r[keep], c[keep]
+            codes, at = np.unique(c, return_inverse=True)
+            ids = [graph.gid(comps[x // nn], name_of[x % nn]) for x in codes.tolist()]
+            ids = np.array(ids, dtype=np.int64)
+            return r, ids[at] if len(codes) else c
+
+        rr, rg = gids_of(reads)
+        wr, wg = gids_of(writes)
+        extra_r, extra_w = [], []
+        for i in sorted(alone):  # (the paths of the row the graph gave, resolved on its object)
+            obj, (reads_, writes_, _) = self.contexts[i][0], own_rows[i]
+            u, got, wrote = [False], set(), set()
+            for path in writes_:  # which component holds a field written is read
+                chain = path.split(".")
+                if len(chain) > 1:
+                    _resolve(obj, chain[:-1], got, None, u)
+            for path in reads_:
+                _resolve(obj, path.split("."), got, None, u)
+            for path in writes_:
+                for leaf, leaf_name, _ in _resolve(obj, path.split("."), set()):
+                    wrote.add(graph.gid(leaf, leaf_name))
+            unsteady.discard(i)
+            if u[0]:
+                unsteady.add(i)
+            extra_r += [(i, g) for g in got]
+            extra_w += [(i, g) for g in wrote]
+        out_rows = [i for i, g in enumerate(getter) if g and i not in refused]
+        out_gids = {i: graph.gid(*self.contexts[i]) for i, g in enumerate(getter) if g}
+        rows_r = list(zip(rr.tolist(), rg.tolist())) + extra_r
+        read_gids = {g for _, g in rows_r}
+        given = set(out_gids.values())
+        # a property no context gives: (its gid, its reach on the live objects, unsteady, opens)
+        pseudo = []
+        props = {n for cls in classes for n in graph.schema(cls).properties}
+        uids = {c.__dict__.get("_uid") for c in comps}
+        for g in sorted(read_gids - given):
+            u_, name = graph.address(g)
+            if name not in props and u_ in uids:
+                continue  # (a field or slot of an object of the arrangement)
+            obj = graph.instance(u_)
+            try:
+                if obj is None or _link(type(obj), name)[0] != "property":
+                    continue
+            except _Refused:
+                continue
+            u, o = [False], [False]
+            pseudo.append((g, addresses(obj, name, None, u, _opens=o), u[0], o[0]))
+        n_ctx = len(self.contexts)
+        for k, (g, got, u, o) in enumerate(pseudo):
+            if not isinstance(got, Refusal):
+                rows_r += [(n_ctx + k, x) for x in got]
+        rows_w = list(zip(wr.tolist(), wg.tolist())) + extra_w
+
+        # the axis, the matrices, the influence: dense bool arrays up to DENSE_ADDRESSES addresses,
+        # sparse above
+        axis = {g for _, g in rows_r} | {g for _, g in rows_w} | given | {p[0] for p in pseudo}
+        axis = np.array(sorted(axis), dtype=np.int64)
+        n_rows, n_a = n_ctx + len(pseudo), len(axis)
+        outs = [(i, out_gids[i]) for i in out_rows] + [
+            (n_ctx + k, p[0]) for k, p in enumerate(pseudo) if not isinstance(p[1], Refusal)
+        ]
+
+        def cells(pairs):
+            if not pairs:
+                return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+            r, g = np.array(pairs, dtype=np.int64).T
+            return r, np.searchsorted(axis, g)
+
+        self._dense = n_a <= DENSE_ADDRESSES
+        if self._dense:
+
+            def matrix(pairs, n):
+                m = np.zeros((n, n_a), dtype=bool)
+                m[cells(pairs)] = True
+                return m
+
+            R, O = matrix(rows_r, n_rows), matrix(outs, n_rows)
+            G = (O.T.astype(np.float32) @ R.astype(np.float32)) > 0
+            S = R
+            while True:
+                nxt = S | ((S.astype(np.float32) @ G) > 0)
+                if (nxt == S).all():
                     break
-                if w in on and index[w] < low[v]:
-                    low[v] = index[w]
-            else:
-                work.pop()
-                if work and low[v] < low[work[-1][0]]:
-                    low[work[-1][0]] = low[v]
-                if low[v] == index[v]:
-                    comp = []
-                    while True:
-                        w = stack.pop()
-                        on.discard(w)
-                        comp.append(w)
-                        if w == v:
-                            break
-                    out.append(tuple(sorted(comp)))
-    return out
+                S = nxt
+        else:
+
+            def matrix(pairs, n):
+                r, c = cells(pairs)
+                m = sparse.csr_matrix((np.ones(len(r), dtype=np.float32), (r, c)), shape=(n, n_a))
+                m.sum_duplicates()
+                m.data[:] = 1.0
+                return m
+
+            R, O = matrix(rows_r, n_rows), matrix(outs, n_rows)
+            G = (O.T @ R).tocsr()
+            S = R.copy()
+            while True:
+                nxt = S + S @ G
+                nxt.data[:] = 1.0
+                if nxt.nnz == S.nnz:
+                    break
+                S = nxt
+        self.addresses, self._axis = axis.tolist(), axis
+        self.R, self.W, self.O, self.Rstar = R[:n_ctx], matrix(rows_w, n_ctx), O[:n_ctx], S[:n_ctx]
+        self.index = {(id(o), n): i for i, (o, n) in enumerate(self.contexts)}
+
+        # the flags through the influence: the property of a getter the rule refuses (its Refusal),
+        # one that is unsteady, one that runs a child problem
+        refusal_at, flag_u, flag_o = {}, [], []
+        given_by = [(out_gids[i], refused.get(i), i in unsteady, opens[i]) for i in out_gids]
+        for g, got, u, o in given_by + pseudo:
+            j = int(np.searchsorted(axis, g))
+            if isinstance(got, Refusal):
+                refusal_at[j] = got
+            if u:
+                flag_u.append(j)
+            if o:
+                flag_o.append(j)
+
+        def hits(cols):
+            sub = self.Rstar[:, cols]
+            return sub if self._dense else sub.toarray() > 0
+
+        own = np.zeros(n_ctx, dtype=bool)
+        own[sorted(unsteady)] = True
+        self._unsteady = own | (hits(flag_u).any(axis=1) if flag_u else False)
+        self._opens = np.array(opens, dtype=bool) | (hits(flag_o).any(axis=1) if flag_o else False)
+        self._own_refusal, self._refused = refused, dict(refused)  # (own: the rule refuses its row)
+        if refusal_at:
+            cols = sorted(refusal_at)
+            sub = hits(cols)
+            first = sub.argmax(axis=1)
+            for i in np.flatnonzero(sub.any(axis=1)).tolist():
+                self._refused.setdefault(i, refusal_at[cols[first[i]]])
+
+    def _at(self, obj, name):
+        i = self.index.get((id(obj), name))
+        if i is None:
+            raise KeyError(f"{type(obj).__name__}.{name} is no context of the arrangement")
+        return i
+
+    def _row(self, m, i) -> frozenset:
+        if self._dense:
+            return frozenset(self._axis[np.flatnonzero(m[i])].tolist())
+        return frozenset(self._axis[m.indices[m.indptr[i] : m.indptr[i + 1]]].tolist())
+
+    def reads(self, obj, name):
+        """the graph ids the context `name` of `obj` reads through every property (its row of
+        `Rstar`), or its `Refusal`"""
+        i = self._at(obj, name)
+        return self._refused[i] if i in self._refused else self._row(self.Rstar, i)
+
+    def writes(self, obj, name):
+        """the graph ids the context `name` of `obj` writes (its row of `W`), or its `Refusal` where
+        the rule refuses its own row"""
+        i = self._at(obj, name)
+        return self._own_refusal[i] if i in self._own_refusal else self._row(self.W, i)
+
+    def direct(self, obj, name):
+        """the graph ids the context `name` of `obj` reads with its own row (its row of `R`), or its
+        `Refusal` where the rule refuses its own row"""
+        i = self._at(obj, name)
+        return self._own_refusal[i] if i in self._own_refusal else self._row(self.R, i)
+
+    @property
+    def refused(self) -> dict:
+        """``{(object, name): Refusal}``: the contexts whose influence the rule cannot follow"""
+        out = _Keyed()
+        for i, r in self._refused.items():
+            out[self.contexts[i]] = r
+        return out
+
+    def _column(self, m, gid, skip) -> list:
+        j = int(np.searchsorted(self._axis, gid))
+        if j >= len(self._axis) or self._axis[j] != gid:
+            return []
+        rows = np.flatnonzero(m[:, j]) if self._dense else m.tocsc()[:, j].nonzero()[0]
+        return [self.contexts[i] for i in rows.tolist() if i not in skip]
+
+    def readers(self, gid) -> list:
+        """the contexts whose influence reads the address `gid` (a column of `Rstar`)"""
+        return self._column(self.Rstar, gid, self._refused)
+
+    def writers(self, gid) -> list:
+        """the contexts that write the address `gid` (a column of `W`)"""
+        return self._column(self.W, gid, self._own_refusal)
+
+    def unsteady(self, obj, name) -> bool:
+        """a path of its influence goes through a component held in a field that is no slot"""
+        return bool(self._unsteady[self._at(obj, name)])
+
+    def opens(self, obj, name) -> bool:
+        """it, or a getter on its influence, runs a child problem"""
+        return bool(self._opens[self._at(obj, name)])
+
+
+def _gather(chain, cur, ix, names, nn, kind, field_, held, cls_of, reads, writes, alone, unsteady):
+    """resolve `chain` from the objects at the positions `cur`, for the contexts `ix`: the address
+    code (position * names + name) of each link into `reads` (contexts, codes), the last link's into
+    `writes` where given; a context whose path fans or leaves the arrangement into `alone`; one whose
+    path follows a component held in a field that is no slot into `unsteady`"""
+    last = len(chain) - 1
+    for li, link in enumerate(chain):
+        j = names[link]
+        k = kind[cls_of[cur], j]
+        odd = k >= _FAN
+        if odd.any():
+            alone.update(ix[odd].tolist())
+        has = k == _ADDRESS
+        cur, ix = cur[has], ix[has]  # (no address: the path ends there)
+        if not len(cur):
+            return
+        codes = cur * nn + j
+        if writes is not None and li == last:
+            writes[0].append(ix)
+            writes[1].append(codes)
+            return
+        reads[0].append(ix)
+        reads[1].append(codes)
+        if li == last:
+            return
+        f = field_[cls_of[cur], j]
+        if f.any():
+            unsteady.update(ix[f].tolist())
+        nxt = held[j][cur]
+        out = nxt == _OUTSIDE
+        if out.any():
+            alone.update(ix[out].tolist())
+        ok = nxt >= 0
+        cur, ix = nxt[ok], ix[ok]
+        if not len(cur):
+            return
 
 
 class _Keyed(dict):
@@ -1033,8 +1343,8 @@ _swapped = {}
 @dataclass
 class Learned:
     """what the openings of one getter or procedure did: `reads` and `writes` by path of its object,
-    each the mean count per opening; `calls`, and the `total` and `own` seconds (own: outside the
-    contexts it opened)"""
+    each the probability that an opening accessed it (its edge's hits over the openings); `calls`, and
+    the `total` and `own` seconds (own: outside the contexts it opened)"""
 
     openings: int = 0
     reads: dict = None
@@ -1071,12 +1381,15 @@ class _Opening:
 
 
 class Tally:
-    """mapping mode's record: for each getter and procedure (by class and name) the mean counts of
-    what one opening read and wrote (`row`), the reads outside a known row (`disagreements`) and
-    the statement a refused one needs (`suggest`)"""
+    """mapping mode's record, kept in the problem graph for the life of the process: each opening of
+    a getter, procedure, step code or signal adds one to its node's `openings` (with its calls and
+    total and own seconds), and one to the `hits` of the edge of each path it read or wrote (the
+    static map's edge, a declaration's names edge, or one the tally draws, ``source="tallied"``).
+    Every mapping block adds to the same counts. It tells what a function's openings did (`row`),
+    the reads outside a known row (`disagreements`) and the statement a refused one needs
+    (`suggest`); `clear` empties it."""
 
     def __init__(self):
-        self.rows = {}  # (class, name) -> Learned
         self._open = {}  # id(mark) -> _Opening
         self._busy = False
 
@@ -1090,19 +1403,18 @@ class Tally:
         if op is None:
             return
         took = perf_counter() - op.began
-        key = (type(mark.obj), mark.name)
-        learned = self.rows.get(key)
-        if learned is None:
-            learned = self.rows[key] = Learned()
-        learned.openings += 1
-        learned.calls += 1
-        learned.total += took
-        learned.own += took - op.inner
-        n = learned.openings
-        for mean, counts in ((learned.reads, op.reads), (learned.writes, op.writes)):
-            for path in set(mean) | set(counts):  # a running mean over the openings
-                m = mean.get(path, 0.0)
-                mean[path] = m + (counts.get(path, 0) - m) / n
+        graph, cls = _graph(), type(mark.obj)
+        node = graph.function_node(cls, mark.name, mark.kind == "getter")
+        if node is not None:
+            data = graph.G.nodes[node]
+            data["openings"] = data.get("openings", 0) + 1
+            data["total"] = data.get("total", 0.0) + took
+            data["own"] = data.get("own", 0.0) + took - op.inner
+            for kind, counts in (("read", op.reads), ("write", op.writes)):
+                for path in counts:
+                    if not path.startswith("<"):  # (an object it does not reach: no state of its own)
+                        edge = graph.access_edge(node, cls, kind, path)
+                        edge["hits"] = edge.get("hits", 0) + 1
         parent = mark.parent
         while parent is not None:  # the time is the enclosing context's, not its own
             outer = self._open.get(id(parent))
@@ -1140,9 +1452,45 @@ class Tally:
             self._busy = False
 
     # (what it tells)
+    def _counted(self):
+        """the function nodes with openings: ``[(node, its data)]``"""
+        return [
+            (n, d) for n, d in _graph().G.nodes(data=True)
+            if d.get("openings") and isinstance(n, tuple) and n[0] in ("attr", "decl")
+        ]
+
+    @property
+    def rows(self) -> dict:
+        """``{(class, name): Learned}`` of every function that ran while mapping"""
+        return {(n[1], n[2]): self.row(n[1], n[2]) for n, _ in self._counted()}
+
     def row(self, cls, name) -> Learned:
         """what the openings of `name` of `cls` did (KeyError: it never ran while mapping)"""
-        return self.rows[(cls, name)]
+        G = _graph().G
+        for node in (("attr", cls, name), ("decl", cls, name)):
+            if node in G and G.nodes[node].get("openings"):
+                break
+        else:
+            raise KeyError((cls, name))
+        data = G.nodes[node]
+        n, reads, writes = data["openings"], {}, {}
+        for _, _, edge in G.out_edges(node, data=True):
+            if edge.get("hits"):
+                (reads if edge["kind"] == "read" else writes)[edge["path"]] = edge["hits"] / n
+        return Learned(n, reads, writes, n, data["total"], data["own"])
+
+    def clear(self):
+        """empty the tally: every function's counts, and the edges only the tally drew (the static
+        map stays)"""
+        _graph().tally_generation += 1
+        G = _graph().G
+        for _, data in G.nodes(data=True):
+            for name in ("openings", "total", "own"):
+                data.pop(name, None)
+        drawn = [(u, v, k) for u, v, k, d in G.edges(keys=True, data=True) if d.get("source") == "tallied"]
+        G.remove_edges_from(drawn)
+        for _, _, data in G.edges(data=True):
+            data.pop("hits", None)
 
     def disagreements(self) -> dict:
         """``{(class, name): paths}``: what a getter or procedure with a known row read or wrote
@@ -1150,7 +1498,9 @@ class Tally:
         does not reach (``<Class>.name``: one its code made, or the system of a problem it runs)
         is no state of its object and is left out."""
         out = {}
-        for (cls, name), learned in self.rows.items():
+        for node, _ in self._counted():
+            cls, name = node[1], node[2]
+            learned = self.row(cls, name)
             try:
                 r = row_of(cls, name)
             except KeyError:
@@ -1162,7 +1512,6 @@ class Tally:
             inside = lambda p: p in known or any(q.startswith(p + ".") for q in known)
             outside = {p for p in learned.reads if not inside(p)}
             outside |= {p for p in learned.writes if p not in r.writes}
-            outside = {p for p in outside if not p.startswith("<")}
             if outside:
                 out[(cls, name)] = outside
         return out
@@ -1185,6 +1534,10 @@ class Tally:
             return f"@system_property(reads={reads!r})"
         writes = sorted(p for p, m in learned.writes.items() if m > 0)
         return f"@Solver.procedure(reads={reads!r}, writes={writes!r})"
+
+
+#: the tally: one for the process, its counts in the problem graph
+tally = Tally()
 
 
 def _member_paths(root) -> dict:
@@ -1295,8 +1648,9 @@ def class_made(cls):
 def mapping():
     """mapping mode for the block: every getter, procedure, step code and signal that runs is a
     context, and what each opening reads (a field through ``__getattribute__``, put on the model
-    classes for the block only; a property) and writes is counted against it. Yields the `Tally`.
-    Ordinary runs observe nothing: outside the block no hook is left. Does not nest."""
+    classes for the block only; a property) and writes is counted against it, in the one tally
+    (`tally`), which it yields. Ordinary runs observe nothing: outside the block no hook is left.
+    Does not nest."""
     global _active
     from engforge import configuration
     from engforge.configuration import Configuration
@@ -1305,7 +1659,6 @@ def mapping():
     graph = _graph()
     if _active is not None:
         raise RuntimeError("mapping does not open inside another mapping")
-    tally = Tally()
     todo = [engforge_prop]
     while todo:  # engforge_prop and every subclass with a read of its own
         cls = todo.pop()
@@ -1324,6 +1677,8 @@ def mapping():
         graph.observing = configuration._observing = False
         graph._marks = []
         graph._tally = _active = None
+        tally._open.clear()  # (openings an error left: not counted)
+        tally._busy = False
         if "__getattribute__" in Configuration.__dict__:
             del Configuration.__getattribute__
         for cls, own in _swapped.items():

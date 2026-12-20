@@ -118,7 +118,7 @@ class TestCoreSurface(unittest.TestCase):
     def test_a_problem_has_these_public_names(self):
         self.assertEqual(
             public(Problem),
-            {"eval", "final", "jacobian", "name", "next", "result", "search", "simulate", "solve", "stop"},
+            {"eval", "final", "jacobian", "map", "name", "next", "result", "search", "simulate", "solve", "stop"},
         )
 
     def test_a_system_runs_problems_through_these_names(self):

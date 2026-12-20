@@ -15,6 +15,7 @@ Nodes (``kind``):
   signal / unknown / equation / limit / objective / integrator / procedure
                ("decl", class, name)      a declaration on the class
   combo        ("combo", name)            "*" is every problem (an untagged signal or procedure)
+  axis         ("axis", name)             what a getter or procedure reading the clock reads
   instance     its uid: an int, counted   a forge object, when it is built (``add``); a uid is
                                           never given to another object in the process
 
@@ -24,15 +25,21 @@ address (an int, counted) while its instance lives, and ``address`` gives a gid'
 
 Edges (key): inherits (class -> base), has (class -> attribute), accepts (slot -> class),
 member_type (collection class -> class), declares (class -> declaration), tagged (declaration ->
-combo, exactly as a selection matches it), and the names edges, keyed by the role of the path:
+combo, exactly as a selection matches it), and the names edges, keyed (role, path), the role one of
 "signal target", "signal source", "unknown", "lhs", "rhs", "objective", "integrated state",
 "rate". Every path a declaration names is a names edge to the attribute it reaches; when what it
 reaches depends on what an instance holds (a slot typed by a base class, a collection whose
 members' class is given per instance), to the slot it goes through, with the rest of the path as
 `rest`. Edge data: `path`, `rest` ("" when the classes decide the path to the end), `fan` (it
-runs through a collection: it names that attribute on every member). Getters and procedures name
-nothing: what they read and write is their row (engforge.access). An instance has its
-``instance_of`` edge to its class,
+runs through a collection: it names that attribute on every member), `kind` (read or write) and
+`source` ("declared"). The access edges are the static map: what a getter reads and what a
+procedure reads and writes (its row, engforge.access), keyed ("reads", path) and ("writes", path)
+from the getter's property node or the procedure's declaration node, drawn the same way (a read of
+the clock: to
+``("axis", "time")``), with `source` "rule" (read off its source) or "stated" (``reads=`` /
+``writes=``). They are drawn when a problem first holds the class (``verify(root)``); a function
+the rule cannot follow carries its `refused` (an access.Refusal) on its node and draws none. An
+instance has its ``instance_of`` edge to its class,
 ``("holds", slot)`` edges to the components its slots hold and ``("member", key)`` edges to a
 collection's members: a component may have any number of holders.
 
@@ -84,6 +91,8 @@ Missing = namedtuple("Missing", "reason")
 _NOT_LOGGED = object()
 #: the name of a collection's address of which members it holds (a value read through it reads it)
 MEMBERS = "<members>"
+#: the sources of the static map's edges (a tally's edges are "tallied")
+_STATIC = ("rule", "stated", "declared")
 #: the class attribute a class's ClassSchema is kept in: it lives as long as the class does
 SCHEMA_ATTR = "_problem_graph_schema"
 #: what the path names depends on what an instance holds
@@ -455,6 +464,7 @@ class ProblemGraph:
         self.observing = False
         self._marks = []  # the marks of the code running, innermost last (Mark)
         self._tally = None  # the tally while mapping
+        self.tally_generation = 0  # moves when the tally draws an edge, or is cleared
 
     # --- instances -----------------------------------------------------------
     def add(self, obj) -> int:
@@ -1409,6 +1419,9 @@ class ProblemGraph:
         when that depends on what an instance holds. The class's findings are what no object of
         it can satisfy as the registered classes stand (`graph.verify()` reports them); a problem
         checks the objects it holds (`_check_on`)."""
+        if cls in self.G:  # (its declaration nodes are made again: their access edges are drawn again)
+            self.G.nodes[cls].pop("access", None)
+            self.G.nodes[cls].pop("rows", None)
         found = list(self.schema(cls).conflicts)
         watched = set()  # what the slots on unsettled paths hold: their subclasses can settle them
         for key in [k for k in self.unknowns if k[0] is cls]:
@@ -1427,7 +1440,7 @@ class ProblemGraph:
             if owner is not None:
                 self._map_attributes(owner)
             self.G.add_edge(
-                ("decl", cls, decl), target, key=role, path=path, rest=rest, fan=fan,
+                ("decl", cls, decl), target, key=(role, path), path=path, rest=rest, fan=fan,
                 kind=_ROLE_KIND[role], source="declared",
             )
         for name, _, reads, writes in self.schema(cls).statements():
@@ -1450,6 +1463,154 @@ class ProblemGraph:
             self.watch[cls] = tuple(watched)
         else:
             self.watch.pop(cls, None)
+
+    def _map_access(self, cls):
+        """the access edges of `cls` (the module docstring): for each getter and procedure, its
+        row's paths, each to what the classes decide it reaches; once per class"""
+        from engforge.access import Refusal, _subject, contexts_of, may_open, row_of
+
+        G = self.G
+        self._map_attributes(cls)
+        if G.nodes[cls].get("access"):
+            return
+        G.nodes[cls]["access"] = True
+        sch = self.schema(cls)
+        for name in contexts_of(cls):
+            if name in sch.signals or name in sch.solvers or name in sch.integrators:
+                continue  # (a declaration's paths are its names edges)
+            node = ("decl", cls, name) if name in sch.procedures else ("attr", cls, name)
+            if node not in G:
+                continue
+            row = row_of(cls, name)
+            if isinstance(row, Refusal):
+                G.nodes[node]["refused"] = row
+                continue
+            G.nodes[node]["opens"] = row.opens or may_open(cls, name)  # (it runs a child problem)
+            _, _, reads, writes = _subject(cls, name)
+            for key, kind, paths, stated in (
+                ("reads", "read", row.reads, reads),
+                ("writes", "write", row.writes, writes),
+            ):
+                source = "rule" if stated is None else "stated"
+                for path in paths:
+                    target, rest, fan = self._access_target(cls, kind, path)
+                    G.add_edge(
+                        node, target, key=(key, path), path=path, rest=rest, fan=fan, kind=kind, source=source
+                    )
+
+    def access_rows(self, cls, tally=False) -> dict:
+        """``{name: (reads, writes, opens)}`` of each getter, procedure and declaration of `cls` as the
+        graph holds it: the paths of its node's edges of the static map (its access edges, or a
+        declaration's names edges), and whether it runs a child problem; its `Refusal` where the rule
+        cannot follow it, or, with `tally`, its tallied row where the tally saw it access something
+        and can see all it reads (`_tallied_row`). The class is verified first where it is pending
+        or its declarations have no nodes (a class defined again is not pending, and its nodes may be
+        gone), and its access edges drawn; a function the class layer has no node for gives the
+        rule's row (`row_of`). Kept on the class node (`rows`) until the class is verified again."""
+        from engforge.access import Refusal, contexts_of, may_open, row_of
+
+        G, sch = self.G, self.schema(cls)
+        if tally:
+            out = dict(self.access_rows(cls))
+            for name, row in out.items():
+                if not isinstance(row, tuple):
+                    out[name] = self._tallied_row(cls, name, row)
+            return out
+        if cls in G and cls not in self.pending:
+            kept = G.nodes[cls].get("rows")
+            if kept is not None:
+                return kept
+        declared = (*sch.signals, *sch.solvers, *sch.integrators, *sch.procedures)
+        if cls in self.pending or any(("decl", cls, name) not in G for name in declared):
+            if cls in self.pending:
+                self.pending.remove(cls)
+            self._verify_class(cls)
+        self._map_access(cls)
+        out = {}
+        for name in contexts_of(cls):
+            node = ("decl" if name in declared else "attr", cls, name)
+            if node not in G:
+                row = row_of(cls, name)
+                if not isinstance(row, Refusal):
+                    row = (row.reads, row.writes, row.opens or may_open(cls, name))
+                out[name] = row
+                continue
+            data = G.nodes[node]
+            if "refused" in data:
+                out[name] = data["refused"]
+                continue
+            reads, writes = set(), set()
+            for _, _, edge in G.out_edges(node, data=True):
+                if edge.get("source") in _STATIC and edge.get("kind") in ("read", "write"):
+                    (reads if edge["kind"] == "read" else writes).add(edge["path"])
+            out[name] = (frozenset(reads), frozenset(writes), bool(data.get("opens")))
+        G.nodes[cls]["rows"] = out
+        return out
+
+    def _tallied_row(self, cls, name, refusal):
+        """the tallied row ``(reads, writes, False)`` of the function `name` of `cls` the rule refuses
+        (`refusal`): the paths of its node's edges with hits; the refusal where there are none, where
+        the tally cannot see all it reads (a module's value, a name kept outside the fields, its
+        storage: as `Tally.suggest` says), or where its source may run a child problem"""
+        from engforge.access import _UNSEEN, _scan_opens, _subject
+
+        sch = self.schema(cls)
+        node = ("decl" if name in sch.procedures else "attr", cls, name)
+        if refusal.reason in _UNSEEN or node not in self.G:
+            return refusal
+        reads, writes = set(), set()
+        for _, _, edge in self.G.out_edges(node, data=True):
+            if edge.get("hits") and edge.get("kind") in ("read", "write"):
+                (reads if edge["kind"] == "read" else writes).add(edge["path"])
+        if not reads | writes or any(p.rpartition(".")[2].startswith("_") for p in reads):
+            return refusal
+        try:
+            fn = _subject(cls, name)[1]
+        except KeyError:
+            return refusal
+        if _scan_opens(cls, fn, set()):
+            return refusal
+        return (frozenset(reads), frozenset(writes), False)
+
+    def _access_target(self, cls, kind, path):
+        """``(target, rest, fan)`` of an access edge of `path` on `cls`: what the classes decide it
+        reaches (``("axis", "time")`` for a read of the clock)"""
+        if kind == "read" and _reads_clock(path):
+            self.G.add_node(("axis", "time"), kind="axis")
+            return ("axis", "time"), "", False
+        owner, attr, rest, fan = self._reached(cls, path)
+        if owner is None:
+            return cls, rest, fan
+        self._map_attributes(owner)
+        return ("attr", owner, attr), rest, fan
+
+    def function_node(self, cls, name, getter):
+        """the node of the getter (its property's) or the procedure, signal or step code (its
+        declaration's) `name` of `cls`; None where the class layer has none"""
+        if getter:
+            self._map_attributes(cls)
+            node = ("attr", cls, name)
+        else:
+            node = ("decl", cls, name)
+        return node if node in self.G else None
+
+    def access_edge(self, node, cls, kind, path) -> dict:
+        """the data of the edge of `path` (`kind`: read or write) out of the function `node` of
+        `cls`: its access edge, or a declaration's names edge with that path; one the tally draws
+        (``source="tallied"``) where there is none"""
+        key = "reads" if kind == "read" else "writes"
+        target, rest, fan = self._access_target(cls, kind, path)
+        found = self.G.get_edge_data(node, target, (key, path))
+        if found is not None:
+            return found
+        for data in (self.G.get_edge_data(node, target) or {}).values():
+            if data.get("path") == path and data.get("kind") == kind:
+                return data
+        self.G.add_edge(
+            node, target, key=(key, path), path=path, rest=rest, fan=fan, kind=kind, source="tallied"
+        )
+        self.tally_generation += 1
+        return self.G.edges[node, target, (key, path)]
 
     # --- a problem's root ----------------------------------------------------
     def paths(self, root, members=True) -> dict:
@@ -1601,6 +1762,7 @@ class ProblemGraph:
                 for _, obj in self.walk(root):
                     lines += self._check_on(obj)
                     alert(type(obj))
+                    self._map_access(type(obj))
                 if not lines:
                     self._verified_at[u] = at
         if lines:

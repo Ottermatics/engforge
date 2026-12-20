@@ -116,6 +116,7 @@ class Scope:
     _at_step = False
     _record = None  # the record of every run of the problem run outermost (`engforge.results.Record`)
     record_rows = None  # the rows that record keeps (`record_rows=`, the outermost problem's option)
+    tally = None  # "blocks": a function the rule refuses orders the pre pass by its tallied row
     _slv_kw: dict
     _weights: dict
     _dxdt: float

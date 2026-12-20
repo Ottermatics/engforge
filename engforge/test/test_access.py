@@ -19,7 +19,7 @@ from engforge.properties import system_property
 from engforge.problem.graph import graph, SchemaError
 from engforge.problem import IllegalArgument, Scope
 from engforge import access
-from engforge.access import AccessMap, MapWarning, Row, Refusal, addresses, mapping, row_of, reach, REASONS
+from engforge.access import ArrangementMap, MapWarning, Row, Refusal, addresses, mapping, row_of, reach, REASONS
 
 
 def row(reads=(), writes=(), opens=False):
@@ -681,30 +681,38 @@ class TestResolution(unittest.TestCase):
 
 
 class TestTheMatrices(unittest.TestCase):
-    """R and W for the objects under a root: a row per context (an object and the name of its
-    getter, procedure or declaration), a column per address; R holds the reach (a read through a
-    property reads what the property reads)"""
+    """the arrangement map of the objects under a root: a row per context (an object and the name of
+    its getter, procedure or declaration), a column per address; its influence R* holds the reach (a
+    read through a property reads what the property reads)"""
+
+    def setUp(self):
+        warnings.simplefilter("ignore")  # (the class warning: functions the rule refuses)
+        self.addCleanup(warnings.resetwarnings)
 
     def test_the_readers_of_an_address_include_those_reading_it_through_a_property(self):
         d = Declares(comp=Comp())
-        m = AccessMap(d)
+        graph.verify(d)
+        m = ArrangementMap(d)
         x = graph.gid(d.comp, "x")
         readers = {name for obj, name in m.readers(x)}
         self.assertTrue({"mid", "feed", "balance", "cost"} <= readers, readers)
         self.assertEqual({name for obj, name in m.writers(x)}, {"feed", "fan"})
-        self.assertEqual(m.R.shape, (len(m.contexts), len(m.addresses)))
-        self.assertEqual(m.W.shape, m.R.shape)
+        self.assertEqual(m.Rstar.shape, (len(m.contexts), len(m.addresses)))
+        self.assertEqual(m.W.shape, m.Rstar.shape)
 
-    def test_a_refused_context_is_listed_not_in_the_matrix(self):
+    def test_a_refused_context_is_listed_and_reads_nothing(self):
         h = H(comp=Comp(), alt=Comp(), inner=Inner(deep=Comp()))
-        m = AccessMap(h)
+        graph.verify(h)
+        m = ArrangementMap(h)
         refused = {name: r.reason for (obj, name), r in m.refused.items() if obj is h}
         self.assertEqual(refused["g_cyc_first"], "computed")
-        self.assertNotIn("g_cyc_first", {name for obj, name in m.contexts if obj is h})
+        self.assertIsInstance(m.reads(h, "g_cyc_first"), Refusal)
+        self.assertNotIn(("g_cyc_first"), {name for obj, name in m.readers(graph.gid(h, "a"))})
 
     def test_the_engines_own_getters_are_no_context(self):
-        m = AccessMap(Plant(comp=Comp()))
-        names = {name for obj, name in m.contexts} | {name for obj, name in m.refused}
+        p = Plant(comp=Comp())
+        graph.verify(p)
+        names = {name for obj, name in ArrangementMap(p).contexts}
         self.assertFalse({"converged", "run_id"} & names)
 
 
@@ -818,8 +826,12 @@ class Fails(System):
 
 
 class TestMapping(unittest.TestCase):
-    """mapping mode: what each opening of a getter or procedure read and wrote, counted, and kept
-    per class and name as a mean over its openings"""
+    """mapping mode: what each opening of a getter or procedure read and wrote, counted into the one
+    tally (kept for the life of the process), each path as the probability that an opening accessed
+    it. Each test starts from an empty tally."""
+
+    def setUp(self):
+        access.tally.clear()
 
     def test_a_signal_through_a_collection_writes_its_declared_fan(self):
         legs = Legs()
@@ -837,13 +849,13 @@ class TestMapping(unittest.TestCase):
         self.assertEqual(tally.row(Parent, "runs_the_kid").reads, {"kid": 1.0, "a": 1.0})
         self.assertEqual(tally.disagreements(), {})
 
-    def test_each_opening_counts_and_the_mean_is_over_openings(self):
+    def test_each_opening_counts_and_a_read_is_its_share_of_the_openings(self):
         t = Tallied(comp=Comp())
         with mapping() as tally:
             for _ in range(3):
                 t.twice
         learned = tally.row(Tallied, "twice")
-        self.assertEqual((learned.openings, learned.reads), (3, {"a": 2.0}))
+        self.assertEqual((learned.openings, learned.reads), (3, {"a": 1.0}))  # read (twice) in every one
 
     def test_a_read_in_one_opening_of_two_is_half(self):
         t = Tallied(comp=Comp())
@@ -858,7 +870,7 @@ class TestMapping(unittest.TestCase):
         with mapping() as tally:
             t.through
         self.assertEqual(tally.row(Tallied, "through").reads, {"comp": 1.0, "comp.x": 1.0, "twice": 1.0})
-        self.assertEqual(tally.row(Tallied, "twice").reads, {"a": 2.0})  # its own opening
+        self.assertEqual(tally.row(Tallied, "twice").reads, {"a": 1.0})  # its own opening
 
     def test_a_procedure_run_by_a_problem_reads_and_writes(self):
         t = Tallied(comp=Comp())
@@ -880,7 +892,7 @@ class TestMapping(unittest.TestCase):
         with mapping() as tally:
             t.made
         learned = tally.row(Tallied, "made")
-        self.assertIn("<Comp>.x", set(learned.reads) | set(learned.writes))  # seen, and named so
+        self.assertEqual((set(learned.reads), set(learned.writes)), ({"a"}, set()))  # not the Comp it made
         self.assertEqual(tally.disagreements(), {})
 
     def test_the_tally_suggests_the_statement_a_refused_getter_needs(self):

@@ -724,6 +724,17 @@ class Problem:
             return frame, x0, np.array(y0, dtype=float)
         return frame
 
+    @property
+    def map(self):
+        """the access map of the problem's system as its run reads it, as a networkx graph
+        (`compiled.problem_map`): a node per getter, procedure, declaration and address, named by
+        path; ``reads``, ``writes`` and ``feeds`` edges (what an address influences is what it
+        reaches); the blocks of its pre pass (`block`, `loop` on its contexts) and the functions the
+        rule cannot follow (`refused`). The problem itself does not run, and the system is left as
+        it was (a run opened alone, as `jacobian`'s)."""
+        with self._alone() as root:
+            return compiled.problem_map(root)
+
     def jacobian(self, of=None, wrt=None, step=None) -> pd.DataFrame:
         """the responses of `of` to `wrt` at the system's state now, by forward differences
         (scipy.optimize.approx_fprime, a step relative to each input) on an evaluation of the

@@ -256,8 +256,9 @@ def _kept(system, key):
 
 
 def _keep(system, key, bound):
-    """keep `bound` on `system` under `key`, with the layouts of the pre passes built on it
-    (`_lay_out_pre_pass`: id(binding) -> (binding, {steps: layout})). It goes with the object (its
+    """keep `bound` on `system` under `key`, with the layouts of the pre passes built on it and its
+    arrangement maps (`_lay_out_pre_pass`, `arrangement_map`: id(binding) -> [binding, {steps:
+    layout}, {state of the tally: map}]). It goes with the object (its
     references hold the objects: kept anywhere else, it would keep them alive); a copy is another
     object (another uid) and keeps its own (`TabulationMixin.__getstate__` leaves these out of a
     copy)."""
@@ -439,34 +440,50 @@ def _layout_key(sesh, key, steps):
     return (key[0], tuple(shape), tuple(names))
 
 
-def _row_of_step(step, obj, name):
-    """``(reads, writes)``, the addresses a step of the pass reads and writes on the live objects, or
-    None where its row is not known: the rule refuses it (or a property on its reach), it runs a
-    problem (what that writes is in no row: a verb on its reach as the live objects have it, or a
-    stated row whose source may run one), or a path goes through a component held in a field that is
-    no slot (it can be held anew with no structure event). A signal's row is read off its
-    references, which are what it reads and writes until the next build: its targets; the root it
-    copies (a field-to-field signal), or the reach of the property it copies on the object holding
-    it."""
-    unsteady, opens = [False], [False]
+def _row_of_step(step, obj, name, amap):
+    """``(reads, writes)``, the addresses a step of the pass reads and writes on the live objects (the
+    run's arrangement map, `amap`), or None where its row is not known: the rule refuses it (or a
+    property on its reach), it runs a problem (what that writes is in no row: a verb on its reach as
+    the live objects have it, or a stated row whose source may run one), or a path goes through a
+    component held in a field that is no slot (it can be held anew with no structure event). A
+    signal's row is read off its references, which are what it reads and writes until the next
+    build: its targets; the root it copies (a field-to-field signal), or the reach of the property it
+    copies on the object holding it (None where its source is no getter of the arrangement)."""
     if step[0] == "signal":
         sig, root = step[1], step[2]
         writes = frozenset(graph.gid(t.comp, t.key) for t in _leaves(sig.target))
         if root is not None:
             return frozenset((graph.gid(root.comp, root.key),)), writes
-        src = sig.source
-        try:
-            reads = access.addresses(src.comp, src.key, None, unsteady, _opens=opens)
-        except KeyError:  # (a source that is no getter: a dict's item)
-            return None
-        if isinstance(reads, access.Refusal) or unsteady[0] or opens[0]:
-            return None
-        return reads, writes
-    reads = access.addresses(obj, name, None, unsteady, _opens=opens)
-    if isinstance(reads, access.Refusal) or unsteady[0] or opens[0]:
+        obj, name = sig.source.comp, sig.source.key
+    try:
+        reads = amap.reads(obj, name)
+    except KeyError:  # (a source that is no getter of the arrangement: a dict's item)
         return None
-    writes = access.written(obj, name)
+    if isinstance(reads, access.Refusal) or amap.unsteady(obj, name) or amap.opens(obj, name):
+        return None
+    if step[0] == "signal":
+        return reads, writes
+    writes = amap.writes(obj, name)
     return None if isinstance(writes, access.Refusal) else (reads, writes)
+
+
+def arrangement_map(system, plan):
+    """the access map of `system` (`access.ArrangementMap`), with the tallied rows of the functions
+    the rule refuses where the run's `tally="blocks"` says so (`plan._tally`), kept with the binding
+    a run's `plan` was built on for it (`plan._kept`: the same objects held the same way), one per
+    state of the tally; else made for the call"""
+    held, key, bound = plan._kept
+    state = plan._tally
+    store = system.__dict__.get("_bindings") if held is system and key is not None else None
+    mine = store[2].get(id(bound)) if store is not None else None
+    if mine is not None and mine[0] is bound and state in mine[2]:
+        return mine[2][state]
+    amap = access.ArrangementMap(system, tally=state is not None)
+    if store is not None:
+        if mine is None or mine[0] is not bound:
+            mine = store[2][id(bound)] = [bound, {}, {}]
+        mine[2][state] = amap
+    return amap
 
 
 def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
@@ -498,7 +515,7 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
     steps = tuple(steps)
     sign = mine = None
     if key is not None:  # (the layouts kept with the binding: `_keep`)
-        sign = tuple(s[1] if s[0] == "procedure" else id(s[1]) for s in steps)
+        sign = (tuple(s[1] if s[0] == "procedure" else id(s[1]) for s in steps), sesh.plan._tally)
         mine = sesh.system.__dict__["_bindings"][2].get(id(bound))
         found = mine[1].get(sign) if mine is not None and mine[0] is bound else None
         if found is not None:
@@ -506,9 +523,11 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
             order = None if laid is None else steps if flat is None else tuple(steps[i] for i in flat)
             return PrePass(tuple(signals), steps, laid, order, loops)
     kept = _layout_key(sesh, key, steps) if key is not None and steps else None
+    kept = None if kept is None else (kept, sesh.plan._tally)  # (and the state of the tally it read)
     found = _LAID.get(kept, _UNSEEN) if kept is not None else _UNSEEN
     if found is _UNSEEN:
-        laid = access.blocks([_row_of_step(step, *_context_of(step)) for step in steps])
+        amap = arrangement_map(sesh.system, sesh.plan) if steps else None
+        laid = access.blocks([_row_of_step(step, *_context_of(step), amap) for step in steps])
         flat = None
         if laid is not None:
             flat = tuple(i for members, _ in laid for i in members)
@@ -519,12 +538,74 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
             while len(_LAID) > KEPT_LAYOUTS:
                 _LAID.pop(next(iter(_LAID)))
     if key is not None:
+        mine = sesh.system.__dict__["_bindings"][2].get(id(bound))
         if mine is None or mine[0] is not bound:
-            mine = sesh.system.__dict__["_bindings"][2][id(bound)] = (bound, {})
+            mine = sesh.system.__dict__["_bindings"][2][id(bound)] = [bound, {}, {}]
         mine[1][sign] = found
     laid, flat, loops = found
     order = None if laid is None else steps if flat is None else tuple(steps[i] for i in flat)
     return PrePass(tuple(signals), steps, laid, order, loops)
+
+
+def problem_map(run):
+    """the access map of a run's system as a networkx graph (`Problem.map`), from its arrangement map
+    (`arrangement_map`) and its pre pass. A node per context (a getter, procedure or declaration of
+    one of its objects) and per address, each named by its path (``"comp.x"``; the system's own by
+    its name): a getter's node is its property's address. Edges, `kind`: ``reads`` (an address ->
+    what reads it with its own row), ``writes`` (a context -> what it writes), ``feeds`` (a context
+    of the pre pass -> one that reads what it writes); what an address influences is what it reaches.
+    A node has its `kind` (field, slot, property, signal, procedure, unknown...) and `cls` (its
+    object's class); a function the rule cannot follow has its `refused` reason; a context of a pre
+    pass laid out in blocks has its `block` (the place of its block in the pass's order) and `loop`."""
+    import networkx as nx
+    from engforge.problem.graph import MEMBERS
+
+    amap = arrangement_map(run.system, run.plan)
+    paths = graph.paths(run.system)
+    M = nx.DiGraph()
+
+    def label(obj, name):
+        at = paths.get(id(obj))
+        return f"{at}.{name}" if at else name
+
+    def address(g):
+        u, name = graph.address(g)
+        obj = graph.instance(u)
+        node = label(obj, name)
+        if node not in M:
+            try:
+                kind = "members" if name == MEMBERS else access._link(type(obj), name)[0]
+            except access._Refused:
+                kind = "unknown"
+            M.add_node(node, kind=kind, cls=type(obj).__name__)
+        return node
+
+    for obj, name in amap.contexts:
+        node = label(obj, name)
+        decl = graph.G.nodes.get(("decl", type(obj), name))
+        M.add_node(node, kind=decl["kind"] if decl is not None else "property", cls=type(obj).__name__)
+        direct = amap.direct(obj, name)
+        if isinstance(direct, access.Refusal):
+            M.nodes[node]["refused"] = direct.reason
+            continue
+        for g in direct:
+            read = address(g)
+            if read != node:
+                M.add_edge(read, node, kind="reads")
+        for g in amap.writes(obj, name):
+            M.add_edge(node, address(g), kind="writes")
+    pre = run.plan._pre_pass
+    if pre is not None and pre._laid is not None:
+        names = [label(*_context_of(step)) for step in pre.steps]
+        for k, (members, loop) in enumerate(pre._laid):
+            for i in members:
+                M.nodes[names[i]]["block"], M.nodes[names[i]]["loop"] = k, loop
+        rows = [_row_of_step(step, *_context_of(step), amap) for step in pre.steps]
+        for i, ri in enumerate(rows):
+            for j, rj in enumerate(rows):
+                if ri and rj and i != j and ri[1] & rj[0]:
+                    M.add_edge(names[i], names[j], kind="feeds")
+    return M
 
 
 def _rate_plan(run, intl_refs) -> tuple:
@@ -658,6 +739,8 @@ class Plan:
         self._var_alias = {}
         self._bound = {}  # {target address: signal name} written from a property in the pre phase
         self._pre_pass = None  # the pre pass laid out by the build (`_lay_out_pre_pass`, `PrePass`)
+        self._kept = (None, None, None)  # (system, key, binding) the build kept (`arrangement_map`)
+        self._tally = None  # with tally="blocks", the tally's generation its rows were read at
         self._rate_plan = None  # a march's rates laid out for its build and states (`_rate_plan`)
         self._writes_checked = None  # the build (and kind) `_check_signal_writes` last passed
         self._constraint_labels = []  # what each of its constraints is, as a message names it
@@ -804,6 +887,14 @@ def compile(run, force=False) -> bool:
 
     # Problem Variable Definitions: an unknown on any name of a signal class is its root
     sesh.plan._aliases = _signal_classes(sesh)
+    tally = getattr(sesh, "tally", None)
+    if tally not in (None, "blocks"):
+        raise IllegalArgument(
+            f"tally={tally!r}: a function the rule refuses may order the pre pass by its tallied row "
+            f'(the counts mapping mode keeps), written tally="blocks"; nothing else reads the tally'
+        )
+    sesh.plan._kept = (sesh.system, key, bound)
+    sesh.plan._tally = graph.tally_generation if tally == "blocks" else None
     sesh.plan._pre_pass = _lay_out_pre_pass(sesh, key, bound)
     _leave_unknowns_around(sesh)
     sesh.plan.Xref = _condensed_vars(sesh)

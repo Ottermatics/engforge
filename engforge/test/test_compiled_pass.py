@@ -10,7 +10,7 @@ from unittest import mock
 
 import attrs
 
-from engforge.access import mapping
+from engforge.access import mapping, tally as the_tally
 from engforge.problem import settle
 from engforge.problem.compiled import Plan
 from engforge.problem import Scope
@@ -101,6 +101,7 @@ class TestCompiledPass(unittest.TestCase):
             self.assertEqual(out[0], out[1], combos)  # bit for bit
 
     def test_a_mapped_pass_reads_no_signal_table_either(self):
+        the_tally.clear()
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
         with Scope(s, {"combos": "design"}, root=True) as pb:
             with mapping() as tally:

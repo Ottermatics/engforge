@@ -45,7 +45,8 @@ def _row_at_fault(run, entries, changes) -> str:
     write it, the statements (``reads=`` / ``writes=``) on their rows and those of the pass's
     procedures that state what they write, and how to find the read or write a row misses"""
     contexts = run.root.plan._pre_pass.contexts
-    rows = [compiled._row_of_step(step, obj, name) for _, obj, name, step in contexts]
+    amap = compiled.arrangement_map(run.root.system, run.root.plan)
+    rows = [compiled._row_of_step(step, obj, name, amap) for _, obj, name, step in contexts]
     moved, writers = [], []
     for key, _was, _now in changes[:6]:
         g = graph._gids.get(key)

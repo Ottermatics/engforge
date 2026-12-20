@@ -15,7 +15,7 @@ import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge import configuration
-from engforge.access import mapping
+from engforge.access import mapping, tally as the_tally
 from engforge.configuration import plain_fields
 from engforge.problem import settle
 from engforge.problem import Scope
@@ -232,6 +232,7 @@ class TestEngineWrites(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_a_mapped_run_counts_the_writes_against_the_code_running(self):
+        the_tally.clear()
         rig = Rig(g=Gauge())
         with mapping() as tally:
             rig.solve(combos="fit")()

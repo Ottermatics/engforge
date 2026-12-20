@@ -35,7 +35,7 @@ def cell(module, source, **names):
 def names(cls, decl, role):
     """the attributes the declaration `decl` of `cls` names in the role `role`"""
     node = ("decl", cls, decl)
-    return [v[-1] for _, v, k in graph.G.out_edges(node, keys=True) if k == role]
+    return [v[-1] for _, v, k in graph.G.out_edges(node, keys=True) if k[0] == role]
 
 
 MODEL = """
@@ -740,9 +740,12 @@ class TestClassLayer(unittest.TestCase):
         return [v for _, v, k in self.G.out_edges(node, keys=True) if k == key]
 
     def names(self, decl):
-        """(role, owner class, attribute) of every path the declaration names"""
+        """(role, owner class, attribute) of every path the declaration names (its names edges)"""
         node = ("decl", PumpLoop, decl)
-        return {(k, v[1].__name__, v[2]) for _, v, k in self.G.out_edges(node, keys=True) if v[0] == "attr"}
+        return {
+            (k[0], v[1].__name__, v[2]) for _, v, k in self.G.out_edges(node, keys=True)
+            if v[0] == "attr" and k[0] not in ("reads", "writes")
+        }
 
     def test_a_class_and_its_attributes(self):
         G = self.G
@@ -774,22 +777,22 @@ class TestClassLayer(unittest.TestCase):
         self.assertEqual(self.names("s"), {("signal target", "Impeller", "dP"), source})
         self.assertEqual(self.names("fan"), {("signal target", "Impeller", "dP"), source})
         fan = self.G.get_edge_data(("decl", PumpLoop, "fan"), ("attr", Impeller, "dP"))
-        self.assertEqual((fan["signal target"]["path"], fan["signal target"]["fan"]), ("bank.dP", True))
+        self.assertEqual(fan[("signal target", "bank.dP")]["fan"], True)
         self.assertEqual(self.names("v"), {("unknown", "Impeller", "w")})
         self.assertEqual(self.names("e"), {("lhs", "Impeller", "head")})  # the rhs is a number
         self.assertEqual(
             self.names("hi"), {("integrated state", "PumpLoop", "h"), ("rate", "Impeller", "head")}
         )
-        self.assertEqual(self.names("always"), set())  # a procedure's reads are not inferred
-        unknown = self.G.get_edge_data(("decl", PumpLoop, "v"), ("attr", Impeller, "w"))["unknown"]
+        self.assertEqual(self.names("always"), set())  # a procedure names no path: its row is its access edges
+        unknown = self.G.get_edge_data(("decl", PumpLoop, "v"), ("attr", Impeller, "w"))[("unknown", "pump.w")]
         self.assertEqual((unknown["path"], unknown["rest"]), ("pump.w", ""))  # decided to the end
 
     def test_a_path_the_classes_cannot_decide_names_the_slot_it_goes_through(self):
         graph.verify(Wall(side=Hot()))  # Wall.side accepts any component; only some have a T
-        edge = self.G.get_edge_data(("decl", Wall, "s"), ("attr", Wall, "side"))["signal target"]
+        edge = self.G.get_edge_data(("decl", Wall, "s"), ("attr", Wall, "side"))[("signal target", "side.T")]
         self.assertEqual((edge["path"], edge["rest"]), ("side.T", "T"))  # was: no edge at all
         graph.verify(Header(legs=Legs(component_type=Leg)))  # members' class given per instance
-        edge = self.G.get_edge_data(("decl", Header, "s"), ("attr", Header, "legs"))["signal target"]
+        edge = self.G.get_edge_data(("decl", Header, "s"), ("attr", Header, "legs"))[("signal target", "legs.dP")]
         self.assertEqual((edge["path"], edge["rest"], edge["fan"]), ("legs.dP", "dP", True))
 
     def test_a_path_through_collections_of_collections_reaches_the_attribute(self):
@@ -806,7 +809,7 @@ class TestClassLayer(unittest.TestCase):
         try:
             graph.verify(Plant2(rows=Rows()))
             edge = self.G.get_edge_data(("decl", Plant2, "s"), ("attr", Impeller, "dP"))
-            self.assertEqual((edge["signal target"]["rest"], edge["signal target"]["fan"]), ("", True))
+            self.assertEqual((edge[("signal target", "rows.dP")]["rest"], edge[("signal target", "rows.dP")]["fan"]), ("", True))
         finally:
             forget(Rows, Plant2)
 
@@ -942,7 +945,7 @@ class TestClassLayer(unittest.TestCase):
             gc.collect()  # those instances go: only Keeps keeps the old class in the map
             new = cell("cell_piece", PIECE)["Piece"]  # replaces old in the registry; Keeps accepts old
             self.assertTrue(self.G.nodes[old]["superseded"])
-            self.assertTrue(self.G.has_edge(("decl", Keeps, "v"), ("attr", old, "x"), key="unknown"))
+            self.assertTrue(self.G.has_edge(("decl", Keeps, "v"), ("attr", old, "x"), key=("unknown", "piece.x")))
             forget(Keeps)
             self.assertNotIn(old, self.G)  # gone with the last class that accepted it
         finally:

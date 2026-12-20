@@ -842,6 +842,7 @@ class TestTheSettleInBlocks(unittest.TestCase):
         self.assertEqual(counted.passes, (5, 2))
 
     def test_a_mapped_run_takes_the_same_blocks(self):
+        access.tally.clear()
         with Counted() as plain:
             unmapped = OutOfOrder().eval(a=[5.0])().dataframe["c"].tolist()
         with Counted() as mapped, mapping() as tally:

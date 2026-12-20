@@ -60,6 +60,7 @@ RUN_OPTIONS = frozenset(
         "run_config",
         "settle_tol",
         "record_rows",
+        "tally",
     )
 )
 

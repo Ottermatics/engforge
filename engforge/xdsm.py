@@ -181,11 +181,13 @@ def _row_edges(system, paths, procedures, node, edge):
     """what the access rows say and the declarations do not draw: a selected procedure's own reads
     and writes, a getter's and an integrator's own reads (a property it reads is drawn by its name),
     from or to the component that holds the attribute (`paths`: id(component) -> its path). An edge
-    inside one component is not drawn, nor anything of a function the rule cannot follow."""
-    from engforge.access import Refusal, addresses, contexts_of, row_of, written
+    inside one component is not drawn, nor anything of a function the rule cannot follow. The rows
+    are the system's arrangement map's (`access.ArrangementMap`): each one's own (`direct`)."""
+    from engforge.access import ArrangementMap, Refusal, contexts_of
     from engforge.problem.graph import graph
 
     selected = set(procedures)
+    amap = ArrangementMap(system)
     for _, comp in graph.walk(system):
         where = paths.get(id(comp))
         if where is None:
@@ -198,10 +200,11 @@ def _row_edges(system, paths, procedures, node, edge):
                 continue
             if not procedure and name not in sch.properties and name not in sch.integrators:
                 continue  # signals, equations, unknowns: drawn from the declarations
-            if isinstance(row_of(type(comp), name), Refusal):
+            direct = amap.direct(comp, name)
+            if isinstance(direct, Refusal):
                 continue
             code = (lambda: _proc_id(full)) if procedure else (lambda: node(where))
-            for gids, reads in ((addresses(comp, name, through=False), True), (written(comp, name), False)):
+            for gids, reads in ((direct, True), (amap.writes(comp, name), False)):
                 for g in gids:
                     address = graph.address(g)
                     obj = graph.instance(address[0]) if address is not None else None

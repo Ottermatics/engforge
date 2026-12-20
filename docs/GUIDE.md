@@ -927,9 +927,14 @@ objective and an integrator's rate are read. Anything else is refused (a `Refusa
 line, and the decorator that states the row), for example `component` (a path ends at a component),
 `container` (at a list, dict or array field), `method-call`, `computed`, `getter-writes`.
 `reach(cls, name)` takes a row through the rows of the properties it reads. `addresses(obj, name)`
-resolves it on live objects into the graph's ids (which component a slot holds is read too), and
-`AccessMap(root)` holds the reads `R` and the writes `W` of every getter, procedure and declaration
-under `root` as sparse matrices (`readers(gid)`, `writers(gid)`; the refused ones in `refused`).
+resolves it on live objects into the graph's ids (which component a slot holds is read too).
+`ArrangementMap(root)` resolves the rows the graph holds for every getter, procedure and declaration
+under `root` at once (the objects of a class together, with numpy): what each reads with its own row
+(`R`, `direct(obj, name)`), writes (`W`, `writes(obj, name)`) and reads through every property it
+reads (its influence, `Rstar` = R (I - G)^-1, where G says what each property's getter reads:
+`reads(obj, name)`); `readers(gid)`, `writers(gid)`, and the contexts whose influence the rule cannot
+follow in `refused`. A problem keeps one with each binding it keeps (the same objects held the same
+way): the layout of its pre pass and the check of what a reverting child put back read it.
 
 **Statements.** A statement on the decorator is the row, in place of what the rule reads off the
 source: `reads=` on a getter, `reads=` and `writes=` on a procedure (with one of the two stated, the
@@ -955,10 +960,23 @@ raises; read by a problem's answer while an input a reverting child was given is
 the run and asks for `reads=`. Where a filter turns warnings into errors, every such start raises
 until the functions are stated or the warning is filtered.
 
+**In the graph.** The first problem on an object of a class draws the class's rows into the problem
+graph (`engforge.problem.graph.graph.G`), as the static map: from each getter's property node
+`("attr", cls, name)` and each procedure's declaration node `("decl", cls, name)`, an edge keyed
+`("reads", path)` or `("writes", path)` to the attribute each path names (or to the first link the
+classes cannot decide, with the rest of the path as `rest`; a read of the clock to `("axis",
+"time")`), with `source` "rule" or "stated". A refused function carries its `Refusal` on its node
+(`refused`) and draws no edge. A declaration's paths are its names edges, keyed `(role, path)`
+(`source` "declared").
+
 **Mapping mode.** `with engforge.mapping() as tally:` runs the block with every getter, procedure, step
 code and signal counted as a context: what the model's own code reads (a field, through
-`__getattribute__` put on the model classes for the block only; a property) and writes, as the mean
-count per opening, with its calls and its total and own time: `tally.row(cls, name)`. A write of the
+`__getattribute__` put on the model classes for the block only; a property) and writes. There is one
+tally (`engforge.access.tally`, what the block yields), kept in the problem graph for the life of the
+process: each opening adds one to its function node's `openings` and one to the `hits` of the edge of
+each path it accessed (its static edge, or one the tally draws, `source` "tallied"), and every mapping
+block adds to the same counts. `tally.row(cls, name)` gives each path as the probability that an
+opening accessed it, with the calls and the total and own time; `tally.clear()` empties it. A write of the
 value a field already holds counts; a copy the engine skips because the value is already there, and
 a put-back, do not. `tally.disagreements()` lists what a context with a known row read or wrote
 outside it, and `tally.suggest(cls, name)` writes the statement a refused one needs, where the tally
@@ -967,6 +985,23 @@ outside the fields, or that reads a module's value. A member of a collection is 
 collection's path (`legs.dP`). A mapped run computes the same values, though a chain of getters
 reaches less than half as deep before Python's recursion limit; it is slow (a field read costs about
 twenty times what it does otherwise), and outside the block nothing is left. It does not nest.
+
+**The tally orders a pass.** A problem given `tally="blocks"` lays its pre pass out with the tallied
+row of each function the rule refuses: the paths its tallied edges have hits on, where the tally saw
+it access something, sees all it reads (as `suggest` says) and its source runs no verb (nothing hands
+the object to a call). The check in the declared order still runs, so a tallied row that misses a
+read costs passes, as a wrong row does. Without the option, or for a function the tally has not seen,
+the pass keeps the declared order where a row is not known. Nothing else reads the tally: a cached
+getter and the check of what a reverting child put back need a row the rule or a statement gives.
+
+**The problem's map.** `pb.map` is the access map of the problem's system as its run reads it, as a
+networkx graph, with the problem not run and the system left as it was: a node per getter, procedure,
+declaration and address, named by its path (`"comp.x"`; a getter's node is its property);
+edges `reads` (an address to what reads it with its own row), `writes` and `feeds` (a signal or
+procedure of the pre pass to one that reads what it writes), each with its `kind`. What an address
+influences is what it reaches (`networkx.descendants(pb.map, "comp.x")`). Each context of a pre pass
+laid out in blocks has its `block` (the place of its block in the pass's order) and `loop`; a
+function the rule cannot follow has its `refused` reason.
 
 ## Responses
 
@@ -1061,6 +1096,6 @@ from engforge.inputs import count_points
 from engforge.run_config import RunConfig
 from engforge.dims import Dim
 from engforge.problem.graph import graph
-from engforge.access import row_of, AccessMap, MapWarning
+from engforge.access import row_of, ArrangementMap, MapWarning
 from engforge.audit import audit, CacheAuditError
 ```

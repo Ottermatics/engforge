@@ -13,7 +13,9 @@ import attrs
 from engforge import configuration
 from engforge.expressions import split_top
 from engforge.problem import compiled
-from engforge.problem.compiled import _is_value_of, _names_nothing, _read_option, _step_code_term
+from engforge.problem.compiled import (
+    _is_value_of, _names_nothing, _read_option, _step_code_term, arrangement_map,
+)
 from engforge.problem.graph import graph
 from engforge.problem.options import IllegalArgument
 from engforge.results import RECORD_KEYS
@@ -186,15 +188,16 @@ def _prepare_watch(problem, root, inputs):
 
 def _watch(problem, root, marched=False, every=False):
     """``(the addresses this problem's answer reads -> what reads them, None or (the reader whose
-    row the map cannot follow, its Refusal))``, from the rows of its readers resolved on the
-    live objects (`engforge.access`), and through the selected signals and procedures of the
+    row the map cannot follow, its Refusal))``, from the rows of its readers on the run's
+    arrangement map (`compiled.arrangement_map`; an expression's resolved on the live objects),
+    and through the selected signals and procedures of the
     pre phase, and the integrators where a march runs (`marched`): what feeds a field the answer
     reads is read too. With `every`, through the selected signals and procedures of every phase
     (post signals, post procedures, step code: what the transient rule follows, a field any of
     them writes from a state holding a value over time). Code the map cannot follow is not known
     only where it may feed what the answer reads (`_close`). Once per structure; None where the
     problem reads no answer."""
-    from engforge.access import Refusal, addresses, expression_addresses
+    from engforge.access import Refusal, expression_addresses
 
     at = (graph.generation, graph.structure)
     memo = problem.__dict__.setdefault("_watching", {})
@@ -204,17 +207,18 @@ def _watch(problem, root, marched=False, every=False):
     readers = _readers(problem, root)
     found = None
     if readers:
+        amap = arrangement_map(problem.system, root.plan)
         reads, unknown = {}, None
         for label, kind, what in readers:
             if kind == "addr":
                 reads.setdefault(what, label)
                 continue
-            got = expression_addresses(problem.system, what) if kind == "call" else addresses(*what)
+            got = expression_addresses(problem.system, what) if kind == "call" else _reads(amap, *what)
             if isinstance(got, Refusal):
                 unknown = unknown or (label, got, None)
                 continue
             _note(reads, got, label)
-        fed = _close(reads, _feeders(root.plan, problem.system, every, marched))
+        fed = _close(reads, _feeders(root.plan, problem.system, every, marched), amap)
         found = (reads, unknown or fed)
     memo[(marched, every)] = (at, found)
     return found
@@ -763,20 +767,36 @@ def _feeders(plan, system, every, marched) -> list:
     return feeders
 
 
-def _close(reads, feeders):
-    """grow `reads` (address -> what reads it) through `feeders` (`_feeders`) to the fixed point: what
-    feeds an address read is read too. Returns ``(the feeder's label, its Refusal, the address read
-    it writes or None)`` for the first of the pre phase the map cannot follow that may feed what is
-    read (one whose writes reach it, or whose writes are not known, where anything is read), else
+def _reads(amap, owner, name):
+    """what `name` of `owner` reads through every property, from the arrangement map `amap`; resolved
+    alone (`addresses`) for an object outside it"""
+    from engforge.access import addresses
+
+    try:
+        return amap.reads(owner, name)
+    except KeyError:
+        return addresses(owner, name)
+
+
+def _close(reads, feeders, amap):
+    """grow `reads` (address -> what reads it) through `feeders` (`_feeders`, their rows from the
+    arrangement map `amap`) to the fixed point: what feeds an address read is read too. Returns
+    ``(the feeder's label, its Refusal, the address read it writes or None)`` for the first of the
+    pre phase the map cannot follow that may feed what is read (one whose writes reach it, or whose
+    writes are not known, where anything is read), else
     None. Code of the other phases the map cannot follow is not followed (step code that reads a
     table to give its runs is no reader), and nothing feeds a problem that reads no address of the
     system"""
-    from engforge.access import Refusal, addresses, written
+    from engforge.access import Refusal, written
 
     fed, unfollowed = [], []
     for label, owner, name, pre in feeders:
         try:
-            r, w = addresses(owner, name), written(owner, name)
+            r = _reads(amap, owner, name)
+            try:
+                w = amap.writes(owner, name)
+            except KeyError:
+                w = written(owner, name)
         except KeyError:
             continue
         if not isinstance(w, Refusal):
@@ -838,7 +858,7 @@ def _state_fed(system, plan, text, own=(), marched=None):
         return got
     reads = {}
     _note(reads, got, text)
-    unknown = _close(reads, _feeders(plan, system, True, False))
+    unknown = _close(reads, _feeders(plan, system, True, False), arrangement_map(system, plan))
     for a in reads:
         if a in states and a not in own:
             return states[a]
