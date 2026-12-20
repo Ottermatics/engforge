@@ -414,7 +414,7 @@ class CellList(ComponentIterator):
 class Bag(System):
     items: CellList = Slot.define_iterator(CellList, wide=True)
 
-    @system_property(cache=True)
+    @system_property(cache=True, reads=["items.T"])  # (a sum over the members: stated)
     def total(self) -> float:
         return sum(c.T for c in self.items.data)
 
@@ -625,23 +625,16 @@ class TestLifecycle(unittest.TestCase):
             forget(ns["Loop"], ns["Pump"])
 
 
-def _kinds(m) -> dict:
-    """dotted path -> kind of the attribute nodes of a map"""
-    return {d["path"]: d["kind"] for _, d in m.nodes(data=True) if d["kind"] in ("field", "property")}
-
-
-class TestMap(unittest.TestCase):
+class TestWalk(unittest.TestCase):
     def test_each_component_once_by_its_first_path(self):
         a, b = Cell(), Cell()
         a.nbr, b.nbr = b, a  # slots that point back
-        self.assertEqual(sorted(_kinds(graph.map(a))), ["T", "name", "nbr.T", "nbr.name"])
+        self.assertEqual([prefix for prefix, comp in graph.walk(a)], ["", "nbr."])
 
     def test_collection_members_by_key(self):
         h = Header(legs=Legs(component_type=Leg))
         h.legs["a"] = Leg()
-        names = _kinds(graph.map(h))
-        self.assertEqual(names["legs.a.dP"], "field")
-        self.assertEqual(names["dP"], "field")
+        self.assertEqual(graph.paths(h)[id(h.legs["a"])], "legs.a")
 
     def test_a_walk_names_each_object_by_its_shortest_path(self):
         a, b = Cell(), Cell()

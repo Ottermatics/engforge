@@ -14,6 +14,7 @@ from engforge.solver import SolverMixin
 
 MODULES = {
     "_testing_components",
+    "access",
     "attr_dynamics",
     "attr_signals",
     "attr_slots",
@@ -32,9 +33,7 @@ MODULES = {
     "expressions",
     "fields",
     "inputs",
-    "inspection",
     "logging",
-    "observation",
     "problem_context",
     "problem_graph",
     "properties",
@@ -87,18 +86,26 @@ class TestCoreSurface(unittest.TestCase):
 
     def test_a_result_has_these_public_names(self):
         self.assertEqual(
-            public(Result), {"add_exporter", "dataframe", "map", "new_case", "numeric_rows", "save", "units"}
+            public(Result), {"add_exporter", "dataframe", "new_case", "numeric_rows", "save", "units"}
         )
 
-    def test_the_map_is_asked_for_by_root_problem_and_stance(self):
-        self.assertEqual(list(inspect.signature(ProblemGraph.map).parameters), ["self", "root", "problem", "stance"])
+    def test_the_graph_keeps_no_map_of_its_own_the_rows_are_the_map(self):
+        from engforge import access
+
+        from engforge.problem_graph import graph
+
+        for name in ("map", "observe", "report", "inspection", "observe_read", "_map_facts", "_map_problem"):
+            self.assertFalse(hasattr(ProblemGraph, name), name)
+        self.assertFalse(hasattr(graph, "_observations"))
+        self.assertFalse(hasattr(graph.schema(ProblemGraph), "_inspected"))
+        self.assertTrue(issubclass(access.MapWarning, UserWarning))
 
     def test_the_settle_is_governed_by_these_constants(self):
         names = {n for n in vars(problem_context) if n.startswith(("SETTLE_", "DITHER_")) or n == "MAX_PASSES"}
-        self.assertEqual(
-            names,
-            {"MAX_PASSES", "SETTLE_PASSES", "SETTLE_STALL", "SETTLE_BLOWUP", "SETTLE_PERIOD", "SETTLE_JOINT", "DITHER_REL"},
-        )
+        self.assertEqual(names, {"MAX_PASSES", "SETTLE_PASSES"})
+        # (a loop rests, or comes within the tolerance a verb states: every verb takes it)
+        self.assertIn("settle_tol", problem_context.ROOT_OPTIONS)
+        self.assertNotIn("settle_tol", problem_context.SOLVER_ONLY)
 
     def test_the_engine_has_no_switch_but_its_checks(self):
         def switches(module) -> set:
@@ -138,7 +145,11 @@ class TestCoreSurface(unittest.TestCase):
         self.assertNotIn("dataframe", configuration.PROTECTED_NAMES)
 
     def test_a_verb_takes_these_options(self):
-        self.assertEqual(set(problem_context.VERB_OPTIONS["eval"]), {"carry", "sequence", "inputs", "observe"})
+        self.assertEqual(set(problem_context.VERB_OPTIONS["eval"]), {"carry", "sequence", "inputs"})
+        self.assertIn("observe", problem_context.REMOVED_OPTIONS)  # (engforge.mapping() maps a run)
+        for verb in ("eval", "solve", "search", "simulate"):
+            self.assertNotIn("observe", inspect.signature(getattr(SolverMixin, verb)).parameters, verb)
+        self.assertNotIn("observe", inspect.signature(Problem.__init__).parameters)
         self.assertEqual(
             set(problem_context.SELECTION_OPTIONS),
             {"combos", "ign_combos", "only_combos", "activate", "deactivate", "only_active"},

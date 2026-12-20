@@ -168,11 +168,11 @@ def meta(title, desc=None, **kwargs):
 
 # Change tracking: one sink for every change to a forge object. The problem graph routes it to the
 # open problems the object is part of (engforge.problem_graph.graph); each problem owns its change
-# logs, its scope and its stamps.
+# logs and its scope.
 _MISSING = object()
 _SCALARS = (int, float, str)
-#: a run is observed (graph.observe() keeps it in step with graph.observing): the write hook's one
-#: test while it is off, a module name rather than an attribute of the graph
+#: a run is mapped (engforge.access.mapping keeps it in step with graph.observing): the write
+#: hook's one test while it is off, a module name rather than an attribute of the graph
 _observing = False
 # resolved on first use: these modules import this one
 _TabulationMixin = None
@@ -203,9 +203,9 @@ class ChangeLog(dict):
 
 def property_changed(instance, variable, value):
     """attrs on_setattr hook, the one place a field write is seen. An unchanged value returns at
-    once; a change goes to `record_change`. While observation is on (`graph.observe()`) the write is
-    recorded against the running code — same-value writes included, which `record_change` never
-    sees. Behaviour is identical when observation is off (one bool check)."""
+    once; a change goes to `record_change`. While mapping (`engforge.mapping`) the write is
+    counted against the running code — same-value writes included, which `record_change` never
+    sees. Behaviour is identical when not mapping (one bool check)."""
     if not isinstance(instance, _TabulationMixin or _late_imports()):
         return value
 
@@ -217,17 +217,17 @@ def property_changed(instance, variable, value):
         try:
             if value == cur or (value != value and cur != cur):  # unchanged; NaN to NaN too
                 if _observing:
-                    graph.observe_write(instance, name, False)
+                    graph.observe_write(instance, name)
                 return value
         except (ValueError, TypeError):
             pass  # the field holds an array: not a scalar comparison
     elif value is cur and (value is None or isinstance(value, Configuration)):
         if _observing:  # the same component (or None) assigned again
-            graph.observe_write(instance, name, False)
+            graph.observe_write(instance, name)
         return value
 
     if _observing:
-        graph.observe_write(instance, name, True)
+        graph.observe_write(instance, name)
     record_change(instance, name, cur, value)
     return value
 
@@ -259,16 +259,15 @@ def plain_fields(cls) -> frozenset:
 
 def _in_dict(cls, name) -> bool:
     """the field is kept in the instance's __dict__: no data descriptor of the class (a slot of a
-    slotted class, a property) stands in its place; a tripwire armed on it (or on a base class)
-    keeps it there"""
+    slotted class, a property) stands in its place"""
     found = getattr(cls, name, None)
-    return found is None or isinstance(found, _Tripwire) or not hasattr(type(found), "__set__")
+    return found is None or not hasattr(type(found), "__set__")
 
 
 def engine_write(instance, name, value):
     """a write the engine makes -- an unknown scattered, a field copied by a signal, a value put
     back -- to a plain field (`plain_fields`): what attrs' __setattr__ and the change hook do,
-    without their dispatch. While observing it goes through setattr, so the write is recorded
+    without their dispatch. While mapping it goes through setattr, so the write is counted
     against the code running."""
     if _observing:
         setattr(instance, name, value)
@@ -296,94 +295,6 @@ def engine_write(instance, name, value):
     d[name] = value
 
 
-# The tripwire: a field a reverting child wrote an input to, that the answer of the problem around
-# it reads (by the problem map: a read it follows, or one it assumes), stands armed from the child's
-# put-back to the end of the step (problem_context: Problem._prepare_watch,
-# ProblemExec._watch_after). Read while that problem reads its answer (its objective, equations and
-# limits: `answering`), it stops the run, unless the problem wrote the field itself since: its own
-# open logs hold it (the step's own writes, and a kept child's, are handed to them; a reverting
-# child's are put back). A write of the value the field already holds is no write (nothing is
-# logged): it does not make the value the problem's own, and the run stops (the ways out stand:
-# revert=False on the child, or read its value by name).
-_ABSENT = object()
-_wires = {}  # (class, field name) -> the _Tripwire standing in the class for the field
-_answering = None  # the problem (its context) reading its answer now
-
-
-class _Tripwire:
-    """a data descriptor that stands in a class for one of its fields while instances of it are
-    armed: it reads and writes the instance's __dict__ as the field does, and raises on a read of
-    an armed instance while the problem that armed it reads its answer, unless that problem wrote
-    the field itself (its open logs hold it)"""
-
-    __slots__ = ("name", "armed", "had")
-
-    def __init__(self, name, had):
-        self.name, self.had = name, had
-        self.armed = {}  # (id(instance), id(problem)) -> (instance, the problem that armed it, what stops)
-
-    def __get__(self, inst, owner=None):
-        if inst is None:
-            return self
-        if _answering is not None:
-            found = self.armed.get((id(inst), id(_answering)))
-            if found is not None and found[0] is inst and found[1] is _answering:
-                key = (inst.__dict__.get("_uid"), self.name)
-                if not any(key in log for log in (_answering._logs or ())):
-                    from engforge.problem_context import IllegalArgument
-
-                    raise IllegalArgument(found[2])
-                unread = getattr(_answering, "_armed_keys", None)
-                if unread:
-                    unread.discard(key)  # (read, and the problem's own: nothing to warn of)
-        try:
-            return inst.__dict__[self.name]
-        except KeyError:
-            raise AttributeError(self.name) from None
-
-    def __set__(self, inst, value):
-        inst.__dict__[self.name] = value
-
-
-def arm(obj, name, owner, message) -> bool:
-    """arm the field `name` of `obj` for the problem `owner`, to stop with `message` if read while
-    it reads its answer and not written by it since; False where a slot or a property holds the
-    field (not armed)"""
-    cls = type(obj)
-    wire = _wires.get((cls, name))
-    if wire is None:
-        had = cls.__dict__.get(name, _ABSENT)
-        if had is not _ABSENT and hasattr(type(had), "__set__"):
-            return False
-        if not _in_dict(cls, name):
-            return False
-        wire = _wires[(cls, name)] = _Tripwire(name, had)
-        setattr(cls, name, wire)
-    wire.armed[(id(obj), id(owner))] = (obj, owner, message)
-    return True
-
-
-def disarm(owner):
-    """let go of what the problem `owner` armed; a class keeps no tripwire with nothing armed"""
-    for key, wire in list(_wires.items()):
-        for k in [k for k, v in wire.armed.items() if v[1] is owner]:
-            del wire.armed[k]
-        if not wire.armed:
-            del _wires[key]
-            cls, name = key
-            if wire.had is _ABSENT:
-                delattr(cls, name)
-            else:
-                setattr(cls, name, wire.had)
-
-
-def answering(problem):
-    """the problem (its context) that reads its answer from now on, or None; returns the one before"""
-    global _answering
-    was, _answering = _answering, problem
-    return was
-
-
 def record_change(instance, name, cur, value=_MISSING):
     """the single sink for a change of `instance.name` from `cur` to `value`: a change of what it
     holds is a structure event, the old value is logged by the innermost open problem `instance`
@@ -398,7 +309,7 @@ def record_change(instance, name, cur, value=_MISSING):
         structure_changed(instance)
 
     if cur is not _MISSING:
-        graph.written(instance, name, cur)  # logged by the innermost problem, stamped by every one
+        graph.written(instance, name, cur)  # (logged by the innermost problem holding it)
     else:
         graph.written(instance, name)
 
@@ -478,8 +389,8 @@ def _put_back(todo, logged: bool):
     error = None
     was = graph.restoring
     graph.restoring = was or not logged
-    # observed, a put-back is marked: written as ordinary writes (`logged`) it is still no write of
-    # the model, and is not recorded
+    # while mapping, a put-back is marked: written as ordinary writes (`logged`) it is still no
+    # write of the model, and is not counted
     mark = graph.push_mark("revert", None) if graph.observing else None
     try:
         pending = todo[::-1]
@@ -794,7 +705,7 @@ class Configuration(AttributedBaseMixin):
         mutating non-attrs internal state (attrs field writes do this automatically via
         on_setattr)."""
         if _observing:
-            graph.observe_write(self, None, True)  # an object-level write: no single field
+            graph.observe_write(self, None)  # an object-level write: no single field
         graph.written(self)
 
     # Our Special Init Methodology

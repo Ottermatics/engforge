@@ -1,6 +1,6 @@
 """The address registry: the problem graph gives every forge object a uid (a small int, counted, never
-used again in the process) and every (object, name) a gid; a Ref's address is (uid, key), the key of
-the object's node in the problem map. An address outlives nothing: once its object is collected, a
+used again in the process) and every (object, name) a gid; a Ref's address is (uid, key), the
+address the graph numbers (graph.gid). An address outlives nothing: once its object is collected, a
 new object never answers to it, though Python may give the new object the same id()."""
 
 import copy
@@ -81,9 +81,8 @@ class TestRefAddress(unittest.TestCase):
         self.assertEqual(Ref(h, "x").address, (graph.uid(h), "x"))
         self.assertEqual(Ref(h.leaf, "y").address, (graph.uid(h.leaf), "y"))
         self.assertEqual(graph.ref(h, "x").address, (graph.uid(h), "x"))
-        m = graph.map(h)
-        self.assertIn(Ref(h, "x").address, m)
-        self.assertIn(Ref(h.leaf, "y").address, m)
+        self.assertEqual(graph.address(graph.gid(h, "x")), Ref(h, "x").address)
+        self.assertEqual(graph.address(graph.gid(h.leaf, "y")), Ref(h.leaf, "y").address)
 
     def test_refs_made_apart_agree_and_differ_by_object(self):
         h = Holder(leaf=Leaf())

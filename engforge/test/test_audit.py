@@ -15,6 +15,22 @@ from engforge.properties import system_property, CACHE_AUDIT
 from engforge.audit import audit, CacheAuditError, auditing
 
 
+def chain(n, decorator):
+    """a class whose getters read each other n deep: p_i = p_(i-1) + 1 (a cached one states what it
+    reads: code made by exec has no source the rule could read)"""
+
+    def deco(reads):
+        return f"{decorator[:-1]}, reads=[{reads!r}])" if "cache=True" in decorator else decorator
+
+    lines = ["class Chain(System):", "    x: float = field(default=0.0)",
+             f"    @{deco('x')}", "    def p0(self) -> float:", "        return self.x"]
+    for i in range(1, n):
+        lines += [f"    @{deco(f'p{i - 1}')}", f"    def p{i}(self) -> float:", f"        return self.p{i - 1} + 1.0"]
+    ns = {"System": System, "field": field, "system_property": system_property}
+    exec("\n".join(lines), ns)
+    return forge(ns["Chain"])
+
+
 @forge
 class Far(Component):
     x: float = field(default=1.0)
@@ -22,13 +38,13 @@ class Far(Component):
 
 @forge
 class Sibling(System):
-    """a cached getter that reads a component held as a plain attribute, not a slot: nothing tells
-    the cache when that component changes (the stale read the cache rule cannot see)"""
+    """a cached getter that reads a component kept outside its fields, with a statement that misses
+    it: nothing tells the cache when that component changes (a stale read only the audit sees)"""
 
     z: float = field(default=3.0)
     out: float = field(default=0.0)
 
-    @system_property(cache=True)
+    @system_property(cache=True, reads=["z"])  # (what it states, not what it reads)
     def through(self) -> float:
         return self.__dict__["_far"].x * 2.0
 
@@ -52,7 +68,7 @@ class Writes(System):
     x: float = field(default=2.0)
     log: float = field(default=0.0)
 
-    @system_property(cache=True)
+    @system_property(cache=True, reads=["x"])  # (stated: the rule refuses a getter that writes)
     def twice(self) -> float:
         self.log = self.x  # a getter that writes
         return 2.0 * self.x
@@ -106,7 +122,7 @@ class TestAudit(unittest.TestCase):
     def test_audit_outside_a_problem_raises_at_once(self):
         s = sibling()
         audit(True)
-        s.through  # cached at x = 1 (outside a problem every write anywhere moves the stamp)
+        s.through  # cached at x = 1
         self.assertEqual(s.through, 2.0)  # a hit, recomputed and the same
 
     def test_audit_writing_getter_same_numbers(self):
@@ -148,7 +164,7 @@ class TestAudit(unittest.TestCase):
             def curve(self) -> object:
                 return interp1d([0.0, 1.0, 2.0], [0.0, self.a, 4.0 * self.a])
 
-            @system_property(cache=True, save=False)
+            @system_property(cache=True, save=False, reads=["a"])  # (a closure: stated)
             def fn(self) -> object:
                 return lambda t: self.a * t
 
@@ -191,7 +207,7 @@ class TestAudit(unittest.TestCase):
     def test_the_audit_adds_no_frame_to_a_plain_read(self):
         # a chain of 400 plain getters reads as deep with the audit on as with it off
         code = (
-            "from engforge.test.test_observation import chain; "
+            "from engforge.test.test_audit import chain; "
             "C = chain(400, 'system_property'); print(getattr(C(), 'p399'))"
         )
         env = dict(os.environ, ENGFORGE_CACHE_AUDIT="1")

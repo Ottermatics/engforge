@@ -216,5 +216,86 @@ class TestSpool(unittest.TestCase):
         self.assertTrue(doc["optpb"].startswith("over N, W\n"))
 
 
+@forge
+class Twig(Component):
+    x: float = field(default=1.0)
+
+
+@forge
+class Trunk(System):
+    a: float = field(default=1.0)
+    b: float = field(default=0.0)
+    twig: Twig = Slot.define(Twig)
+    av = Solver.declare_var("a", combos="fit")
+    eq = Solver.con_eq("b", 3.0, combos="fit")
+
+    @system_property
+    def total(self) -> float:
+        return self.a + self.twig.x
+
+    @Solver.procedure(writes=["b"])
+    def set_b(self):
+        self.b = self.total * 2
+
+    @system_property
+    def odd(self) -> float:
+        return self.__dict__["a"]  # the rule cannot follow it: nothing is drawn for it
+
+
+@forge
+class Bough(Component):
+    x: float = field(default=1.0)
+    y: float = field(default=0.0)
+
+    @system_property
+    def odd(self) -> float:
+        return self.__dict__["x"]  # the rule cannot follow it
+
+
+@forge
+class Crown(System):
+    a: float = field(default=1.0)
+    t: Bough = Slot.define(Bough)
+    av = Solver.declare_var("a", combos="fit")
+    eq = Solver.con_eq("a", 2.0, combos="fit")
+
+    @system_property
+    def total(self) -> float:
+        return self.a + self.t.odd  # a known row that reads one the rule cannot follow
+
+    @Solver.procedure
+    def p(self):
+        self.t.y = self.t.x * 2.0 + self.t.odd
+
+
+class TestTheRows(unittest.TestCase):
+    """with ``map=True`` the diagram also draws what the access rows say and the declarations do
+    not: what a selected procedure reads and writes, and what a getter reads of another component"""
+
+    def test_without_the_rows_unchanged(self):
+        t = Trunk(twig=Twig())
+        self.assertEqual(json.dumps(t.xdsm(combos="fit")), json.dumps(t.xdsm(combos="fit", map=False)))
+
+    def test_the_rows_add_procedure_edges_and_getter_reads(self):
+        t = Trunk(twig=Twig())
+        names = lambda doc: {(e["from"], e["to"]) for e in doc["edges"]}
+        plain, mapped = t.xdsm(combos="fit"), t.xdsm(combos="fit", map=True)
+        self.assertTrue(names(plain) < names(mapped))
+        self.assertIn(("p_set_b", "system"), names(mapped))  # the procedure writes b on the system
+        self.assertIn(("c_twig", "system"), names(mapped))  # total (on the system) reads twig.x
+        self.assertNotIn("odd", json.dumps(mapped))
+
+    def test_a_known_function_draws_its_own_edges_past_one_the_rule_cannot_follow(self):
+        c = Crown(t=Bough())
+        names = {(e["from"], e["to"]) for e in c.xdsm(combos="fit", map=True)["edges"]}
+        self.assertIn(("c_t", "system"), names)  # total reads t.odd
+        self.assertIn(("c_t", "p_p"), names)  # p reads t.x and t.odd
+        self.assertIn(("p_p", "c_t"), names)  # p writes t.y
+
+    def test_a_verb_option_removed_is_refused_by_the_diagram_too(self):
+        with self.assertRaises(IllegalArgument):
+            Trunk(twig=Twig()).xdsm(observe=True)
+
+
 if __name__ == "__main__":
     unittest.main()

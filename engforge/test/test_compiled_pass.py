@@ -1,13 +1,15 @@
 """A problem's pass of pre signals is laid out when it is built: in the order the signals are
 declared, each a copy of its class's root (a field copied from a field) or the signal itself (any
 other source). A pass then reads no signal table. It writes exactly what the loop over the table
-writes; while observed, or when the problem is built again in the middle of a pass, the loop runs."""
+writes; while mapping, or when the problem is built again in the middle of a pass, the loop runs."""
 
+import contextlib
 import unittest
 from unittest import mock
 
 import attrs
 
+from engforge.access import mapping
 from engforge.problem_context import ProblemExec
 from engforge.problem_graph import graph
 
@@ -65,14 +67,11 @@ class TestCompiledPass(unittest.TestCase):
             (network, "balance", ("dP", 7.5)),
         ):
             after = []
-            for observed in (False, True):  # (an observed pass runs the loop)
+            for mapped in (False, True):  # (a mapped pass runs the loop)
                 system = make()
                 with ProblemExec(system, {"combos": combos}, root=True) as pb:
                     setattr(system, *change)
-                    if observed:
-                        with graph.observe():
-                            pb.apply_pre_signals()
-                    else:
+                    with mapping() if mapped else contextlib.nullcontext():
                         pb.apply_pre_signals()
                     after.append(fields(system))
             self.assertEqual(after[0], after[1], combos)  # bit for bit
@@ -83,16 +82,17 @@ class TestCompiledPass(unittest.TestCase):
             (network, "balance", lambda m: (m.dP,)),
         ):
             out = []
-            for observed in (False, True):  # (an observed solve runs the loop)
+            for mapped in (False, True):  # (a mapped solve runs the loop)
                 system = make()
-                res = system.solve(combos=combos, observe=observed)()
+                with mapping() if mapped else contextlib.nullcontext():
+                    res = system.solve(combos=combos)()
                 out.append((answer(system), res["output"][0]["ans"].nfev))
             self.assertEqual(out[0], out[1], combos)  # bit for bit
 
-    def test_an_observed_pass_runs_the_loop(self):
+    def test_a_mapped_pass_runs_the_loop(self):
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
         with ProblemExec(s, {"combos": "design"}, root=True) as pb:
-            with graph.observe():
+            with mapping():
                 with Reads() as reads:
                     pb.apply_pre_signals()
         self.assertEqual(reads.n, 1)

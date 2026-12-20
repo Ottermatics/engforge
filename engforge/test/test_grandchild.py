@@ -4,14 +4,15 @@ field, with a grandchild `eval` that sets that field.
 A grandchild that reverts (an eval's default) leaves only its Result, so the field it is given is
 gone before the middle solve reads its objective: the middle solve is stopped, with the way out. A
 grandchild that keeps (``revert=False``) makes the field the middle solve's step state, so each
-middle solve optimizes and records at its own condition, whatever the order of the siblings. A read
-the problem map can only assume (through a function it cannot follow) warns instead of stopping.
+middle solve optimizes and records at its own condition, whatever the order of the siblings. Where
+the access rule cannot follow a reader of the answer, the run stops all the same and asks what the
+reader reads (``reads=``).
 """
 import unittest
 import warnings
 
-from engforge import System, Component, forge, field, Slot, Solver, Signal
-from engforge.inspection import MapWarning
+from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
+from engforge.access import MapWarning
 from engforge.problem_context import IllegalArgument, ProblemExec
 from engforge.problem_graph import graph
 from engforge.properties import system_property
@@ -38,7 +39,7 @@ class M7(System):
 
 @forge
 class Unfollowed(System):
-    """q reads c through an alias, which the problem map cannot follow: the read is only assumed"""
+    """q reads c through an alias, which the access rule cannot follow"""
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
@@ -257,6 +258,20 @@ class Branchy(System):
 
 
 @forge
+class StatedReader(System):
+    """q reads d through an alias the map cannot follow, and states it: c is no read of it"""
+
+    d: float = field(default=0.0)
+    c: float = field(default=1.0)
+    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+
+    @system_property(reads=["d"])
+    def q(self) -> float:
+        me = self
+        return (getattr(me, "d") - 4.0) ** 2
+
+
+@forge
 class SetsItsOwn(Unfollowed):
     """step code writes c before the child runs: the child puts back the step's own value"""
 
@@ -289,7 +304,7 @@ class Clamps(Unfollowed):
 
 @forge
 class Followed(System):
-    """q reads c, a read the problem map follows"""
+    """q reads c, a read the access rule follows"""
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
@@ -490,9 +505,9 @@ class TestNoFalseStop(unittest.TestCase):
 
 
 class TestAssumedRead(unittest.TestCase):
-    """a read the problem map can only assume (a function on the way it cannot follow): the input a
-    reverting child is given stands armed from the child's put-back to the end of the step, and the
-    problem reading its objective through it there stops the run; armed and never read, it warns"""
+    """a reader of the answer the access rule cannot follow (a function on the way it cannot read):
+    where a reverting child of the step was given an input that is not the problem's own, the run
+    stops and asks what the reader reads (``reads=``), whether or not it reads that input"""
 
     def test_an_assumed_read_that_happens_stops_the_run(self):
         m = Unfollowed()
@@ -502,20 +517,26 @@ class TestAssumedRead(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("'sub'", message)
         self.assertIn("revert=False", message)
+        self.assertIn("reads=", message)  # (what states what the reader reads)
         self.assertFalse(ProblemExec.cls_is_active())
-        self.assertNotIn("c", type(m).__dict__)  # nothing is left armed
+        self.assertNotIn("c", type(m).__dict__)  # nothing is put on the class
 
-    def test_an_assumed_read_that_does_not_happen_warns_and_runs(self):
-        m = Branchy()
+    def test_a_reader_the_map_cannot_follow_stops_even_where_it_reads_no_input(self):
+        m = Branchy()  # (q reads c only when `use` is set; here it is not: the map cannot know)
+        with self.assertRaises(IllegalArgument) as caught:
+            with m.solve(vars="d", obj="q", combos="opt") as pb:
+                pb.eval(c=3.0, name="sub")
+        self.assertIn("reads=", str(caught.exception))
+        self.assertFalse(ProblemExec.cls_is_active())
+
+    def test_a_statement_of_what_the_reader_reads_lets_it_run(self):
+        m = StatedReader()
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             with m.solve(vars="d", obj="q", combos="opt") as pb:
                 pb.eval(c=3.0, name="sub")
-        trap = trap_warnings(seen)
-        self.assertEqual(len(trap), 1)
-        self.assertIn("assumed", str(trap[0].message))
+        self.assertEqual(trap_warnings(seen), [])
         self.assertAlmostEqual(m.d, 4.0, places=4)
-        self.assertNotIn("c", type(m).__dict__)
 
     def test_a_kept_child_arms_nothing(self):
         m = Unfollowed()
@@ -695,6 +716,58 @@ class TestWhichInputs(unittest.TestCase):
                 m.c = 7.0
         self.assertAlmostEqual(m.d, 28.0, places=4)
         self.assertEqual(trap_warnings(seen), [])
+
+
+@forge
+class Pot(System):
+    """h integrates dh, whose rate reads k; the answer reads h"""
+
+    d: float = field(default=0.0)
+    h: float = field(default=0.0)
+    k: float = field(default=1.0)
+    hi = Time.integrate("h", "dh")
+    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+
+    @system_property
+    def dh(self) -> float:
+        return self.k * (1.0 - self.h)
+
+    @system_property
+    def qh(self) -> float:
+        return (self.d - 4.0 * self.h) ** 2
+
+
+@forge
+class Tank(System):
+    """s integrates q; the answer reads s; nothing in the solve marches it"""
+
+    x: float = field(default=0.0)
+    q: float = field(default=1.0)
+    s: float = field(default=0.0)
+    fill = Time.integrate("s", "q", combos="march")
+    xv = Solver.declare_var("x", combos="opt")
+    o = Solver.objective("loss", combos="opt")
+
+    @system_property
+    def loss(self) -> float:
+        return (self.x - 2.0) ** 2 + self.s
+
+
+class TestThroughAnIntegrator(unittest.TestCase):
+    def test_a_reverting_march_given_an_input_of_a_rate_the_answer_reads_stops_the_run(self):
+        m = Pot()
+        with self.assertRaises(IllegalArgument) as caught:
+            with m.solve(vars="d", obj="qh", combos="opt") as pb:
+                pb.simulate(dt=0.25, endtime=1.0, name="sim", k=2.0)
+        self.assertIn("'sim'", str(caught.exception))
+        self.assertFalse(ProblemExec.cls_is_active())
+
+    def test_a_reverting_eval_given_an_input_of_a_rate_runs_where_nothing_marches(self):
+        t = Tank()
+        with t.solve(combos="opt") as pb:
+            pb.eval(q=5.0, name="sub")  # (s does not move without a march: the answer is the same)
+        self.assertAlmostEqual(t.x, 2.0, places=5)
+        self.assertEqual((t.q, t.s), (1.0, 0.0))
 
 
 class TestHowTheAnswerReads(unittest.TestCase):

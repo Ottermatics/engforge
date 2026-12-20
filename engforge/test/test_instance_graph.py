@@ -297,7 +297,6 @@ class TestProblems(unittest.TestCase):
                 shared.x = 5.0
                 self.assertIn((u, "x"), p2._logs[-1])
                 self.assertNotIn((u, "x"), p1._logs[-1])
-                self.assertEqual(p1._stamps[u], p2._stamps[u])
             self.assertIn((u, "x"), p1._logs[-1])  # p2 kept: its entry went to p1
         self.assertEqual(shared.x, 1.0)  # p1 put it back
 
@@ -334,17 +333,18 @@ class TestProblems(unittest.TestCase):
         self.assertEqual([c.T for c in r.cells], [50.0] * 4)
         self.assertEqual(r.eval()().dataframe.shape[0], 1)
 
-    def test_a_write_stamps_only_the_objects_whose_cached_values_depend_on_it(self):
-        # cells that hold their neighbours: each one reaches the whole row. Stamping everything
-        # that holds a written cell made each write cost the length of the row.
+    def test_a_write_makes_stale_only_the_values_that_read_it(self):
+        # cells that hold their neighbours reach the whole row; a cell's mean reads its own T and
+        # its two neighbours'
         r = rod(6)
         cells = list(r.cells)
-        with ProblemExec(r, {}, revert=True) as p:
-            cells[1].mean  # the one value cached in this problem
-            before = dict(p._stamps)
-            cells[4].T = 70.0
-            moved = {u for u, at in p._stamps.items() if before.get(u) != at}
-            self.assertEqual(moved, {graph.uid(cells[4]), graph.uid(cells[1])})
+        with ProblemExec(r, {}, revert=True):
+            first = cells[1].mean
+            cells[4].T = 70.0  # not one it reads
+            self.assertIsNotNone(graph.kept(cells[1], "mean"))
+            cells[2].T = 70.0  # its right neighbour
+            self.assertIsNone(graph.kept(cells[1], "mean"))
+            self.assertNotEqual(cells[1].mean, first)
 
     def test_every_cell_s_cached_value_follows_its_neighbours(self):
         r = rod(5)
@@ -420,13 +420,6 @@ class TestProblems(unittest.TestCase):
                 self.assertEqual(b.total, 10.0)
             self.assertEqual(a.total, 10.0)
 
-    def test_objects_that_reach_each_other_share_what_they_reach(self):
-        r = rod(4)
-        u = [graph.uid(c) for c in r.cells]
-        self.assertIs(graph.reach(u[0]), graph.reach(u[3]))
-        self.assertEqual(
-            graph.reach(u[0]), {*u, graph.uid(r.hot), graph.uid(r.cold)}
-        )
 
 
 def tearDownModule():

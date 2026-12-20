@@ -105,7 +105,6 @@ def _check_hit(prop, instance, value):
             for comp, saved in snap:
                 comp.__dict__.clear()
                 comp.__dict__.update(saved)
-    setattr(instance, prop.token_var, graph.version(instance))  # the audit did not stale it
     findings = []
     if not _same(value, fresh):
         findings.append(

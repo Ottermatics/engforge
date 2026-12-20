@@ -7,7 +7,7 @@ document with four keys: ``nodes``, ``edges``, ``workflow`` and ``optpb``.
 The diagram is read from the declarations the selection picks, the same ones `solve` would pick for
 the same keywords. No problem is built, so no getter, signal or procedure runs and nothing on the
 system changes. What a getter reads and what a procedure writes are not declared: those edges are
-not drawn.
+drawn with ``map=True``, from the access rows (`engforge.access`).
 
     engforge                                          XDSM
     an objective selected (solve, search)             node "optimization"
@@ -28,32 +28,31 @@ import numpy as np
 __all__ = ["xdsm"]
 
 # keywords a verb takes that are not inputs and do not change the selection
-_NOT_INPUTS = (
-    "config", "run_config", "min_kw", "sequence", "scope", "inputs", "revert", "carry", "observe"
-)
+_NOT_INPUTS = ("config", "run_config", "min_kw", "sequence", "scope", "inputs", "revert", "carry")
 
 
-def xdsm(system, path=None, map=None, **selection) -> dict:
+def xdsm(system, path=None, map=False, **selection) -> dict:
     """the XDSMjs document of `system`'s problem for `selection`: the keywords `solve` takes
     (``combos=``, ``slv_vars=``, ..., ``scope=``, ``inputs=``, ``sequence=`` and inputs, where a
     list or an array sweeps). Written as JSON to `path` when given.
 
-    With `map` (``graph.map(system, ...)``) the diagram also draws what the declarations do not
-    say: what each selected procedure reads and writes, what a getter reads of another component,
-    and an integrator's rate read from another component. Assumed edges are not drawn."""
+    With ``map=True`` the diagram also draws what the access rows say and the declarations do not
+    (`engforge.access`): what each selected procedure reads and writes, and what a getter or an
+    integrator reads of another component, each by its own row (a property it reads is drawn by its
+    name). A getter or a procedure the rule cannot follow draws nothing."""
     from engforge.problem_context import ProblemExec, slv_dflt_options, dflt_parse_kw
     from engforge.problem_context import refuse_removed_options
     from engforge.problem_graph import graph
     from engforge.binding import bind, declaring
     from engforge.solver_utils import filter_combos
 
-    if map is not None and not hasattr(map, "edges"):
-        # not a map: an input of a model with a field named map (as the verbs take it)
+    if map is not None and not isinstance(map, bool):
+        # not the option: an input of a model with a field named map (as the verbs take it)
         own = set(attrs.fields_dict(type(system))) if attrs.has(type(system)) else set()
         if "map" not in own:
-            raise TypeError(f"map={map!r}: xdsm draws a map made by graph.map(system, ...)")
+            raise TypeError(f"map={map!r}: map=True draws what the access rows say")
         selection = {**selection, "map": map}
-        map = None
+        map = False
     graph.verify(system)  # what the declarations name, as a problem on it would check
 
     # merged as solve merges them: inputs=, then scope=, then the keywords
@@ -99,7 +98,7 @@ def xdsm(system, path=None, map=None, **selection) -> dict:
     return doc
 
 
-def _document(system, refs, procedures, swept, map=None) -> dict:
+def _document(system, refs, procedures, swept, map=False) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
     from engforge.problem_graph import graph
 
@@ -159,8 +158,8 @@ def _document(system, refs, procedures, swept, map=None) -> dict:
     if swept:
         edge("doe", driver, ", ".join(swept))
     procedures = list(dict.fromkeys(procedures))
-    if map is not None:
-        _map_edges(map, procedures, node, edge)
+    if map:
+        _row_edges(system, paths, procedures, node, edge)
 
     owners.sort(key=lambda p: (p.count(".") + (p != ""), p))  # the system, then by depth
     functions = [{"id": _node_id(p), "name": p or system.classname, "type": "function"} for p in owners]
@@ -178,35 +177,43 @@ def _document(system, refs, procedures, swept, map=None) -> dict:
     }
 
 
-def _map_edges(m, procedures, node, edge):
-    """the map's read and write edges the declarations do not draw: a selected procedure's, a
-    getter's and an integrator's, from or to the component that holds the attribute (an edge inside
-    one component is not drawn, nor an assumed one)"""
-    owner = lambda path: path.rpartition(".")[0]  # the component of an attribute's dotted path
+def _row_edges(system, paths, procedures, node, edge):
+    """what the access rows say and the declarations do not draw: a selected procedure's own reads
+    and writes, a getter's and an integrator's own reads (a property it reads is drawn by its name),
+    from or to the component that holds the attribute (`paths`: id(component) -> its path). An edge
+    inside one component is not drawn, nor anything of a function the rule cannot follow."""
+    from engforge.access import Refusal, addresses, contexts_of, row_of, written
+    from engforge.problem_graph import graph
+
     selected = set(procedures)
-    for a, b, (kind, source), data in m.edges(keys=True, data=True):
-        if kind not in ("read", "write") or source == "assumed":
+    for _, comp in graph.walk(system):
+        where = paths.get(id(comp))
+        if where is None:
             continue
-        attr, code = (a, b) if kind == "read" else (b, a)
-        if m.nodes[attr].get("kind") not in ("field", "slot", "property"):
-            continue
-        what, where = m.nodes[code].get("kind"), m.nodes[code]["path"]
-        if what == "procedure":
-            if where not in selected:
+        sch = graph.schema(type(comp))
+        for name in contexts_of(type(comp)):
+            procedure = name in sch.procedures
+            full = f"{where}.{name}" if where and procedure else name
+            if procedure and full not in selected:
                 continue
-            fn = _proc_id(where)
-        elif what in ("property", "integrator"):
-            fn = node(owner(where))
-        else:
-            continue  # signals, equations, unknowns: drawn from the declarations
-        held = node(owner(m.nodes[attr]["path"]))
-        if held == fn:
-            continue
-        name = m.nodes[attr]["path"].rpartition(".")[2]
-        if kind == "read":
-            edge(held, fn, name)
-        else:
-            edge(fn, held, name)
+            if not procedure and name not in sch.properties and name not in sch.integrators:
+                continue  # signals, equations, unknowns: drawn from the declarations
+            if isinstance(row_of(type(comp), name), Refusal):
+                continue
+            code = (lambda: _proc_id(full)) if procedure else (lambda: node(where))
+            for gids, reads in ((addresses(comp, name, through=False), True), (written(comp, name), False)):
+                for g in gids:
+                    address = graph.address(g)
+                    obj = graph.instance(address[0]) if address is not None else None
+                    if obj is None or graph.schema(type(obj)).named(address[1]) is None:
+                        continue  # (which members a collection holds is no attribute)
+                    held = paths.get(id(obj))
+                    if held is None or (held == where and not procedure):
+                        continue
+                    if reads:
+                        edge(node(held), code(), address[1])
+                    else:
+                        edge(code(), node(held), address[1])
 
 
 # a python name has no "-": a path written with it is one id, and only one

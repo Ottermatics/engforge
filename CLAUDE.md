@@ -20,7 +20,8 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 
 3. **Properties**: `@system_property` makes a method a value of its object:
    - computed at every read and recorded in every row (return annotation int, float or str);
-   - `cache=True`: kept until something its object reaches is written;
+   - `cache=True`: kept until something it reads is written (its row in `engforge.access`; a
+     getter the map cannot follow needs `reads=`);
    - `save=False`: any value, kept out of rows. A value computed once per object is a
      `functools.cached_property`.
 
@@ -96,7 +97,7 @@ def calculated_value(self) -> float:
 
 @system_property(cache=True)
 def expensive_value(self) -> float:
-    """kept until something this object reaches is written"""
+    """kept until something it reads (`input_a`) is written"""
     return expensive_calculation(self.input_a)
 
 @system_property(cache=True, save=False)

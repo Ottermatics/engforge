@@ -1,10 +1,11 @@
 """The engine's own writes -- an unknown scattered by a solver, a field copied by a signal, a value put
 back when a problem ends -- skip attrs' dispatch for a plain field (its only on_setattr is the change
 hook) and do exactly what the hook does: a value equal to the one there (NaN to NaN too) is no
-write; a change is logged (the first old value) by the innermost problem holding the object,
-stamped by every problem holding it, and stored. A field with its own on_setattr (a validator), a
-slot, and every write while observing go through setattr."""
+write; a change is logged (the first old value) by the innermost problem holding the object, told
+to every problem holding it, and stored. A field with its own on_setattr (a validator), a
+slot, and every write while mapping (`engforge.mapping`) go through setattr."""
 
+import contextlib
 import math
 import unittest
 from unittest import mock
@@ -14,6 +15,7 @@ import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal
 from engforge import configuration
+from engforge.access import mapping
 from engforge.configuration import plain_fields
 from engforge.problem_context import ProblemExec
 from engforge.problem_graph import graph
@@ -155,7 +157,7 @@ class TestEngineWrites(unittest.TestCase):
             Ref(g, "lim").set_value(-1.0)  # the validator ran
         self.assertEqual(g.lim, 1.0)
 
-    def test_a_write_in_a_nested_problem_is_logged_innermost_and_stamped_in_each(self):
+    def test_a_write_in_a_nested_problem_is_logged_innermost(self):
         rig = Rig(g=Gauge())
         u = graph.uid(rig)
         with ProblemExec(rig, {}, root=True) as outer:
@@ -164,8 +166,6 @@ class TestEngineWrites(unittest.TestCase):
                 Ref(rig, "a").set_value(4.0)
                 self.assertIn((u, "a"), inner._logs[-1])
                 self.assertFalse(any((u, "a") in log for log in outer._logs))
-                self.assertEqual(outer._stamps.get(u), graph.stamp)
-                self.assertEqual(inner._stamps.get(u), graph.stamp)
 
     def test_a_slot_written_is_still_a_structure_event(self):
         rig = Rig(g=Gauge())
@@ -203,19 +203,19 @@ class TestEngineWrites(unittest.TestCase):
             rig.eval(a=2.0)()
         self.assertFalse(ProblemExec.cls_is_active())
 
-    def test_observed_writes_are_recorded_against_the_code_running(self):
+    def test_a_mapped_run_counts_the_writes_against_the_code_running(self):
         rig = Rig(g=Gauge())
-        with graph.observe() as obs:
+        with mapping() as tally:
             rig.solve(combos="fit")()
-        written = {(type(i).__name__, f) for _, i, f, changed in obs if changed}
-        self.assertIn(("Rig", "a"), written)  # the solver's scatter
-        self.assertIn(("Gauge", "p"), written)  # the signal's copy
+        # the signal's copy (a copy of the value already there is no write: not at every opening)
+        self.assertEqual(set(tally.row(Rig, "copy_a").writes), {"g.p"})
 
     def test_the_answer_and_evaluations_are_the_same_through_setattr(self):
         out = []
-        for observed in (False, True):  # (an observed run writes through setattr)
+        for mapped in (False, True):  # (a mapped run writes through setattr)
             rig = Rig(g=Gauge(), a=0.3)
-            res = rig.solve(combos="fit", observe=observed)()
+            with mapping() if mapped else contextlib.nullcontext():
+                res = rig.solve(combos="fit")()
             out.append((rig.a, rig.g.p, res["output"][0]["ans"].nfev))
         self.assertEqual(out[0], out[1])  # bit for bit
 

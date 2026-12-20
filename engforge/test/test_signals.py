@@ -517,7 +517,9 @@ class TestSettleContraction(unittest.TestCase):
             with self.subTest(R=R, deg=deg):
                 th = math.radians(deg)
                 xs, ys = _spiral_fixed_point(R, th)
-                row = Spiral(R=R, th=th).eval()().dataframe.iloc[-1]
+                # (the slowest ends in a cycle of its last bits: it settles within a tolerance stated)
+                tol = {"settle_tol": 1e-12} if R == 0.99 else {}
+                row = Spiral(R=R, th=th).eval(**tol)().dataframe.iloc[-1]
                 self.assertAlmostEqual(row["x"], xs, places=6)
                 self.assertAlmostEqual(row["y"], ys, places=6)
 

@@ -391,11 +391,14 @@ class DynamicsMixin(Configuration, SolveableMixin):
         d = [(var, self.ref_dXdt(var)) for var in self.dynamic_state_vars]
         return OrderedDict(d)
 
-    @system_property(cache=True, save=False)
+    @system_property(save=False)
     def cache_dXdt(self):
-        """caches the time differential of the state,
-        uses current state of X and U to determine the dXdt
-        """
+        """the time differential of the state, from the state and the inputs now: kept while
+        nothing is written anywhere and the clock stands (an integrator reads the state's rates one
+        at a time)"""
+        kept = self.__dict__.get("_dXdt")
+        if kept is not None and kept[0] == (graph.stamp, graph.clock(self)):
+            return kept[1]
 
         # we need to check the active session to determine if we should refresh the problem matrix
         if hasattr(ProblemExec.class_cache, "session"):
@@ -411,6 +414,8 @@ class DynamicsMixin(Configuration, SolveableMixin):
         step = self.step(time, dt, self.dynamic_state, self.dynamic_input)
         if self.log_level <= 10:
             self.debug(f"cache dXdt {time} {lt} {dt}| {step}")
+        # (keyed after it ran: what it wrote, the matrices, is part of the value)
+        self.__dict__["_dXdt"] = ((graph.stamp, graph.clock(self)), step)
         return step
 
     def ref_dXdt(self, name: str):

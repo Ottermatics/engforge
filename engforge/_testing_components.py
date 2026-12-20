@@ -598,7 +598,7 @@ class SliderCrank(System, DynamicsMixin):
         """angle between the rod and the horizontal axis"""
         return np.arcsin(np.sin(self.alpha) * (self.Rc / self.Lo))
 
-    @system_property(cache=True, save=False)
+    @system_property(cache=True, save=False, reads=["Rc", "Lo", "y_offset"])  # (and the module's theta)
     def motion_curve(self) -> np.ndarray:
         x = (
             self.Rc * np.cos(theta)

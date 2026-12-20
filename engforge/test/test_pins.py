@@ -93,7 +93,7 @@ class Tree(System):
     leaf = Slot.define(Leaf)
     leaves = Slot.define_iterator(Leaves)
 
-    @system_property(cache=True, save=False)
+    @system_property(cache=True, save=False, reads=["leaf.k", "leaves.k"])  # (a sum: stated)
     def total(self):
         return self.leaf.k + sum(m.k for m in self.leaves.data.values())
 

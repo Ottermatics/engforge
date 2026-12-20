@@ -541,14 +541,20 @@ class TestCoupledLoops(unittest.TestCase):
     def test_a_contracting_loop_settles_at_its_fixed_point(self):
         self.assertEqual(settled(Loop(k=0.5, d=1.0)).a, 2.0)
 
-    def test_a_loop_dithering_on_the_grid_of_a_large_term_settles(self):
-        self.assertTrue(math.isclose(settled(Gauge(s=12.5)).dp1, 12.5 / 1.3, rel_tol=1e-9))
+    def test_a_loop_dithering_on_the_grid_of_a_large_term_settles_within_a_tolerance(self):
+        with self.assertRaises(IllegalArgument):
+            settled(Gauge(s=12.5))  # (it never comes to rest: its last bits dither)
+        system = settled(Gauge(s=12.5), settle_tol=1e-9)  # (it dithers by 1.5e-12 of itself)
+        self.assertTrue(math.isclose(system.dp1, 12.5 / 1.3, rel_tol=1e-9))
 
-    def test_a_loop_ending_in_a_two_cycle_of_its_last_bits_settles(self):
-        self.assertTrue(math.isclose(settled(Loop(k=-0.99, d=1.0)).a, 1.0 / 1.99, rel_tol=1e-12))
+    def test_a_loop_ending_in_a_two_cycle_of_its_last_bits_settles_within_a_tolerance(self):
+        a = settled(Loop(k=-0.99, d=1.0), settle_tol=1e-12).a
+        self.assertTrue(math.isclose(a, 1.0 / 1.99, rel_tol=1e-11))
 
-    def test_a_slow_loop_beside_a_dithering_one_reaches_its_fixed_point(self):
-        system = settled(Two())
+    def test_a_slow_loop_beside_a_dithering_one_reaches_its_fixed_point_within_a_tolerance(self):
+        with self.assertRaises(IllegalArgument):
+            settled(Two())
+        system = settled(Two(), settle_tol=1e-15)
         self.assertTrue(math.isclose(system.p, 0.1, rel_tol=1e-12))
         self.assertTrue(math.isclose(system.a, (1e6 + 0.1) / 1.5, rel_tol=1e-12))
 
@@ -608,10 +614,12 @@ class TestCoupledLoops(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             settled(Offset())
 
-    def test_a_loop_of_complex_numbers_settles(self):
+    def test_a_loop_of_complex_numbers_settles_within_a_tolerance(self):
+        with self.assertRaises(IllegalArgument):
+            settled(Phasor(k=-0.5))  # (its last bits cycle)
         for k in (-0.5, -0.9, 0.5j, 0.9j):
             with self.subTest(k=k):
-                a = settled(Phasor(k=k)).a
+                a = settled(Phasor(k=k), settle_tol=1e-12).a
                 self.assertTrue(cmath.isclose(a, (1 + 1j) / (1 - k), rel_tol=1e-9))
 
     def test_an_imaginary_part_that_climbs_raises(self):
@@ -657,11 +665,13 @@ class TestCoupledLoops(unittest.TestCase):
             settled(twins)
         self.assertFalse(ProblemExec.cls_is_active())
 
-    def test_a_slowly_turning_loop_ending_in_a_long_cycle_of_its_last_bits_settles(self):
+    def test_a_slowly_turning_loop_ending_in_a_long_cycle_of_its_last_bits_settles_within_a_tolerance(self):
         r, th = 0.998, 2.0 * math.pi / 200.0
         rc, rs = r * math.cos(th), r * math.sin(th)
         det = (1.0 - rc) ** 2 + rs * rs
-        system = settled(Spiral())
+        with self.assertRaises(IllegalArgument):
+            settled(Spiral())
+        system = settled(Spiral(), settle_tol=1e-12)
         self.assertTrue(math.isclose(system.x, ((1.0 - rc) * 0.3 - rs * 0.2) / det, rel_tol=1e-9))
         self.assertTrue(math.isclose(system.y, (rs * 0.3 + (1.0 - rc) * 0.2) / det, rel_tol=1e-9))
 
@@ -686,8 +696,10 @@ class TestCoupledLoops(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             settled(Drift())
 
-    def test_independent_loops_each_in_a_cycle_of_its_own_settle(self):
-        system = settled(Rotations())
+    def test_independent_loops_each_in_a_cycle_of_its_own_settle_within_a_tolerance(self):
+        with self.assertRaises(IllegalArgument):
+            settled(Rotations())
+        system = settled(Rotations(), settle_tol=1e-12)
         for p in (53, 37, 23):
             r, th, c1, c2 = _ROTATIONS[p]
             C, S = r * math.cos(th), r * math.sin(th)
@@ -700,6 +712,29 @@ class TestCoupledLoops(unittest.TestCase):
         system = settled(Arrays(A=Side(s=s), B=Side(s=s)))
         exact = (s + 1.0) / (1.0 - s * s)
         np.testing.assert_allclose(np.asarray(system.A.x_out, dtype=float), exact, rtol=1e-12)
+
+
+class TestTheStrictRule(unittest.TestCase):
+    """a loop has settled when a pass changes nothing, or, with ``settle_tol=`` stated, when every
+    change of a pass is within it; a value that turns infinite or NaN as it changes stops the run;
+    the engine accepts nothing else"""
+
+    def test_a_two_cycle_of_its_last_bits_stops_without_a_tolerance(self):
+        with self.assertRaises(IllegalArgument) as caught:
+            settled(Loop(k=-0.99, d=1.0))
+        message = str(caught.exception)
+        self.assertIn("settle_tol", message)  # (the way out)
+        self.assertIn("by up to", message)  # (how much they still move)
+        self.assertFalse(ProblemExec.cls_is_active())
+
+    def test_a_stated_tolerance_accepts_the_last_bits(self):
+        a = settled(Loop(k=-0.99, d=1.0), settle_tol=1e-12).a
+        self.assertTrue(math.isclose(a, 1.0 / 1.99, rel_tol=1e-11))
+
+    def test_a_stated_tolerance_ends_a_slow_contraction_early(self):
+        a = settled(Loop(k=0.99, d=0.01), settle_tol=1e-6).a  # (its fixed point is 1)
+        self.assertLess(abs(a - 1.0), 1e-3)
+        self.assertNotEqual(a, settled(Loop(k=0.99, d=0.01)).a)  # (at rest it is closer)
 
 
 if __name__ == "__main__":

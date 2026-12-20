@@ -2,8 +2,8 @@
 
 - ``@system_property``: computed at every read, and recorded in every row (its return annotation is
   int, float or str).
-- ``cache=True``: the value is kept until something its object reaches is written (outside every
-  problem, until any write).
+- ``cache=True``: the value is kept until something its row reads is written (the access rule's
+  row, or ``reads=``).
 - ``save=False``: any value, not recorded in rows, and no value of the class's table.
 - A value computed once per object is a ``functools.cached_property``.
 """
@@ -37,6 +37,11 @@ def tearDownModule():
 CALLS = {}
 
 
+def counted(name):
+    """count a getter's evaluation (a function: the getter itself keeps no table)"""
+    CALLS[name] = CALLS.get(name, 0) + 1
+
+
 @forge
 class Part(Component):
     x: float = field(default=1.0)
@@ -50,17 +55,17 @@ class Host(System):
 
     @system_property
     def plain(self) -> float:
-        CALLS["plain"] = CALLS.get("plain", 0) + 1
+        counted("plain")
         return self.a + 1.0
 
     @system_property(cache=True)
     def heavy(self) -> float:
-        CALLS["heavy"] = CALLS.get("heavy", 0) + 1
+        counted("heavy")
         return 2.0 * self.a
 
     @system_property(cache=True, save=False)
     def table(self) -> dict:
-        CALLS["table"] = CALLS.get("table", 0) + 1
+        counted("table")
         return {"a": self.a, "x": self.part.x}
 
     @system_property(save=False)

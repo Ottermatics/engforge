@@ -262,7 +262,9 @@ class Solver(ATTR_BASE):
         when it runs again from the same inputs (the solver evaluates the system many times).
 
         ``reads=`` and ``writes=`` state the paths the procedure reads and writes (relative to its
-        component, a comma string or a list), for the problem map where its source cannot tell.
+        component, a comma string or a list): what is stated is its row (`engforge.access`) in place
+        of what the rule reads off its source; with one of the two stated, the rule must follow the
+        source for the other.
         """
         assert mode in PROCEDURE_MODES, f"mode must be one of {PROCEDURE_MODES}, got {mode!r}"
         tags = (ATTR_BASE.process_combos(combos) if combos is not None else None, mode)
