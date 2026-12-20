@@ -1,6 +1,0 @@
-engforge.eng.structure.purge\_combo
-===================================
-
-.. currentmodule:: engforge.eng.structure
-
-.. autofunction:: purge_combo

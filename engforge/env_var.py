@@ -10,10 +10,7 @@ For example add: `db_driver(DB_HOST.secret,DB_PASSWORD.secret,...)
 import os
 from engforge.logging import LoggingMixin
 from typing import Any
-import socket
-import inspect
 
-global warned
 warned = set()  # a nice global variable to hold any warnings
 
 FALSE_VALUES = (False, "false", "no", "n")
@@ -163,28 +160,3 @@ class EnvVariable(LoggingMixin):
     @property
     def in_env(self):
         return self.var_name in os.environ
-
-    def remove(self):
-        """removes this secret from the record"""
-        if self in self.__class__._secrets:
-            self.__class__._secrets.remove(self)
-
-    @classmethod
-    def load_env_vars(self):
-        for s in EnvVariable._secrets.values():
-            str(s)
-
-
-# DEFAULT ENV VARIABLES
-try:
-    # This should always work unless we don't have privideges (rare assumed)
-    host = socket.gethostname().upper()
-except:
-    host = "MASTER"
-
-global HOSTNAME, SLACK_WEBHOOK
-
-HOSTNAME = EnvVariable("FORGE_HOSTNAME", default=host, obscure=False, dontovrride=True)
-SLACK_WEBHOOK = EnvVariable(
-    "FORGE_SLACK_LOG_WEBHOOK", default=None, obscure=False, dontovrride=True
-)
