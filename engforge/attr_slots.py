@@ -2,7 +2,7 @@
 
 import attrs
 import uuid
-from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.attributes import ATTR_BASE
 import typing as typ
 from engforge.logging import LoggingMixin
 
@@ -31,7 +31,6 @@ class Slot(ATTR_BASE):
     dflt_kw: dict = None  # a dictionary of input in factory for custom inits
     default_ok = True  # otherwise accept class with defaults
 
-    is_iter: bool
     wide: bool  # only for component iterator
     # default_options = ATTR_BASE.default_options.copy()
     default_options = dict(
@@ -62,7 +61,6 @@ class Slot(ATTR_BASE):
         :param none_ok: will allow no component on that item, oterwise will fail
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits overrides defaults_ok
-        #TODO: add default_args,default_kwargs
         """
         from engforge.components import Component
         from engforge.component_collections import ComponentIter
@@ -116,9 +114,7 @@ class Slot(ATTR_BASE):
         :param dflt_kw: a dictionary of input in factory for custom inits
         :param wide: default is true, will determine if wide dataframe format, or outerproduct format when a verb is called
         """
-        from engforge.components import Component
         from engforge.component_collections import ComponentIter
-        from engforge.system import System
 
         # Format THe Accepted Component Types
         assert (
@@ -128,7 +124,6 @@ class Slot(ATTR_BASE):
             [issubclass(c, ComponentIter) for c in component_or_systems]
         ), "Not System Or Component Input"
 
-        # FIXME: come up with a better name :)
         new_name = f"SlotITER_{str(uuid.uuid4()).replace('-','')[0:16]}"
         new_slot = type(
             new_name,
@@ -140,7 +135,6 @@ class Slot(ATTR_BASE):
                 none_ok=none_ok,
                 default_ok=default_ok,
                 dflt_kw=dflt_kw,
-                is_iter=True,
                 wide=wide,
                 instance_class=component_or_systems[0],
                 default_options=cls.default_options.copy(),
@@ -200,7 +194,3 @@ class Slot(ATTR_BASE):
     def handle_instance(cls, canidate):
         """a passthrough"""
         return canidate
-
-
-# Support Previous SnakeCase
-Slot = Slot

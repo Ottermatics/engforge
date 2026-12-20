@@ -1,14 +1,12 @@
-from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.attributes import ATTR_BASE
 from engforge.attr_dynamics import Integrator
 from engforge.attr_solver import Solver
 from engforge.attr_signals import Signal
 from engforge.attr_slots import Slot
-from engforge.logging import LoggingMixin, log
+from engforge.logging import LoggingMixin
 from engforge.typing import *
 
-from contextlib import contextmanager
 import typing
-import datetime
 
 
 import attr, attrs
@@ -49,7 +47,6 @@ class AttributedBaseMixin(LoggingMixin):
                     attrval[k] = v.type if attr_type else v
 
         # else:  # Handle Pre-Attrs Class
-        # FIXME: should this run first?
         for k, v in cls.__dict__.items():
             if isinstance(v, type) and choose(v, subclass_of):
                 attrval[k] = v
@@ -178,107 +175,3 @@ class AttributedBaseMixin(LoggingMixin):
         )
         typ = cls._get_init_attrs_data(ignore_types, exclude=True)
         return {k: v for k, v in typ.items() if v.type in (int, float)}
-
-    @classmethod
-    def table_fields(cls):
-        """the table attributes corresponding to"""
-        # TODO: add list/numpy fields with vector stats
-        keeps = (str, float, int)
-        typ = cls._get_init_attrs_data(keeps)
-        return {k: v for k, v in typ.items()}
-
-    # Dictonaries
-    @property
-    def as_dict(self):
-        """returns values as they are in the class instance"""
-        from engforge.configuration import Configuration
-
-        inputs = self.input_attrs()
-        # TODO: add signals?
-        properties = getattr(self, "system_properties_classdef", None)
-        if properties:
-            inputs.update(properties())
-
-        o = {k: getattr(self, k, None) for k, v in inputs.items()}
-        return o
-
-    # TODO: refactor this, allowing a nesting return option for sub components, by default True (later to be reverted to False, as a breaking change). this messes up hashing and we can just the other object hash
-    @property
-    def input_as_dict(self):
-        """returns values as they are in the class instance, but converts classes inputs to their input_as_dict"""
-        from engforge.configuration import Configuration
-
-        o = {k: getattr(self, k, None) for k in self.input_fields()}
-        o = {
-            k: v if not isinstance(v, Configuration) else v.input_as_dict
-            for k, v in o.items()
-        }
-        return o
-
-    @property
-    def table_row_dict(self):
-        """returns values as they would be put in a table row from this instance ignoring any sub components"""
-        from engforge.configuration import Configuration
-
-        o = {k: getattr(self, k, None) for k in self.table_fields()}
-        return o
-
-    @property
-    def numeric_as_dict(self):
-        """recursively gets internal components numeric_as_dict as well as its own numeric values"""
-        from engforge.configuration import Configuration
-
-        o = {k: getattr(self, k, None) for k in self.numeric_fields()}
-        o = {
-            k: v if not isinstance(v, Configuration) else v.numeric_as_dict
-            for k, v in o.items()
-        }
-        return o
-
-    # Hashes
-    # Configuration Push/Pop methods
-    def setattrs(self, dict):
-        """sets attributes from a dictionary"""
-        msg = f"invalid keys {set(dict.keys()) - set(self.input_attrs())}"
-        assert set(dict.keys()).issubset(set(self.input_attrs())), msg
-        for k, v in dict.items():
-            setattr(self, k, v)
-
-    @contextmanager
-    def difference(self, **kwargs):
-        """a context manager that will allow you to dynamically change any information, then will change it back in a fail safe way.
-
-        with self.difference(name='new_name', value = new_value) as new_config:
-            #do stuff with config, ok to fail
-
-        you may not access any "private" variable that starts with an `_` as in _whatever
-
-        difference is useful for saving slight differences in configuration in conjunction with solve
-        you might create wrappers for eval, or implement a strategy pattern.
-
-        only attributes may be changed.
-
-        #TODO: allow recursive operation with sub comps or systems.
-        #TODO: make a full system copy so the system can be reverted later
-        """
-        _temp_vars = {}
-
-        _temp_vars.update(
-            {
-                arg: getattr(self, arg)
-                for arg in kwargs.keys()
-                if hasattr(self, arg)
-                if not arg.startswith("_")
-            }
-        )
-
-        bad_vars = set.difference(set(kwargs.keys()), set(_temp_vars.keys()))
-        if bad_vars:
-            self.warning("Could Not Change {}".format(",".join(list(bad_vars))))
-
-        try:  # Change Variables To Input
-            self.setattrs(kwargs)
-            yield self
-        finally:
-            rstdict = {k: _temp_vars[k] for k, v in kwargs.items()}
-            self.setattrs(rstdict)

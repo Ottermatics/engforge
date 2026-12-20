@@ -3,7 +3,7 @@
 import unittest
 
 from engforge import *
-from engforge._testing_components import SpringMass
+from engforge.test.models import SpringMass
 
 from scipy.optimize import curve_fit, least_squares
 import numpy as np
@@ -35,7 +35,6 @@ class TestDynamics(unittest.TestCase):
         dt = 0.001
 
         df = sm.simulate(dt=dt, endtime=10)().dataframe
-        # TODO: add passing flag to context
         # self.assertTrue(sm.solved)
         # self.assertTrue(sm.converged)
 

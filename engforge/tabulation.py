@@ -1,8 +1,6 @@
 """Tabulation: what a row records of an object -- the properties its class saves
 (``system_properties_classdef``) -- and what a copy of it leaves behind (``__getstate__``)."""
 
-import attr
-
 from engforge.solveable import SolveableMixin
 from engforge.logging import LoggingMixin
 from engforge.typing import *
@@ -44,20 +42,10 @@ class TabulationMixin(SolveableMixin):
     def __getstate__(self):
         """remove references and storage of properties, be sure to call super if overwriting this function in your subclass"""
         vs = super().__getstate__()
-        vs.pop("_system_properties_def", None)
         vs.pop("_uid", None)  # a copy (System.clone, deepcopy, pickle) is another node of the graph
         vs.pop("_bindings", None)  # the bindings kept for its problems: a copy binds its own
 
         return vs
-
-    @classmethod
-    def cls_all_attrs_fields(cls):
-        return attr.fields_dict(cls)
-
-    @property
-    def system_properties_def(self):
-        """the system properties of this object's class (a class lookup)"""
-        return self.__class__.system_properties_classdef()
 
     @classmethod
     def system_properties_classdef(cls, recache=False):
@@ -106,9 +94,3 @@ class TabulationMixin(SolveableMixin):
         setattr(cls, cls_key, __system_properties)
 
         return __system_properties
-
-    @property
-    def system_id(self) -> str:
-        """returns an instance unique id based on id(self)"""
-        idd = id(self)
-        return f"{self.classname}.{idd}"

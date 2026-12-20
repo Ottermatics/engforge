@@ -228,7 +228,7 @@ class system_property(engforge_prop):
         save=True,
     ):
         """the decorator, bare (``@system_property``) or with its keywords
-        (``@system_property(cache=True, units="Pa")``). ``dim=`` is a deferred seam (design §9)."""
+        (``@system_property(cache=True, units="Pa")``)."""
         self.units = _units(units)
         self.reads = _as_paths(reads)
         self.cache = bool(cache)

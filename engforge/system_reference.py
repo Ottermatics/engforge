@@ -1,16 +1,11 @@
 """Module to define the Ref class and utility methods for working with it.
 
-Ref's are designed to create adhoc links between the systems & components of the system, and their properties. This is useful for creating optimization problems, and for creating dynamic links between the state and properties of the system. Care must be used on the component objects changing of state, the recommened procedure is to copy your base system to prevent hysterisis and other issues, then push/pop X values through the optimization methods and change state upon success
+A Ref is a link to a value of a system or component (a field, a property, or a callable): a problem reads its unknowns, objectives and records through them, and writes its unknowns through them.
 
 Ref.component can be a Component,System or dictionary for referencing via keyword. Ref.key can be a string or a callable, if callable the ref will be evaluated as the result of the callable (allow_set=False), this renders the component unused, and disables the ability to set the value of the reference.
 """
 
 import attrs
-import inspect
-import numpy as np
-import collections
-import scipy.optimize as sciopt
-from contextlib import contextmanager
 from engforge.properties import *
 import copy
 import weakref
@@ -62,7 +57,7 @@ def _fields_of(cls) -> dict:
     """the attrs fields of `cls` by name"""
     found = _FIELDS.get(cls)
     if found is None:
-        found = _FIELDS[cls] = cls.cls_all_attrs_fields()
+        found = _FIELDS[cls] = attrs.fields_dict(cls)
     return found
 
 
@@ -78,8 +73,6 @@ def refset_input(refs, delta_dict, chk=True, fail=True, warn=True, scope="ref"):
         # if a match or not checking go ahead.
         if not chk or memb:
             refs[k].set_value(v)
-
-        # TODO: handle setting non-ref values such as dictionaries
 
         elif fail and chk and not memb:
             close = get_close_matches(k, keys)
@@ -103,40 +96,15 @@ def refset_get(refs, *args, **kw):
     return out
 
 
-def scale_val(val, mult=None, bias=None, power=None) -> float:
-    if any((mult, bias, power)):
-        if power is not None:
-            val = val**power
-        if mult is not None:
-            val = mult * val
-        if bias is not None:
-            val = bias + val
-    return val
-
-
-def maybe_ref(can, astype=None, mult=None, bias=None, power=None, *args, **kw):
+def maybe_ref(can, astype=None, *args, **kw):
     """returns the value of a ref if it is a ref, otherwise returns the value"""
     if isinstance(can, Ref):
-        val = can.value(*args, **kw)
-        return scale_val(val, mult, bias, power)
+        return can.value(*args, **kw)
     elif astype and isinstance(can, astype):
-        ref = can.as_ref_dict()  # TODO: optimize this
-        return scale_val(ref.value(*args, **kw), mult, bias, power)
+        return can.as_ref_dict().value(*args, **kw)
     return can
 
 
-def maybe_attr_inst(can, astype=None):
-    """returns the ref if is one otherwise convert it, otherwise returns the value"""
-    if isinstance(can, Ref):
-        return can
-    elif astype and isinstance(can, astype):
-        return astype.backref.handle_instance(can)
-    return can
-
-
-# Important State Preservation
-# TODO: check for hidden X dependents / circular references ect.
-# TODO: make global storage for Ref's based on the comp,key pair. This
 class Ref:
     """A way to create portable references to system's and their component's properties, ref can also take a key to a zero argument function which will be evald. This is useful for creating an adhoc optimization problems dynamically between variables. However use must be carefully controlled to avoid circular references, and understanding the safe use of the refset_input and refset_get methods (changing state on actual system).
 
@@ -217,7 +185,6 @@ class Ref:
 
         self.hxd = str(hex(id(self)))[-6:]
 
-        # TODO: update with change (pyee?)
         self.setup_calls()
 
     def setup_calls(self):
@@ -245,7 +212,6 @@ class Ref:
             self._value_eval = lambda *a, **kw: self.key(*a, **kw)
         else:
             # do not cross reference vars!
-            # TODO: allo for comp/key changes with events
             if self.key == "":  # return the component
                 p = lambda *a, **kw: self.comp
             elif self.use_dict:

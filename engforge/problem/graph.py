@@ -1,7 +1,7 @@
-"""The problem graph: the map of the problem space (docs/ENGFORGE_1.0.md, Part XI).
+"""The problem graph: the map of the problem space.
 
 `graph.G` is a `networkx.MultiDiGraph`. It maps every @forge class (``register``), the attributes
-and declarations on it, the combos the declarations are tagged with, and (from S2) every instance
+and declarations on it, the combos the declarations are tagged with, and every instance
 and what holds it. It validates the relationships between components: every path a declaration
 names becomes a ``names`` edge to the attribute it reaches, through the classes the slots accept.
 It routes events to the problems an instance is part of. It owns no logs or references, and one
@@ -57,7 +57,7 @@ holds the latest class of each name (module and qualified name): a class defined
 notebook cell or a function run again, replaces the one before, which stays in the map, marked
 superseded, while a class in the map still accepts or names it.
 
-Validation (docs/ENGFORGE_1.0.md, XI.8): a declaration's paths are checked against what an object
+Validation: a declaration's paths are checked against what an object
 holds when it is built (``check_declaration``) and when a problem starts (``verify(root)``, which
 also warns once for each class whose getters or procedures the access rule cannot follow); the
 class findings (``graph.verify()``) are a static lint of what no object of a class can satisfy as
@@ -147,15 +147,6 @@ def walks_members(obj, members) -> bool:
     if members is True:
         return True
     return members == WIDE and is_collection(obj) and bool(getattr(obj, "wide", False))
-
-
-def owns(cls, name) -> bool:
-    """`name` is a field, property or slot of the class itself (not of a collection's members)"""
-    return (
-        name in cls.input_fields()
-        or name in cls.system_properties_classdef()
-        or name in cls.slots_attributes()
-    )
 
 
 def member_items(holder):
@@ -1347,7 +1338,7 @@ class ProblemGraph:
         equation's single-path sides, and an integrator's state against ``[rate]·[axis unit]``.
         Checked only where BOTH ends declare a unit, so an un-annotated model is never touched
         (inert by default). A multi-path equation or objective side is left unchecked here (its
-        ``+``/``*`` structure is not known from the paths alone — a seam). Units compare after the
+        ``+``/``*`` structure is not known from the paths alone). Units compare after the
         SI derived units are expanded and nothing converts, so a scale difference (``mm`` vs ``m``)
         is a difference that names both ends."""
         from engforge import units as U

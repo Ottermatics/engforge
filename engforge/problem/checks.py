@@ -103,7 +103,7 @@ def _check_children(problem, root):
                     _refuse_transient_through(
                         child, option, text, value,
                         _laid_out_runs(child._children, gone=bool(child._revert), keys=below),
-                        None, others=sorted(inner),
+                        others=sorted(inner),
                         marches=_laid_out_marches(child._children, gone=bool(child._revert)),
                     )
                 try:
@@ -435,7 +435,7 @@ def _trap_message(problem, child, path, reader):
         f"{reader} reads it: the run would answer for {path} as it was. {fix}"
     )
 
-def _unfollowed_message(problem, child, path, reader, refusal, address=None):
+def _unfollowed_message(problem, child, path, reader, refusal):
     """what stops the run: the `path` a reverting `child` was given, where the map cannot follow
     `reader` (its `refusal`) to know whether it reads it"""
     name = child.name or child.verb
@@ -576,7 +576,7 @@ def _check_read_by(problem, run, child_run=None):
                 if through is None:
                     through = _through(problem)
                 _refuse_transient_through(
-                    problem, option, text, value, through[0], None, getattr(child_run, "plan", None),
+                    problem, option, text, value, through[0], getattr(child_run, "plan", None),
                     others=through[1], reader=reader.root, marches=through[3],
                 )
         owner = getattr(reader.root, "_problem", None)
@@ -894,7 +894,7 @@ def _cannot_follow(refusal) -> str:
 
 
 def _refuse_transient_through(
-    child, option, text, value, runs, refusal, plan=None, others=(), reader=None, marches=None
+    child, option, text, value, runs, plan=None, others=(), reader=None, marches=None
 ):
     """a problem reads `child.value` (by its `option`, `text`): refused where `value` reads a state
     that `child` does not march itself but the runs below it (`runs`: their paths, ``inner.runs``, or
@@ -906,7 +906,7 @@ def _refuse_transient_through(
     at several of its steps (`reader`: the run of the problem that reads, whose record says so). What
     `value` reads is followed through the properties it names, and, once `child` ran (`plan`, its
     run's), through its selected signals and procedures of every phase (a field a post signal copies
-    from a state). `refusal`: the access map's, where it cannot follow what `value` reads."""
+    from a state)."""
     # (here, not at the top: problem.py imports this module)
     from engforge.problem.problem import _queries, _record_keys
 

@@ -158,10 +158,14 @@ def is_nested() -> bool:
     return bool(graph.active) or bool(_running_procedures)
 
 
-def integrate(run, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, integrator=None, **kw):
+#: the largest step of a march's stepper, unless its integrator is given its own ``max_step``
+MAX_STEP_DT = 0.01
+
+
+def integrate(run, endtime=None, dt=None, time=None, integrator=None):
     """march the problem's states from the time its system reads (`graph.clock`: the transient
     marching it, else where the last transient that kept it left it) to `endtime`, or for
-    `time`. The engine steps scipy's RK45 (a step is at most `max_step_dt`, unless the integrator
+    `time`. The engine steps scipy's RK45 (a step is at most `MAX_STEP_DT`, unless the integrator
     is given its own ``max_step``) and records one row at each output time: every `dt` from the
     start, and the end time. An output time is a step of the transient (`_step`); a step that
     changes a field (its step code, a child, the loop body), and a post phase that changes a field
@@ -172,19 +176,15 @@ def integrate(run, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, 
 
     :param dt: the output spacing, handed to the rate hooks too; None: the duration over
         `OUTPUT_INTERVALS` (100)
-    :param X0: where this transient starts: values for states, and any other input of it (a
-        field, a component for a slot). The inputs are written and the system is brought up
-        to date before the states are read, so what is integrated is what is in the slots then.
     :param integrator: the scipy stepper for this march: None (RK45), a method name
         (``"Radau"``, ``"BDF"``, ...) or a dict ``{"method", "rtol", "atol", "max_step"}``
         (`resolve_integrator`)
-    :param kw: extra options passed to the stepper (``rtol``, ``atol``, ``first_step``)
     """
     sesh = run.root
     system = sesh.system
 
-    # the inputs that are not states go on first (they may fill a slot), then the signals and
-    # procedures they feed (those may too): only then is it known what is integrated
+    # the signals and procedures go first (they may fill a slot): only then is it known what is
+    # integrated
     compiled.compile(sesh)
     compiled._check_signal_writes(sesh, states=True)  # no signal overwrites a state
     # a transient marches one axis (Time, or a scalar axis such as years): its integrators may
@@ -200,10 +200,6 @@ def integrate(run, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, 
             f"a transient marches one axis; its integrators span {names}. Give each axis its "
             f"own simulate (one march per axis)."
         )
-    given = dict(X0) if X0 else {}
-    inputs = {k: v for k, v in given.items() if k not in sesh.plan.integrator_var_refs}
-    if inputs:
-        kernel.write_point(run, inputs, scope="integ")
     settle.pre_execute(run)
     sesh.update_dynamics()  # this transient's matrices, from its own parameters
 
@@ -214,9 +210,7 @@ def integrate(run, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, 
     if not intl_refs:
         raise Exception(f"no transient parameters found")
 
-    x_cur = {k: v.value(v.comp, sesh) for k, v in intl_refs.items()}
-    X0 = {**x_cur, **{k: v for k, v in given.items() if k in intl_refs}}
-    X0 = np.array([X0[p] for p in intl_refs], dtype=float)
+    X0 = np.array([v.value(v.comp, sesh) for v in intl_refs.values()], dtype=float)
     sesh.plan._state_layout = Layout(intl_refs)  # the integrator's state vector
 
     # the clock: that of a transient marching the system, else the time it was left at. A carried
@@ -259,7 +253,7 @@ def integrate(run, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, 
     built = sesh.plan._structure_seen  # the structure its states and rates were read from
     try:
         rate = lambda t, x: integral_rate(sesh, t, x, dt, Xss, Yobj)
-        stepper = stepper_cls(rate, start, X0, end, **{"max_step": max_step_dt, **step_opts, **kw})
+        stepper = stepper_cls(rate, start, X0, end, **{"max_step": MAX_STEP_DT, **step_opts})
         last = None
         while stepper.status == "running":
             message = stepper.step()
@@ -294,7 +288,7 @@ def integrate(run, endtime=None, dt=None, max_step_dt=0.01, X0=None, time=None, 
                             sesh.plan._state_layout = Layout(intl_refs)
                             Xss, Yobj = sesh.plan.problem_opt_vars, sesh.final_objectives
                         last = np.array(sesh.plan._state_layout.gather(), dtype=float)
-                        stepper = stepper_cls(rate, reached, last, end, **{"max_step": max_step_dt, **step_opts, **kw})
+                        stepper = stepper_cls(rate, reached, last, end, **{"max_step": MAX_STEP_DT, **step_opts})
                         break
             if sesh._stop is not None:
                 break
@@ -477,7 +471,7 @@ def _rates_read(run, changed) -> bool:
     return any(address in watch[0] for address in changed)
 
 
-def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **kw):
+def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
     """solve the selected problem from the current state: minimize the objectives over the
     unknowns under the problem's constraints, and leave the answer applied to the system.
 
@@ -487,7 +481,6 @@ def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **k
 
     :param Xref: the unknowns, name -> reference (default: the problem's)
     :param Yref: the objectives, name -> reference (default: the problem's)
-    :param output: a dictionary the results are added to
     :param post: run the post phase at the answer before it is reported (a transient's rate
         evaluation runs its own, once, at its end)
     :param steps: every x evaluated and the answer are steps of the problem (`_step`): its step
@@ -495,10 +488,10 @@ def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **k
         solve of a transient's rate evaluation). The answer's step runs once, at the answer
         that is kept.
     :param kw: optimizer arguments (method, tol, options, Xo, ...)
-    :return: the output dictionary: Xstart, Ystart, Xans, Yobj, Ycon, success, ans
+    :return: a dictionary: Xstart, Ystart, Xans, Yobj, Ycon, success, ans
     """
     sesh = run.root
-    # C2-lift: attaching child problems does not change graph.structure, so a cached compile
+    # attaching child problems does not change graph.structure, so a cached compile
     # would skip and leave the lifted unknowns out of Xref — force the rebuild when any child
     # lifts an unknown into this solve
     kids = getattr(sesh, "_children", None) or getattr(run, "_children", None) or ()
@@ -511,8 +504,7 @@ def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **k
     if Yref is None:
         Yref = sesh.final_objectives
 
-    # TODO: options for solver detail in response
-    dflt = {
+    output = {
         "Xstart": Ref.refset_get(Xref, prob=sesh),
         "Ystart": None,  # read through the evaluation, as every candidate is
         "Xans": None,
@@ -523,12 +515,6 @@ def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **k
         "weights": sesh._weights,
         "constraints": sesh.plan.constraints,
     }
-
-    if output:
-        dflt.update(output)
-        output = dflt
-    else:
-        output = dflt
 
     if len(Xref) == 0:
         # nothing moves: the solve evaluates, and its one step is the state as it is (as an
@@ -577,10 +563,10 @@ def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **k
     output["Xstart"] = dict(zip(layout.names, Xo))  # the start the solve read
 
     start = list(Xo)
-    # C2: a square set of equations with no objective and no inequality is a root-find, not a
+    # a square set of equations with no objective and no inequality is a root-find, not a
     # minimization — solve the residual vector to zero with scipy.optimize.root, which reaches
     # the root where SLSQP on the 1+r**2 objective stalls (~1e-6). A root that does not converge
-    # falls back to the minimizer, so a system root cannot handle keeps the old behavior.
+    # falls back to the minimizer, which solves what a root cannot.
     use_root = _use_root_solver(run, Xref, constraints, kw)
     use_nm = _use_objective_solver(run, Xref, constraints, kw)
     stopped = False
@@ -597,7 +583,7 @@ def solve_min(run, Xref=None, Yref=None, output=None, post=True, steps=True, **k
                 if use_root and run.log_level < 20:
                     run.info("root did not converge; falling back to the minimizer")
                 if use_nm:
-                    # C2: a single-unknown smooth objective, no constraints, default method — solved
+                    # a single-unknown smooth objective, no constraints, default method — solved
                     # gradient-free (Nelder-Mead): a flat optimum is reached past the
                     # finite-difference gradient floor a gradient solver stalls on (the multipoint
                     # rotor). One unknown keeps it cheap and reliable.
@@ -786,7 +772,7 @@ def _warn_if_flat(run, evaluators, Xref, Yref):
 
 
 def _use_root_solver(run, Xref, constraints, kw) -> bool:
-    """whether this solve is a square set of equations the engine solves as a root (C2): no
+    """whether this solve is a square set of equations the engine solves as a root: no
     declared objective, as many equations as unknowns, no inequality or box constraints, a
     steady problem (not a transient's rate solve), and no method asked for at the call (an
     explicit `method=` opts out, so the transient rate solve on SLSQP is never taken here)."""
@@ -858,7 +844,7 @@ def _run_root_solver(run, layout, Xo, steps, kw):
 
 def _use_objective_solver(run, Xref, constraints, kw) -> bool:
     """whether this solve is a single-unknown smooth optimization the engine solves gradient-free
-    (C2 / Nelder-Mead): one unknown, no inequality/equality constraints, a real objective to
+    (Nelder-Mead): one unknown, no inequality/equality constraints, a real objective to
     minimize (declared, or named with ``obj=``), and no method or options asked for. Scoped to one
     unknown — there the gradient-free search is cheap and reliable."""
     sesh = run.root
@@ -1154,10 +1140,6 @@ def _points(problem, matrix=None) -> "Result":
     # split singles vs jointly-varying groups (declaration order kept)
     singles = {k: v for k, v in _input.items() if not is_group_key(k)}
     groups = [(split_group_key(k), v) for k, v in _input.items() if is_group_key(k)]
-    # FIXME(points-language): materializes the whole point list; the iteration language
-    # needs a LAZY stream so filter/sub_search can prune before running (expensive problems).
-    # TODO(points-language): merge a points= iterable here (warn on legacy keys), and apply
-    # the iteration operators. Defined in docs/IDEAS.md §10.
     points = list(expand_point_factors(singles, groups, sequence))
 
     # the points of the whole run: each point for each active item of a collection seen one
@@ -1187,9 +1169,7 @@ def _run_points(problem, root, point, points, total, revert, carry):
 
     system = problem.system
     done = 0
-    # TODO(points-language): grouped iteration and iter=/iterfilter= replace this
-    # collection cross; the N² lever (iterate inner within a group). docs/IDEAS.md §10.
-    for itercomp in system._iterate_components():
+    for _ in system._iterate_components():
         for icur in points:
             done += 1
             # the last point keeps where the problem keeps, and where a loop steps it: then it is

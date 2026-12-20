@@ -4,30 +4,8 @@ import attr, numpy
 from engforge.properties import *
 import attrs
 
-# NOTE: engforge used to set the global pandas option `use_inf_as_na` here.
-# It is deprecated (removed in pandas 3.0), warned on every `import engforge`,
-# no engforge code reads pandas NA semantics, and a library has no business
-# mutating the importer's global pandas config.
-
 # Type Checking
-NUMERIC_TYPES = (float, int, numpy.int64, numpy.float64)
-NUMERIC_NAN_TYPES = (float, int, type(None), numpy.int64, numpy.float64)
-STR_TYPES = (str, numpy.string_)
 TABLE_TYPES = (int, float, str, type(None), numpy.integer, numpy.floating)
-
-
-# TODO: add min / max args & attrs boilerplate
-def NUMERIC_VALIDATOR():
-    return attr.validators.instance_of(NUMERIC_TYPES)
-
-
-def STR_VALIDATOR():
-    return attr.validators.instance_of(STR_TYPES)
-
-
-TAB_VALIDATOR_TYPE = (
-    attr.validators._InstanceOfValidator
-)  # our validators should require a type i think, at least for tabulation
 
 
 # Improved Attrs Creation Fields
@@ -73,6 +51,3 @@ def Options(*choices, **kwargs):
         **kwargs,
     )
     return a
-
-
-# def Numeric #TODO with min/max that is enforced in solver!

@@ -263,19 +263,16 @@ class Block:
     loop was between steps), `nth` (its number among the runs of its label there), `case` (its point in
     its run's input matrix), `outcome`, the call it is a case of (`call`), its `n` rows: the numbers as
     one array (`numbers`, its columns named by `index`, shared by the cases of one run), anything else
-    as `objects` (None once dropped past the record's cap); and a `state_key` (None: what a cache of runs
-    would key it by)"""
+    as `objects` (None once dropped past the record's cap)"""
 
     __slots__ = (
         "label", "loops", "nth", "case", "outcome", "call", "numbers", "index", "objects", "n", "serial",
-        "state_key",
     )
 
     def __init__(self, label, loops, nth, case, outcome, call, rows, serial):
         self.label, self.loops, self.nth, self.case = label, loops, nth, case
         self.outcome, self.call, self.serial = outcome, call, serial
         self.numbers, self.index, self.objects, self.n = rows
-        self.state_key = None
 
     @property
     def held(self) -> bool:
@@ -350,15 +347,6 @@ class Block:
         return f"<block {self.label} [{steps}] nth {self.nth} case {self.case}: {self.n} rows, {self.outcome}>"
 
 
-class RecordStore:
-    """Base for a store a record hands each block to as it is recorded (``record.stores``): a disk store
-    that keeps runs past the record's cap and across sessions subclasses it. The core attaches none."""
-
-    def put(self, block: Block):
-        """keep `block` (its keys and rows); override in a subclass"""
-        raise NotImplementedError
-
-
 class Refused(Exception):
     """a selection of the record that reads no runs as asked: `why` says what, `loop` the loops below whose
     runs span several of their steps (where naming them is the fix), `steps` how many"""
@@ -399,8 +387,7 @@ class Record:
     """every run of the problem run outermost (its `owner`), block by block (a `Block` per case of each
     run, `blocks` in the order recorded), the steps of the loops they ran inside (`loops`: run -> [its
     name, its last step, its outcome]), and the rows it keeps (`rows`, at most `cap`: past it the oldest
-    blocks' rows are dropped, once warned). `stores` are handed each block as it is recorded. Within one
-    step a run of a later settle pass replaces those of an earlier one (`add`)."""
+    blocks' rows are dropped, once warned). Within one step a run of a later settle pass replaces those of an earlier one (`add`)."""
 
     def __init__(self, owner, cap=RECORD_ROWS):
         self.owner = owner
@@ -408,7 +395,6 @@ class Record:
         self.blocks = {}  # serial -> Block, in the order recorded
         self.loops = {}  # run -> [name, last step, outcome]
         self.rows = 0
-        self.stores = []
         self._held = collections.deque()  # the serials of the blocks that hold rows, oldest first
         self._groups = {}  # loops -> (the pass procedures made their runs at, {serial: block})
         self._runs = {}  # (loops, label) -> the runs numbered there so far
@@ -458,8 +444,6 @@ class Record:
                 group[1][block.serial] = block
             self._held.append(block.serial)
             self.rows += block.n
-            for store in self.stores:
-                store.put(block)
         self._cap()
 
     def _forget(self, serial):

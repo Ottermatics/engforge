@@ -1111,8 +1111,8 @@ class Expression:
     def _subscript(self, node, paths, functions):
         """a bracket: its keys (the runs, read with the column; a window of time) and one position or
         mask (the rows of each run)"""
-        inside = node.slice.value if isinstance(node.slice, getattr(ast, "Index", ())) else node.slice
-        text = self._show(ast.unparse(node)) if hasattr(ast, "unparse") else self.text
+        inside = node.slice
+        text = self._show(ast.unparse(node))
         keys, item = {}, inside
         if isinstance(inside, ast.Name) and inside.id.startswith(_KEYS):
             keys, item = self._keys[int(inside.id[1:])][0], None
@@ -1185,7 +1185,7 @@ class Expression:
             raise ExpressionError("a call names a registered function: SUM(...), INT(...)")
         name = node.func.id
         fn = FUNCTIONS.get(name.upper())  # (one function per name, whatever its case)
-        arg_text = self._show(", ".join(ast.unparse(a) for a in node.args)) if hasattr(ast, "unparse") else ""
+        arg_text = self._show(", ".join(ast.unparse(a) for a in node.args))
         if fn is None and name.upper() in _NO_FUNCTION:
             raise ExpressionError(
                 f"{name}({arg_text}): there is no function {name.upper()}: {_NO_FUNCTION[name.upper()](arg_text)}"
@@ -1200,7 +1200,7 @@ class Expression:
         if any(isinstance(a, ast.Starred) for a in node.args):
             raise ExpressionError(f"{name}(*...): the values are given one by one")
         args = [self._build(a, paths, functions) for a in node.args]
-        text = self._show(ast.unparse(node)) if hasattr(ast, "unparse") else name
+        text = self._show(ast.unparse(node))
         options, by, given = {}, None, []
         for kw in node.keywords:
             if kw.arg == BY and fn.over in ("terms", "rows"):  # (a reducer's segments)
@@ -1210,12 +1210,12 @@ class Expression:
             if number is None:
                 raise ExpressionError(f"{name}: an option is a name given a number (alpha=0.9)")
             options[kw.arg] = number
-            given.append(self._show(ast.unparse(kw)) if hasattr(ast, "unparse") else f"{kw.arg}={number}")
+            given.append(self._show(ast.unparse(kw)))
         if not args:
             raise ExpressionError(f"{name}() is given no value")
         if fn.over in ("terms", "rows"):
             # (the call as written but for by=: what the warning names a spelling of)
-            written = Written(name, [self._show(ast.unparse(a)) if hasattr(ast, "unparse") else "" for a in node.args], given)
+            written = Written(name, [self._show(ast.unparse(a)) for a in node.args], given)
         if fn.over == "terms":
             return _reducer(fn, args, options, by, text, written)
         if fn.over == "rows":

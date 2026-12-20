@@ -1,11 +1,9 @@
 import logging
 import traceback
-import sys, os
+import sys
 import weakref
 from termcolor import colored
-import json
 
-global LOG_LEVEL
 LOG_LEVEL = logging.INFO
 
 # the objects that have a logger, {id: weak reference}: a level change reaches them. Weak, so
@@ -86,14 +84,8 @@ class LoggingMixin(logging.Filter):
 
     log_fmt = "[%(name)-24s]%(message)s"
 
-    slack_webhook_url = None
-    # log_silo = False
-
-    change_all_log_lvl = lambda s, *a, **kw: change_all_log_levels(*a, inst=s, **kw)
-
     @property
     def logger(self):
-        global LOG_LEVEL
         if self._log is None:
             # the object's own logger, kept off logging's registry of named loggers (which holds
             # them for good): it goes with the object. Records still reach the root logger.
@@ -104,32 +96,12 @@ class LoggingMixin(logging.Filter):
             # Apply Filter Info
             self._log.addFilter(_Named(self))
             self.installSTDLogger()
-            from engforge.env_var import EnvVariable, SLACK_WEBHOOK
-
-            # Hot Patch Class (EnvVar is logging mixin... soo... here we are)
-            if LoggingMixin.slack_webhook_url is None:
-                # Do this on the fly since we SecretVariable is a log component
-                LoggingMixin.slack_webhook_url = SLACK_WEBHOOK
             try:
                 _units[id(self)] = weakref.ref(self, _forget_unit(id(self)))
             except TypeError:  # not weakly referable: level changes reach it through its class
                 pass
 
         return self._log
-
-    def resetLog(self):
-        """reset log: a new logger is made at the next use"""
-        self._log = None
-
-    def resetSystemLogs(self, reseted=None):
-        """resets log on all internal instance LoggingMixins"""
-        self.resetLog()
-        if reseted is None:
-            reseted = set()
-        for k, v in self.__dict__.items():
-            if isinstance(v, LoggingMixin) and id(v) not in reseted:
-                reseted.add(id(v))
-                v.resetSystemLogs(reseted)
 
     def installSTDLogger(self):
         """We only want std logging to start"""
@@ -193,33 +165,10 @@ class LoggingMixin(logging.Filter):
         self.logger.error(m)
 
     def critical(self, *args):
-        """A routine to communicate to the root of the server network that there is an issue"""
+        """Writes to log as critical"""
         msg = self.extract_message(args)
         msg = self.message_with_identiy(msg, "magenta")
         self.logger.critical(msg)
-
-        # FIXME: setup slack notificatinos with env var
-        self.slack_notification(self.identity.title(), msg)
-
-    def slack_notification(self, category, message):
-        from engforge.env_var import SLACK_WEBHOOK, HOSTNAME
-
-        if SLACK_WEBHOOK.var_name in os.environ:
-            self.info("getting slack webhook")
-            url = SLACK_WEBHOOK.secret
-        else:
-            return
-        stage = HOSTNAME.secret
-        headers = {"Content-type": "application/json"}
-        data = {
-            "text": "{category} on {stage}:\n```{message}```".format(
-                category=category.upper(), stage=stage, message=message
-            )
-        }
-        self.info(f"Slack Notification : {url}:{category},{message}")
-        import requests  # (only a slack notification needs it: not a dependency of the core)
-
-        requests.post(url, data=json.dumps(data).encode("ascii"), headers=headers)
 
     def message_with_identiy(self, message: str, color=None):
         """converts to color and string via the termcolor library
@@ -234,8 +183,6 @@ class LoggingMixin(logging.Filter):
         for arg in args:
             if type(arg) is str:
                 return arg
-        if self.log_level < 0:
-            print(f"no string found for {args}")
         return ""
 
     @property

@@ -1,8 +1,6 @@
 from engforge.attributes import ATTR_BASE, AttributeInstance
 from engforge.dims import Dim
 
-import attrs, attr, uuid
-
 
 # Instance & Attribute definition for integration vars
 # Solver minimizes residual by changing independents
@@ -33,14 +31,6 @@ class IntegratorInstance(AttributeInstance):
         return {"rate": self.rate_ref, "var": self.var_ref}
 
     @property
-    def rates(self):
-        return {self.name: self.class_attr.rate}
-
-    @property
-    def integrated(self):
-        return {self.name: self.class_attr.var}
-
-    @property
     def var(self):
         return self.class_attr.var
 
@@ -55,32 +45,8 @@ class IntegratorInstance(AttributeInstance):
         return self.rate_ref.value(self.system, graph.innermost(self.system))
 
     @property
-    def constraints(self):
-        if hasattr(self, "_constraints"):
-            return self._constraints
-
-        return self.solver.constraints
-
-    @property
-    def slvtype(self):
-        return self.solver.slvtype
-
-    @property
     def combos(self):
         return self.solver.combos
-
-    @property
-    def normalize(self):
-        return self.solver.normalize
-
-    @property
-    def active(self):
-        if hasattr(self, "_active"):
-            return self._active
-
-
-# TODO: depriciate modes and update for dynamicmixin strategies
-# TODO: add Time.add_profile(parm, time:parameter_values, combos,active) to add a transient profile to be run on the system that is selectable by the user
 
 
 class Integrator(ATTR_BASE):
@@ -95,7 +61,6 @@ class Integrator(ATTR_BASE):
     #: the axis the integrator marches along (`Time` unless another is given)
     axis = None
     constraints: list
-    allow_constraint_override: bool = True
     instance_class = IntegratorInstance
 
     @classmethod
@@ -122,7 +87,7 @@ class Integrator(ATTR_BASE):
             rate=rate,
             active=active,
             axis=axis if axis is not None else Time,
-            constraints=[],  # TODO: parse kwargs for limits
+            constraints=[],
             combos=cls.process_combos(combos, add_combos=f"time,{var}"),
         )
         return cls._setup_cls(new_name, new_dict)
@@ -169,13 +134,9 @@ class Integrator(ATTR_BASE):
 
         cinx = cls.constraint_exists(type=kind, var=var)
         inix = cinx is not None
-        if cls.allow_constraint_override and inix:
-            # print(f'replacing constraint {cinx} with {kind} {value} {var}')
+        if inix:
             constraint = cls.constraints[cinx]
             constraint.update(const)
-        elif not cls.allow_constraint_override and inix:
-            cnx = cls.constraints[cinx]
-            raise Exception(f"constraint already exists! {cnx}")
         else:
             cls.constraints.append(const)
 

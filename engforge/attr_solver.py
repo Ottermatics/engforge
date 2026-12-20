@@ -3,22 +3,14 @@
 Additionally the Solver attribute is defined to add complex behavior to a system as well as add constraints and transient integration.
 """
 
-import attrs
 import inspect
-import uuid
-import numpy
-from contextlib import contextmanager
-import copy
-import datetime
 import typing
 
 from engforge.attributes import ATTR_BASE, AttributeInstance
 from engforge.expressions import is_path, parse as parse_expression, reference
-from engforge.system_reference import Ref, maybe_attr_inst, maybe_ref
+from engforge.system_reference import Ref, maybe_ref
 from engforge.properties import *
 from engforge.properties import _as_paths
-
-import itertools
 
 #: function attribute set by ``@Solver.procedure``: ``(combos or None, mode)``
 PROCEDURE_ATTR = "__engforge_procedure__"
@@ -36,8 +28,6 @@ class AttrSolverLog(LoggingMixin):
 log = AttrSolverLog()
 
 
-indep_type = typing.Union[str]
-dep_type = typing.Union[system_property, callable]
 ref_type = typing.Union[str, system_property, callable, float, int]
 
 
@@ -99,27 +89,9 @@ class SolverInstance(AttributeInstance):
                 return
 
             if hasattr(self, "rhs") and self.rhs is not None:
-                mult = 1
-                bias = None
-                power = None
-                # careful with kw vs positional args here
                 fun = lambda sys, prob: maybe_ref(
-                    self.lhs,
-                    SolverInstance,
-                    sys=sys,
-                    prob=prob,
-                    mult=mult,
-                    bias=bias,
-                    power=power,
-                ) - maybe_ref(
-                    self.rhs,
-                    SolverInstance,
-                    sys=sys,
-                    prob=prob,
-                    mult=mult,
-                    bias=bias,
-                    power=power,
-                )
+                    self.lhs, SolverInstance, sys=sys, prob=prob
+                ) - maybe_ref(self.rhs, SolverInstance, sys=sys, prob=prob)
                 fun.__name__ = f"{self.lhs}_{self.rhs}_{self.solver.slvtype}"
                 objfunc = Ref(self.system, fun)
             else:
@@ -135,24 +107,8 @@ class SolverInstance(AttributeInstance):
             if self.obj_ref is None:
                 self.obj = None  # it reaches into an empty slot
                 return
-            if self.solver.kind == "max":
-                mult = None
-                bias = None
-                power = None
-            else:
-                mult = None
-                bias = None
-                power = None
-
-            fun = lambda sys, prob: maybe_ref(
-                self.obj_ref,
-                SolverInstance,
-                sys=sys,
-                prob=prob,
-                mult=mult,
-                bias=bias,
-                power=power,
-            )
+            # (maximizing is done by the evaluator: drivers._evaluator)
+            fun = lambda sys, prob: maybe_ref(self.obj_ref, SolverInstance, sys=sys, prob=prob)
             fun.__name__ = f"obj_{self.solver.obj}_{self.solver.kind}"
             self.obj = Ref(self.system, fun)
             self.system.debug(f"solving with obj: {self.obj}")
@@ -181,15 +137,6 @@ class SolverInstance(AttributeInstance):
     def combos(self):
         return self.solver.combos
 
-    @property
-    def normalize(self):
-        return self.solver.normalize
-
-    @property
-    def active(self):
-        if hasattr(self, "_active"):
-            return self._active
-        return self.solver.active
 
     def get_alias(self, pre):
         # the declared var string (e.g. 'filt.w'); composed with the declaring
@@ -216,16 +163,13 @@ class SolverInstance(AttributeInstance):
 class Solver(ATTR_BASE):
     """solver creates subclasses per solver balance"""
 
-    obj: dep_type = None
-    var: indep_type = None
+    obj: typing.Union[system_property, callable] = None
+    var: str = None
     rhs: ref_type = None
     lhs: ref_type = None
     slvtype: str
     constraints: dict
     combos: list = None
-
-    normalize: ref_type
-    allow_constraint_override: bool = True
 
     # policy when a declared var/ref resolves into an empty (None) slot:
     # "warn" (once per problem), "error" (raise at establishment), or "skip"
@@ -296,12 +240,12 @@ class Solver(ATTR_BASE):
         return mark(fn) if fn is not None else mark
 
     @classmethod
-    def configure_for_system(cls, name, config_class, cb=None, **kwargs):
+    def configure_for_system(cls, name, config_class, **kwargs):
         """add the config class, and perform checks with `class_validate)
         :returns: [optional] a dictionary of options to be used in the make_attribute method
         """
         pre_name = cls.name  # random attr name
-        super(Solver, cls).configure_for_system(name, config_class, cb, **kwargs)
+        super(Solver, cls).configure_for_system(name, config_class, **kwargs)
 
         # change name of constraint  var if
         if cls.slvtype == "var":
@@ -315,7 +259,6 @@ class Solver(ATTR_BASE):
                 if "combos" not in const:
                     const["combos"] = "default"
 
-    # TODO: add normalize attribute to tune optimizations
     @classmethod
     def declare_var(cls, var: str, **kwargs):
         """
@@ -391,8 +334,6 @@ class Solver(ATTR_BASE):
         )
         return cls._setup_cls(new_name, new_dict)
 
-    obj = objective
-
     @classmethod
     def constraint_equality(
         cls, lhs: "system_property", rhs: "system_property" = 0, **kwargs
@@ -442,7 +383,6 @@ class Solver(ATTR_BASE):
 
     con_ineq = constraint_inequality
 
-    # TODO: add minimize / maximize / objective options
 
     # what a declaration names (an unknown is an int or float field; an equation's sides, a limit
     # and an objective name fields or properties) is checked when the object is built
@@ -495,13 +435,10 @@ class Solver(ATTR_BASE):
 
         cinx = cls.constraint_exists(type=kind, var=var)
         inix = cinx is not None
-        if cls.allow_constraint_override and inix:
+        if inix:
             log.debug(f"replacing constraint {cinx} with {kind} {value} {var}")
             constraint = cls.constraints[cinx]
             constraint.update(const)
-        elif not cls.allow_constraint_override and inix:
-            cnx = cls.constraints[cinx]
-            raise Exception(f"constraint already exists! {cnx}")
         else:
             cls.constraints.append(const)
 
@@ -512,7 +449,3 @@ class Solver(ATTR_BASE):
             if all([c[k] == v for k, v in kw.items()]):
                 return i
         return None
-
-
-# Support Previous SnakeCase
-Solver = Solver

@@ -2,8 +2,8 @@
 
 on init an instance of `Instance` type for any ATTR_BASE subclass is created"""
 
-import attrs, attr, uuid
-from engforge.logging import LoggingMixin, log
+import attrs, uuid
+from engforge.logging import LoggingMixin
 
 
 class ATTRLog(LoggingMixin):
@@ -13,16 +13,11 @@ class ATTRLog(LoggingMixin):
 log = ATTRLog()
 
 
-DEFAULT_COMBO = "default"
-
-
 class AttributeInstance:
     class_attr: "ATTR_BASE"
     system: "System"
     classname: str = "attribute"  # for ref compatability
-    backref: "ATTR_BASE"
 
-    # TODO: universal slots method
     # __slots__ = ["system", "class_attr"]
 
     def __init__(self, class_attr: "CLASS_ATTR", system: "System", **kwargs) -> None:
@@ -52,12 +47,7 @@ class AttributeInstance:
     def combos(self):
         return self.class_attr.combos
 
-    @property
-    def active(self):
-        return self.class_attr.active
 
-
-# TODO: add a concept of queries of ATTR_BASE subclasses, where multiple types may be selected or filtered, with individual arguments.
 class ATTR_BASE(attrs.Attribute):
     """A base class that handles initalization in the attrs meta class scheme by ultimately createing an Instance"""
 
@@ -68,7 +58,6 @@ class ATTR_BASE(attrs.Attribute):
     default_options: dict
     template_class = True
 
-    # TODO: add generic selection & activation of attributes
     active: bool
     combos: list
 
@@ -101,30 +90,13 @@ class ATTR_BASE(attrs.Attribute):
 
     # Initialization
     @classmethod
-    def configure_for_system(cls, name, config_class, cb=None, **kwargs):
+    def configure_for_system(cls, name, config_class, **kwargs):
         """add the config class, and perform checks with `class_validate)
         :returns: [optional] a dictionary of options to be used in the make_attribute method
         """
         log.debug(f"{cls.__name__} is being configured for {cls.attr_prefix}")
         cls.name = name
         cls.config_cls = config_class
-
-        if isinstance(cls.instance_class, ATTR_BASE) and not hasattr(
-            cls.instance_class, "backref"
-        ):
-            # get parent class
-            refs = [cls, ATTR_BASE]
-            mro_group = cls.mro()
-            mro_group = mro_group[: mro_group.index(ATTR_BASE)]
-            cans = [v for v in mro_group if v not in refs]
-            last = cans[-1]
-            cls.instance_class.backref = last
-        else:
-            pass
-            # print(f'backref exists {cls.instance_class.backref} {cls}')
-
-        if cb is not None:
-            cb(cls, config_class, **kwargs)
 
         return {}  # OVERWRITE ME "custom_options":False
 

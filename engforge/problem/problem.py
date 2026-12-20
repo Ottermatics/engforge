@@ -144,10 +144,8 @@ class Problem:
                 )
         self._given = _own_copy(merged)
         self._sequence = [_own_copy(row) for row in sequence] if sequence is not None else None
-        # TODO(points-language): the assembly point where points=/choose=/iter=/iterfilter=
-        # would be taken and the (lazy) iteration plan built. Defined in docs/IDEAS.md §10.
         self._revert, self._carry = revert, carry
-        # C2-lift: the unknown paths this problem's enclosing solve drives (as a child with lift=);
+        # the unknown paths this problem's enclosing solve drives (as a child with lift=);
         # the LiftRefs it builds from them are kept on the child and collected by the parent's
         # all_problem_vars from `_children` at compile — there is no separate registry
         self._lift = str_list_f(lift) if lift else None
@@ -239,7 +237,7 @@ class Problem:
             )
         child._used, child._parent = True, self  # its parent runs it
         self._children.append(child)
-        # C2-lift: a child's lift= unknowns become this (parent) problem's unknowns — one LiftRef per
+        # a child's lift= unknowns become this (parent) problem's unknowns — one LiftRef per
         # child, so the same field lifted by several children is several unknowns of the outer solve;
         # each is applied to the field just before its child runs (`_step`)
         if child._lift:
@@ -634,9 +632,8 @@ class Problem:
 
         return _Alone()
 
-    def _jacobian_on(self, root, of, wrt, step, values=False):
-        """the Jacobian of `jacobian` on the open root `root`; with `values`, also the inputs and
-        the outputs at the state it was taken: ``(DataFrame, x0, y0)``"""
+    def _jacobian_on(self, root, of, wrt, step):
+        """the Jacobian of `jacobian` on the open root `root`"""
         sesh = root.root
         system = self.system
         outputs = {**sesh.problem_eq, **sesh.plan.problem_ineq, **sesh.plan.problem_objs}
@@ -720,8 +717,6 @@ class Problem:
             J = np.zeros((len(outs), len(x0)))
         frame = pd.DataFrame(J, index=list(outs), columns=list(ins))
         frame.attrs["skipped"] = skipped
-        if values:
-            return frame, x0, np.array(y0, dtype=float)
         return frame
 
     @property

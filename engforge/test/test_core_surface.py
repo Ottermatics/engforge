@@ -6,14 +6,13 @@ import pathlib
 import unittest
 
 import engforge
-from engforge import configuration
+from engforge import configuration, properties
 from engforge.problem import Problem, compiled, drivers, kernel, options, problem, scope, settle
 from engforge.problem.graph import ProblemGraph
 from engforge.results import Case, Result
 from engforge.solver import SolverMixin
 
 MODULES = {
-    "_testing_components",
     "access",
     "attr_dynamics",
     "attr_signals",
@@ -22,7 +21,6 @@ MODULES = {
     "attributes",
     "audit",
     "binding",
-    "common",
     "component_collections",
     "components",
     "configuration",
@@ -450,7 +448,7 @@ class TestCoreSurface(unittest.TestCase):
 
         # (CACHE_AUDIT: the cache audit; VERIFY_JIT: a kept binding compared with one bound again.
         # A label is read wherever its runs ran: no switch chooses how)
-        found = set().union(*(switches(m) for m in (configuration,) + PACKAGE))
+        found = set().union(*(switches(m) for m in (configuration, properties) + PACKAGE))
         self.assertEqual(found, {"CACHE_AUDIT", "VERIFY_JIT"})
 
     def test_a_component_keeps_no_table_of_its_values_and_no_save_flag(self):

@@ -1,15 +1,12 @@
 import attr, attrs
 
 from engforge.engforge_attributes import AttributedBaseMixin
-from engforge.logging import LoggingMixin, log, change_all_log_levels
-from engforge.properties import *
+from engforge.logging import LoggingMixin, change_all_log_levels
 from engforge.env_var import EnvVariable
 from engforge.problem.graph import graph
 import randomname
-import datetime
 import copy
 import operator
-import weakref
 
 
 # make a module logger
@@ -120,8 +117,6 @@ def forge(cls=None, **kwargs):
             # must be here since can't inspect till after fields corrected
             run_pre_compile(acls)  # custom class compiler (ALL mro hooks)
             acls.validate_class()
-            if acls.__name__ != "Configuration":  # prevent configuration lookup
-                acls.compile_classes()  # compile subclasses
             graph.register(acls)  # its declarations are verified lazily, by the problem graph
             return acls
 
@@ -130,7 +125,7 @@ def forge(cls=None, **kwargs):
         acls = attr.s(
             cls,
             on_setattr=property_changed,
-            field_transformer=comp_transform,
+            field_transformer=signals_slots_handler,
             **dflts,
             **kwargs,
         )
@@ -139,8 +134,6 @@ def forge(cls=None, **kwargs):
         # must be here since can't inspect till after fields corrected
         run_pre_compile(acls)  # custom class compiler (ALL mro hooks)
         acls.validate_class()
-        if acls.__name__ != "Configuration":  # prevent configuration lookup
-            acls.compile_classes()  # compile subclasses
         graph.register(acls)  # its declarations are verified lazily, by the problem graph
         return acls
 
@@ -149,21 +142,7 @@ def forge(cls=None, **kwargs):
         def f(cls, *args):
             return forge(cls, **kwargs)
 
-        f.__name__ == "forge_wrapper"
-
         return f
-
-
-def meta(title, desc=None, **kwargs):
-    """a convienience wrapper to add metadata to attr.ib
-    :param title: a title that gets formatted for column headers
-    :param desc: a description of the property"""
-    out = {
-        "label": title.replace(".", "_").replace("-", "_").title(),
-        "desc": None,
-        **kwargs,
-    }
-    return out
 
 
 # Change tracking: one sink for every change to a forge object. The problem graph routes it to the
@@ -390,13 +369,6 @@ def scope_open(problem) -> ChangeLog:
     return entries
 
 
-def _later(problem) -> list:
-    """the open problems opened after `problem` (left open inside it)"""
-    ops = graph.open_problems
-    at = next((i for i, q in enumerate(ops) if q is problem), None)
-    return ops[at + 1 :] if at is not None else []
-
-
 _SEQ = operator.attrgetter("seq")
 
 
@@ -565,13 +537,10 @@ def _chain_change_hook(attribute):
 
 
 # Class Definition Wrapper Methods
-def signals_slots_handler(
-    cls, fields, slots=True, signals=True, solvers=True, sys=True
-):
+def signals_slots_handler(cls, fields):
     """
-    creates attributes as per the attrs.define field_transformer use case.
-
-    Customize initalization with slots,signals,solvers and sys flags.
+    creates attributes as per the attrs.define field_transformer use case: the fields, then the
+    slots, signals, solvers and integrators declared on the class.
     """
     log.debug(f"transforming signals and slots for {cls.__name__}")
 
@@ -627,28 +596,25 @@ def signals_slots_handler(
         out.append(name)
 
     # Add Slots
-    if slots:
-        for slot_name, slot in cls.slots_attributes().items():
-            at = slot.make_attribute(slot_name, cls)
-            out.append(at)
+    for slot_name, slot in cls.slots_attributes().items():
+        at = slot.make_attribute(slot_name, cls)
+        out.append(at)
 
     # Add Signals
-    if signals:
-        for signal_name, signal in cls.signals_attributes().items():
-            at = signal.make_attribute(signal_name, cls)
-            out.append(at)
+    for signal_name, signal in cls.signals_attributes().items():
+        at = signal.make_attribute(signal_name, cls)
+        out.append(at)
 
     # Add SOLVERS
-    if solvers:
-        for solver_name, solver in cls.solvers_attributes().items():
-            at = solver.make_attribute(solver_name, cls)
-            out.append(at)
+    for solver_name, solver in cls.solvers_attributes().items():
+        at = solver.make_attribute(solver_name, cls)
+        out.append(at)
 
-        # Add Time
-        for solver_name, solver in cls.transients_attributes().items():
-            # add from cls since not accessible from attrs
-            at = solver.make_attribute(solver_name, cls)
-            out.append(at)
+    # Add Time
+    for solver_name, solver in cls.transients_attributes().items():
+        # add from cls since not accessible from attrs
+        at = solver.make_attribute(solver_name, cls)
+        out.append(at)
 
     created_fields = set([o.name for o in out])
 
@@ -660,7 +626,6 @@ def signals_slots_handler(
         cls_properties = {}
 
     cls_dict = cls.__dict__.copy()
-    cls.__anony_store = {}
     # print(f'tab found!! {cls_properties.keys()}')
     for k, o in in_fields.items():
         if k not in created_fields:
@@ -690,7 +655,6 @@ def signals_slots_handler(
                         ) from None
 
                 sscb()  # (once here: a value that cannot be copied fails at the class, by name)
-                cls.__anony_store[k] = sscb
                 out.append(o.evolve(default=attrs.Factory(sscb)))
             else:
                 log.msg(f"{cls.__name__} adding attr: {o.name}")
@@ -709,13 +673,6 @@ def signals_slots_handler(
     return [_chain_change_hook(o) for o in out]
 
 
-# alternate initalisers
-comp_transform = lambda c, f: signals_slots_handler(
-    c, f, slots=True, signals=True, solvers=True, sys=False
-)
-
-
-# TODO: Make A MetaClass for Configuration, and provide forge interface there. Problem with replaceing metaclass later, as in the case of a singleton.
 @forge
 class Configuration(AttributedBaseMixin):
     """Configuration is a pattern for storing attributes that might change frequently, and proivdes the core functionality for a host of different applications.
@@ -725,8 +682,6 @@ class Configuration(AttributedBaseMixin):
     Common functionality includes an __on_init__ wrapper for attrs post-init method
     """
 
-    _temp_vars = None
-
     _use_random_name: bool = True
     name: str = attr.ib(
         default=attrs.Factory(name_generator, True),
@@ -734,11 +689,8 @@ class Configuration(AttributedBaseMixin):
         kw_only=True,
     )
 
-    _inherit_parent_attributres = True
     log_fmt = "[%(name)-24s]%(message)s"
-    log_silo = True
 
-    _created_datetime = None
     _subclass_init: bool = True
 
     # fields, other than slots, whose value decides which references exist
@@ -764,7 +716,6 @@ class Configuration(AttributedBaseMixin):
     def __attrs_post_init__(self):
         """This is called after __init__ by attr's functionality, we expose __oninit__ for you to use!"""
         self._log = None
-        self._created_datetime = datetime.datetime.utcnow()
         graph.add(self)  # a node of the problem graph, with edges to what it was built holding
 
         # subclass instance instance init causes conflicts in structures ect
@@ -823,58 +774,7 @@ class Configuration(AttributedBaseMixin):
         """an overrideable classmethod that executes when compiled, however will not execute as a subclass"""
         pass
 
-    @classmethod
-    def compile_classes(cls):
-        """compiles all subclass functionality"""
-        cls.cls_compile()
-        for subcls in cls.parent_configurations_cls():
-            if subcls.subcls_compile is not Configuration:
-                log.debug(f"{cls.__name__} compiling {subcls.__name__}")
-            subcls.subcls_compile()
-
-    @classmethod
-    def cls_compile(cls):
-        """compiles this class, override this to compile functionality for this class"""
-        pass
-
-    @classmethod
-    def subcls_compile(cls):
-        """reliably compiles this method even for subclasses, override this to compile functionality for subclass interfaces & mixins"""
-        pass
-
-    @classmethod
-    def parent_configurations_cls(cls) -> list:
-        """returns all subclasses that are a Configuration"""
-        return [c for c in cls.mro() if issubclass(c, Configuration)]
-
     # Identity & location Methods
-    @property
-    def filename(self):
-        """A nice to have, good to override"""
-        fil = (
-            self.identity.replace(" ", "_")
-            .replace("-", "_")
-            .replace(":", "")
-            .replace("|", "_")
-            .title()
-        )
-        filename = "".join(
-            [c for c in fil if c.isalpha() or c.isdigit() or c == "_" or c == "-"]
-        ).rstrip()
-        return filename
-
-    @property
-    def displayname(self):
-        dn = (
-            self.identity.replace("_", " ")
-            .replace("|", " ")
-            .replace("-", " ")
-            .replace("  ", " ")
-            .title()
-        )
-        # dispname = "".join([c for c in dn if c.isalpha() or c.isdigit() or c=='_' or c=='-']).rstrip()
-        return dn
-
     @property
     def identity(self):
         """A customizeable property that will be in the log by default"""
@@ -888,20 +788,3 @@ class Configuration(AttributedBaseMixin):
     def classname(self):
         """Shorthand for the classname"""
         return str(type(self).__name__).lower()
-
-    # Structural Orchestration Through Subclassing
-    @classmethod
-    def subclasses(cls, out=None):
-        """return all subclasses of components, including their subclasses
-        :param out: out is to pass when the middle of a recursive operation, do not use it!
-        """
-
-        # init the set by default
-        if out is None:
-            out = set()
-
-        for cls in cls.__subclasses__():
-            out.add(cls)
-            cls.subclasses(out)
-
-        return out

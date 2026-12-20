@@ -4,7 +4,6 @@ clock, the records of what it wrote and put back for the step around it, the pau
 it, its options and rows, and what it compiled (`plan`). A block is a verb's point, the solve of a
 solve point, or a block of code: its change log, and how it closes."""
 
-import datetime
 import sys
 import threading
 from collections.abc import Mapping
@@ -27,7 +26,6 @@ from engforge.problem.options import (
     slv_dflt_options,
 )
 from engforge.problem.graph import graph
-from engforge.solver_utils import ref_to_val_constraint
 from engforge.system_reference import Ref
 
 #: what a block takes from its run as it opens: its system, and how it closes on an error (unless
@@ -115,14 +113,10 @@ class Scope:
     _step_no = None
     _at_step = False
     _record = None  # the record of every run of the problem run outermost (`engforge.results.Record`)
-    record_rows = None  # the rows that record keeps (`record_rows=`, the outermost problem's option)
     tally = None  # "blocks": a function the rule refuses orders the pre pass by its tallied row
     _slv_kw: dict
     _weights: dict
     _dxdt: float
-    _run_start: float
-    _run_end: float
-    _run_time: float
     _converged: bool
 
     # the verb of the problem a run runs (None: a scope opened directly, and a block)
@@ -197,41 +191,30 @@ class Scope:
         for k in kw_in:
             kw_dict.pop(k)
 
-        # Define the handiling of rate integrals
-        # (kw_dict wins if both given; the old elif-less chain clobbered an
-        #  opts-supplied dxdt back to None, silently disabling dynamics for
-        #  any caller passing dxdt as a keyword — e.g. simulate)
+        # the handling of the rates: None/False (none), 0 (a steady solve), True (an integration);
+        # kw_dict wins if both are given
         dxdt = None  # by default dont consider dynamics
         if "dxdt" in opts and opts["dxdt"] is not None:
             dxdt = opts.pop("dxdt")
         if "dxdt" in kw_dict and kw_dict["dxdt"] is not None:
             dxdt = kw_dict.pop("dxdt")
 
-        if dxdt is not None and dxdt is not False:
-            if dxdt == 0:
-                pass
-            elif dxdt is True:
-                pass
-            elif isinstance(dxdt, dict):  # dxdt is a dictionary
-                # provide a set of values or function to have the solver solve for
-                pass
-            else:
-                raise IllegalArgument(f"bad dxdt value {dxdt}")
+        if dxdt is not None and dxdt is not False and dxdt is not True:
+            if isinstance(dxdt, Mapping) or dxdt != 0:
+                raise IllegalArgument(
+                    f"bad dxdt value {dxdt}: dxdt is None, False, 0 (a steady solve) or True"
+                )
         return kw_dict, verb, force_root, stepping, opt_in, opt_out, dxdt
 
     def __init__(self, system, kw_dict=None, *, point=None, **opts):
         """
         Opens a run of `system`, or a block of the run open now (see the class).
 
-        #TODO: exit system should abide by update / signals options
-
-        #TODO: provide data storage options for dataframe / table storage history/ record keeping (ss vs transient data)
-
         :param system: The system to be executed.
         :param point: an input point ({key: value}) written onto the system when the context is
             entered, before it is brought up to date (a verb's point)
         :param kw_dict: A keyword argument dictionary to be parsed for solver options, and removed from the outer context. Changes are made to this dictionary, so they are removed automatically from the outer context, and thus no longer passed to interior vars.
-        :param dxdt: The dynamics integration method. Default is None meaning that dynamic vars are not considered for minimization unless otherwise specified. Steady State can be specified by dxdt=0 all dynamic vars are considered as solver variables, with the constraint that their rate of change is zero. If a dictionary is passed then the dynamic vars are considered as solver variables, with the constraint that their rate of change is equal to the value in the dictionary, and all other unspecified rates are zero (steady).
+        :param dxdt: The dynamics integration method. Default is None meaning that dynamic vars are not considered for minimization unless otherwise specified. Steady State can be specified by dxdt=0 all dynamic vars are considered as solver variables, with the constraint that their rate of change is zero. dxdt=True integrates.
 
         #### Solver Selection Options
         :param combos: The selection of combos. Default is 'default'.
@@ -358,8 +341,6 @@ class Scope:
             self._result.system = system  # for dataframe column formatting
 
         self.session_id = next(_ids)
-        self._run_start = datetime.datetime.now()
-        self.name = system.name + "-" + str(self.session_id)[:8]
 
         if log.log_level < 5:
             self.info(f"establish {system}| {kw_dict} {kwargs}")
@@ -457,7 +438,6 @@ class Scope:
     # Context Manager Interface
     def __enter__(self):
         if self.entered:
-            # TODO: enable env-var STRICT MODE to fail on things like this
             self.warning(f"context already entered!")
         elif self.log_level < 10:
             self.debug(
@@ -723,13 +703,6 @@ class Scope:
                 self.debug(f"closing execution session")
             self._deactivate_root()
 
-        # the root context records the run timing
-        if self.is_root:
-            self._run_end = datetime.datetime.now()
-            self._run_time = self._run_end - self._run_start
-            if self.log_level <= 10:
-                self.debug(f"EXIT[{self.system.identity}] run time: {self._run_time}")
-
     # time context
     def _now(self):
         """the time of a row: the march's clock while a transient marches, else the time the system
@@ -783,7 +756,6 @@ class Scope:
 
         # now make up an objective
         elif not Yobj and Yeq:
-            # TODO: handle case of Yineq == None with root solver
             self.info(f"making Yobj from Yeq: {Yeq}")
             Yobj = {k: self.pos_obj(v) for k, v in Yeq.items()}
 
@@ -811,35 +783,6 @@ class Scope:
             out["time"] = sesh._now()
 
         return out
-
-    def get_ref_values(self, refs=None):
-        """returns the values of the refs"""
-        sesh = self.root
-        if refs is None:
-            if sesh.plan._volatile_refs:
-                compiled.gather_record_refs(sesh)  # what the components just computed
-            refs = sesh.plan.all_system_references
-        return Ref.refset_get(refs, sys=self.system, prob=self)
-
-    def values(self, keys=None):
-        """live snapshot of the system's references as a plain dict — the 1.0
-        state inspector that replaces the `data_dict` object surface.
-
-        :param keys: optional glob pattern or iterable of patterns (fnmatch,
-            case-insensitive) filtering the dotted ref names; default is every
-            system reference. Example: ``prob.values("comp.*")``.
-        """
-        vals = self.get_ref_values()
-        if keys is None:
-            return vals
-        import fnmatch
-
-        pats = [keys] if isinstance(keys, str) else list(keys)
-        return {
-            k: v
-            for k, v in vals.items()
-            if any(fnmatch.fnmatch(k.lower(), p.lower()) for p in pats)
-        }
 
     def revert_to_start(self):
         """put back every field changed since this context was entered, and the time a transient
@@ -925,13 +868,6 @@ class Scope:
             **kw,
         )
 
-    def critical(self, msg, *a, **kw):
-        log.critical(
-            f"{self.identity}|[{(self.root or self).verb or 'scope'}]  {msg}",
-            *a,
-            **kw,
-        )
-
     @property
     def kwargs(self):
         """copy of slv_kw args"""
@@ -949,7 +885,6 @@ class Scope:
             self.warning(
                 f"problem_eq has more items than variables {base_eq} {sesh.plan.Xref}"
             )
-            # TODO: in this case combine the rate_eq to prevent this error
 
         return base_eq
 
@@ -962,58 +897,29 @@ class Scope:
         if dxdt in [True, None] or dxdt is False:  # zero case
             return base_eq
 
-        Xrefs = sesh.plan.Xref
-        system = sesh.system
-        # henceforth, the rate shall be equal to somethign!
+        # a steady solve (dxdt=0): every rate is an equation
         base_eq.update(sesh.plan.dynamic_rate)
         base_eq.update(compiled.filter_vars(sesh.plan.integrator_rates))
-        out = {}
-        # TODO: handle callable case
-        if dxdt is not None and (isinstance(dxdt, dict) or abs(dxdt) > 0):
-            # add in the dynamic rate constraints
-            for var, varref in base_eq.items():
-                if isinstance(dxdt, dict) and var in dxdt:
-                    rate_val = dxdt.get(var, 0)  # zero default rate
-                elif isinstance(dxdt, (int, float)):
-                    rate_val = dxdt
-                    con_ref = ref_to_val_constraint(
-                        system,
-                        varref.comp,
-                        sesh,
-                        Xrefs,
-                        varref,
-                        "min",
-                        rate_val,
-                        return_ref=True,
-                    )
-                    out[var] = con_ref
-                else:
-                    out[var] = varref  # zip rate
-        else:
-            # thou shalt be zero (no ref modifications)
-            out = base_eq
-
-        return out
+        return base_eq
 
     @property
     def solveable(self):
         """checks the system's references to determine if its solveabl"""
         if self.root.plan.problem_opt_vars:
-            # TODO: expand this
             return True
         return False
 
     @property
     def all_problem_vars(self) -> dict:
         """solver variables + dynamics states when dynamic_solve is True + the unknowns lifted from
-        this problem's children (C2-lift: each is driven by this solve and applied to its child)"""
+        this problem's children (each is driven by this solve and applied to its child)"""
         sesh = self.root  # (the run's: a block answers as its run)
         varx = sesh.plan.ref_attrs.get("solver.var", {}).copy()
         # Add the dynamic states to be optimized (ignore if integrating)
         if sesh.dynamic_solve and not sesh._dxdt is True:
             varx.update(sesh.plan.dynamic_state)
             varx.update(compiled.filter_vars(sesh.plan.integrator_vars))
-        # C2-lift: a child's lift= unknowns are this solve's unknowns — one per child, under a
+        # a child's lift= unknowns are this solve's unknowns — one per child, under a
         # name stable across compiles (id(child)) so the optimizer's x maps to it consistently.
         for child in sesh._children:
             for i, lr in enumerate(getattr(child, "_lift_refs", ()) or ()):
@@ -1032,13 +938,7 @@ class Scope:
         if dxdt is True:
             return True
 
-        in_type = isinstance(dxdt, (dict, float, int))
-        bool_type = isinstance(dxdt, bool) and dxdt == True
-        if in_type or bool_type:
-            return True
-
-        return False
+        return isinstance(dxdt, (float, int))
 
     def __str__(self):
-        # TODO: expand this
         return f"Scope[{((self.root or self).verb or 'scope'):^12}][{str(self.session_id)[0:8]}-{str(self._problem_id)[0:8]}][{self.system.identity}]"

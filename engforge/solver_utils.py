@@ -5,6 +5,7 @@ from engforge.logging import LoggingMixin
 import inspect
 
 import numpy as np
+import scipy.optimize as sciopt
 import fnmatch
 
 
@@ -26,10 +27,6 @@ def ref_to_val_constraint(
     var_ref,
     kind,
     val,
-    contype="ineq",
-    return_ref=False,
-    *args,
-    **kwargs,
 ):
     """takes a var reference and a value and returns a function that can be used as a constraint for min/max cases. The function will be a function of the comp and the info dictionary. The function will return the difference between the var value and the value."""
     p = var_ref
@@ -60,13 +57,10 @@ def ref_to_val_constraint(
     else:
         raise ValueError(f"bad constraint value: {val}")
 
-    if return_ref:
-        return ref
-
-    return create_constraint(system, comp, Xrefs, contype, ref, ctx, *args, **kwargs)
+    return create_constraint(system, comp, Xrefs, "ineq", ref, ctx)
 
 
-def create_constraint(system, comp, Xref, contype: str, ref, prob, *args, **kwargs):
+def create_constraint(system, comp, Xref, contype: str, ref, prob):
     """one constraint of a problem from the reference `ref` that computes it: ``value()`` is
     ``ref.value(comp, prob)`` read off the system as it is now"""
     assert contype in (
@@ -75,7 +69,7 @@ def create_constraint(system, comp, Xref, contype: str, ref, prob, *args, **kwar
     ), f"bad constraint type: {contype}"
 
     if comp.log_level < 5:
-        comp.debug(f"create constraint {contype} {ref} {args} {kwargs}")
+        comp.debug(f"create constraint {contype} {ref}")
 
     def value():
         return ref.value(comp, prob)
@@ -219,7 +213,6 @@ def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=
     graph answered it: ``graph.takes``), and its name passes ``slv_vars``"""
     from engforge.attr_signals import SignalInstance
 
-    # TODO: allow solver_inst to be None for dyn-classes
     # proceed to filter active items if vars / combos inputs is '*' select all, otherwise discard if not active
     # corresponds to problem.options.slv_dflt_options
     if extra_kw is None:

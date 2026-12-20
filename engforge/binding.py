@@ -1,4 +1,4 @@
-"""A problem's references (S3 binding): ONE walk of what its system answers for (`parts`: what it
+"""A problem's references: ONE walk of what its system answers for (`parts`: what it
 reaches through its slots, and the members of its wide collections, each once under its name)
 gives
 
@@ -58,10 +58,10 @@ class Binding(NamedTuple):
 
 def parts(system, empty=False):
     """``(dotted prefix, object)`` for every object a problem on `system` answers for: what it
-    reaches through its slots, and the members of its wide collections with what they hold (C4: a
+    reaches through its slots, and the members of its wide collections with what they hold (a
     member is part of the problem like a component a slot holds), each once under its name
     (`graph.paths`). A one-at-a-time collection's members are not walked: the collection reports
-    its current member itself (a problem's own iteration replaces that mode in step I4). With
+    its current member itself. With
     `empty`, an empty slot is yielded as ``(prefix, None)``. Two objects under one name (a
     collection's slot and a member with that key, or a member's slot and a member whose key holds
     a dot), or an empty slot and a member, raise IllegalArgument."""
@@ -98,12 +98,6 @@ def _two_under_one_name(named, prefix, first, second):
         f"{key!r} names {held(first)} and {held(second)}: rename one, since their fields, rows "
         f"and declarations would share the name"
     )
-
-
-def declaring(system):
-    """``(dotted prefix, object)`` for every object whose declarations join a problem on `system`:
-    its parts (`parts`)"""
-    return parts(system)
 
 
 def bind(system, selection=None, *, check_dynamics=True, records=True) -> Binding:

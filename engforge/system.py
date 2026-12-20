@@ -1,4 +1,4 @@
-"""A System is a Configuration that orchestrates dataflow between components, as well as solving systems of equations in the presense of limits, as well as formatting results of each Component into reporting ready dataframe. System's solver behavior is inspired by NASA's numerical propulsion simulation system (NPSS) to solve systems of inequalities in complex systems.
+"""A System is a Configuration that orchestrates dataflow between components and solves its problems: equations, objectives and limits over its unknowns, and transients.
 
 Component or other subsystems are added to a System class with `Slots`:
     ```
@@ -10,36 +10,21 @@ Component's data flow is established via `SignalS` that are defined:
     ```
     class CustomSystem(System):
         signal_name = Signal.define(source_attr_or_property, target_attr)
-        control_signal = Signal.define(source_attr_or_property, target_attr,control_with='system.attr or slot.attr`)
     ```
     - source_attr: can reference a locally defined slot attribute (a la attr's fields) or any locally defined slot system property
     - target_attr: must be a locally defined slot attribute or system attribute.
 
-update description to include solver
-
 A system calculates its state when one of its verbs runs (`eval`, `solve`, `search`, `simulate`). A run brings the system up to date before anything is read (`settle.pre_execute`: the pre signals, then the pre procedures) and runs the post phase at each state it records (`settle.post_execute`).
-
-If the system encounters a subsystem in its solver routine, the subsystem is evald() and its results used as static in that iteration,ie it isn't included in the system level dependents if cyclic references are found.
-
-
-The solver uses the root or cobla scipy optimizer results on quick references to internal component references. Upon solving the system
-
-SignalS can be limited with constrains via `min or max` values on `NumericProperty` which can be numeric values (int or float) or functions taking one argument of the component it is defined on. Additionally signals may take arguments of `min` or `max` which are numeric values or callbacks which take the system instance as an argument.
 """
-
-import attrs
 
 from engforge.properties import *
 from engforge.logging import LoggingMixin
-from engforge.configuration import Configuration, forge
+from engforge.configuration import forge
 from engforge.components import SolveableInterface
 from engforge.problem.graph import graph
 from engforge.solver import SolverMixin
 
 import copy
-import collections
-import typing
-import numpy
 
 
 # make a module logger
@@ -59,8 +44,6 @@ class System(SolverMixin, SolveableInterface):
 
     The table is made up of these system references, allowing low overhead recording of systems with many variables.
 
-    When solving by default the run(revert=True) call will revert the system state to what it was before the system began.
-
     A system that is itself a state-space model (A/B/C/D matrices) also inherits engforge-3dyn's
     `engforge_3dyn.DynamicsMixin`.
     """
@@ -75,23 +58,6 @@ class System(SolverMixin, SolveableInterface):
     def run_id(self) -> int:
         problem = graph.innermost(self)
         return None if problem is None else problem.problem_id
-
-    @classmethod
-    def subclasses(cls, out=None):
-        """
-        return all subclasses of components, including their subclasses
-        :param out: out is to pass when the middle of a recursive operation, do not use it!
-        """
-
-        # init the set by default
-        if out is None:
-            out = set()
-
-        for cls in cls.__subclasses__():
-            out.add(cls)
-            cls.subclasses(out)
-
-        return out
 
     def clone(self):
         """returns a clone of this system, often used to iterate the system without affecting the input values at the last convergence step."""

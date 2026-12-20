@@ -12,7 +12,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 
 from engforge import access
-from engforge.binding import bind, bind_records, declaring
+from engforge.binding import bind, bind_records, parts
 from engforge.expressions import ExpressionError, parse as parse_expression
 from engforge.problem.options import IllegalArgument, log
 from engforge.problem.graph import graph, is_collection
@@ -100,7 +100,7 @@ class Layout:
 
 
 class LiftRef:
-    """C2-lift: a lifted unknown's handle on the OUTER problem. The outer optimizer drives it, but
+    """a lifted unknown's handle on the OUTER problem. The outer optimizer drives it, but
     ``set_value`` PARKS the value — it does not write the shared field, which several lifted children
     hold the same one of. The field is written by ``apply()`` just before the owning child runs, so
     each lifted child sees its own value. ``address`` is distinct per child (keyed by the child), so
@@ -855,7 +855,7 @@ def compile(run, force=False) -> bool:
     # a declaration resolves its references when its owner is built: resolve them again so
     # they follow a component that was swapped since
     volatile = False
-    for _, conf in declaring(sesh.system):
+    for _, conf in parts(sesh.system):
         for kind in ("signals", "solvers", "transients"):
             for inst in (getattr(conf, kind, None) or {}).values():
                 inst.compile()
@@ -903,7 +903,7 @@ def compile(run, force=False) -> bool:
     # through. Naming drift between the solver alias and the records (binding.bind) would drop every
     # x write (jac=0, the solver "converges" to the start value), so fail here instead.
     _refset = sesh.plan.all_comps_and_vars
-    # a lifted unknown (C2) writes through its LiftRef.apply to a real field, not under its own
+    # a lifted unknown writes through its LiftRef.apply to a real field, not under its own
     # scoped name, so it is exempt from the records-refset check
     _missing = [
         k for k, r in sesh.plan.Xref.items() if not isinstance(r, LiftRef) and k not in _refset
@@ -915,8 +915,7 @@ def compile(run, force=False) -> bool:
             f"settable refs: {sorted(k for k in _refset)[:20]}..."
         )
 
-    cons = {}  # TODO: parse additional constraints
-    sesh.plan.constraints = sys_solver_constraints(sesh, cons)
+    sesh.plan.constraints = sys_solver_constraints(sesh)
     _diagnose_missing_targets(sesh)
     # only now: a build that raised is tried again by the next compile
     sesh.plan._structure_seen = seen
@@ -1307,7 +1306,7 @@ def _leave_unknowns_around(run):
         )
 
 
-def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
+def sys_solver_constraints(run):
     """formatted as arguments for the solver"""
     sesh = run.root
     Xrefs = sesh.plan.Xref
@@ -1318,7 +1317,6 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
 
     extra_kw = run.kwargs
 
-    # TODO: move to kwarg parsing on setup
     deactivated = (
         ext_str_list(extra_kw, "deactivate", [])
         if "deactivate" in extra_kw and extra_kw["deactivate"]
@@ -1333,9 +1331,6 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
     slv_inst = sys_refs.get("type", {}).get("solver", {})
     trv_inst = {v.var: v for v in sys_refs.get("type", {}).get("time", {}).values()}
     sys_refs = sys_refs.get("attrs", {})
-
-    if add_con is None:
-        add_con = {}
 
     # The official definition of X var order
     Nstates = len(Xrefs)
@@ -1353,24 +1348,6 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
         "info": con_info,
     }
 
-    if isinstance(add_con, dict):
-        # Remove None Values
-        nones = {k for k, v in add_con.items() if v is None}
-        for ki in nones:
-            constraints.pop(ki, None)
-        assert all(
-            [callable(v) for k, v in add_con.items()]
-        ), f"all custom input for constraints must be callable with X as argument"
-        constraints["constraints"].extend(
-            [v for k, v in add_con.items() if v is not None]
-        )
-        labels.extend(str(k) for k, v in add_con.items() if v is not None)
-
-    if add_con is False:
-        constraints = {}  # youre free!
-        return constraints
-
-    # TODO: dynamic limits
     # Establish Anonymous Problem Constraint Refs
     for slvr, ref in sesh.plan.problem_opt_vars.items():
         assert not all(
@@ -1380,10 +1357,6 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
         xname = sesh.plan._var_alias.get(slvr, slvr)
         if slvr in slv_inst:
             slv = slv_inst[slvr]
-            slv_var = True  # mark a static varible
-        elif slvr in trv_inst:
-            slv = trv_inst[slvr]
-            slv_var = False  # a dynamic variable
         else:
             run.warning(f"no solver instance for {slvr} ")
             continue
@@ -1438,7 +1411,7 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
                         continue
 
                 # (an unknown named at the call keeps every bound declared on it)
-                if combos and combo_filter and slvr not in sesh.plan._named_vars:
+                if combos and slvr not in sesh.plan._named_vars:
                     filt = filter_combos(combo_var, slv, extra_kw, combos)
                     if not filt:
                         if log.log_level < 5:
@@ -1453,20 +1426,23 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
                 # get the index of the variable
                 x_inx = Xvars.index(xname)
 
-                # lookup rates for overlapping dynamic variables
-                rate_val = None
-                if sesh._dxdt is not None:
-                    if isinstance(sesh._dxdt, dict) and not slv_var:
-                        rate_val = sesh._dxdt.get(slvr, 0)
-                    elif not slv_var:
-                        rate_val = 0
+                # establish simple bounds w/ solver
+                if (
+                    kind in ("min", "max")
+                    and xname in Xvars
+                    and isinstance(cval, (int, float))
+                ):
+                    # intersected: names merged into one unknown each bound it
+                    minv, maxv = bnd_list[x_inx]
+                    if kind == "min":
+                        minv = cval if minv is None else max(minv, cval)
+                    else:
+                        maxv = cval if maxv is None else min(maxv, cval)
+                    bnd_list[x_inx] = [minv, maxv]
 
-                # add the dynamic parameters when configured
-                if not slv_var and rate_val is not None:
-                    # print(f'adding dynamic constraint {slvr} {rate_val}')
-                    # if kind in ('min','max') and slvr in Xvars:
+                # add the bias of cval to the objective function
+                elif kind in ("min", "max") and xname in Xvars:
                     varref = Xrefs[xname]
-                    # varref = slv.rate_ref
                     # Ref Case
                     ccst = ref_to_val_constraint(
                         system,
@@ -1475,54 +1451,16 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
                         Xrefs,
                         varref,
                         kind,
-                        rate_val,
-                        **kw,
+                        cval,
                     )
-                    # con_list.append(ccst)
-                    con_info.append(
-                        f"dxdt_{varref.comp.classname}.{slvr}_{kind}_{cval}"
-                    )
+                    con_info.append(f"val_{ref.comp.classname}_{kind}_{slvr}")
                     con_list.append(ccst)
-                    labels.append(f"the {kind} of {slvr}'s rate")
+                    labels.append(f"the {kind} of {slvr}")
 
-                # elif slv_var:
-                elif slv_var:
-                    # establish simple bounds w/ solver
-                    if (
-                        kind in ("min", "max")
-                        and xname in Xvars
-                        and isinstance(cval, (int, float))
-                    ):
-                        # intersected: names merged into one unknown each bound it
-                        minv, maxv = bnd_list[x_inx]
-                        if kind == "min":
-                            minv = cval if minv is None else max(minv, cval)
-                        else:
-                            maxv = cval if maxv is None else min(maxv, cval)
-                        bnd_list[x_inx] = [minv, maxv]
-
-                    # add the bias of cval to the objective function
-                    elif kind in ("min", "max") and xname in Xvars:
-                        varref = Xrefs[xname]
-                        # Ref Case
-                        ccst = ref_to_val_constraint(
-                            system,
-                            varref.comp,
-                            run,
-                            Xrefs,
-                            varref,
-                            kind,
-                            cval,
-                            **kw,
-                        )
-                        con_info.append(f"val_{ref.comp.classname}_{kind}_{slvr}")
-                        con_list.append(ccst)
-                        labels.append(f"the {kind} of {slvr}")
-
-                    else:
-                        run.warning(
-                            f"bad constraint: {cval} {kind} {slv_var}|{slvr}"
-                        )
+                else:
+                    run.warning(
+                        f"bad constraint: {cval} {kind} {slvr}"
+                    )
 
     for x_inx, (lo, hi) in enumerate(bnd_list):
         if lo is not None and hi is not None and lo > hi:
@@ -1553,7 +1491,6 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
                         "ineq",
                         cval,
                         run,
-                        **kw,
                     )
                 )
                 decl = getattr(slv, "solver", None)
@@ -1564,7 +1501,7 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
         if slvr in sesh.plan._named_zeros:  # named at the call: its path is zero
             con_info.append(f"eq_{slvr}")
             con_list.append(
-                create_constraint(system, ref.comp, Xrefs, "eq", ref, run, **kw)
+                create_constraint(system, ref.comp, Xrefs, "eq", ref, run)
             )
             labels.append(f"{slvr} = 0")
         elif slvr in slv_inst and slvr in all_refz.get("solver.eq", {}):
@@ -1588,7 +1525,6 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
                             "eq",
                             cval,
                             run,
-                            **kw,
                         )
                     )
                     decl = getattr(slv, "solver", None)
@@ -1605,12 +1541,11 @@ def sys_solver_constraints(run, add_con=None, combo_filter=True, **kw):
                     "eq",
                     ref,
                     run,
-                    **kw,
                 )
             )
             labels.append(f"the rate of {slvr}")
 
-    # C2-lift: a lifted unknown's bounds come from its declaration (the normal per-var loop does
+    # a lifted unknown's bounds come from its declaration (the normal per-var loop does
     # not reach a scoped lifted name); set them by position so a search (DE) has min/max on each
     for i, nm in enumerate(Xvars):
         ref = Xrefs.get(nm)

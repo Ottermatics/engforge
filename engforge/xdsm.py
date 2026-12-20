@@ -43,7 +43,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     from engforge.problem.options import get_extra_kws, refuse_removed_options, RUN_OPTIONS
     from engforge.problem.options import slv_dflt_options
     from engforge.problem.graph import graph
-    from engforge.binding import bind, declaring
+    from engforge.binding import bind, parts
     from engforge.solver_utils import filter_combos
 
     if map is not None and not isinstance(map, bool):
@@ -79,7 +79,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     slv_kw = get_extra_kws(dict(options), slv_dflt_options)
     dxdt = slv_kw.get("dxdt")
     # the declarations follow the components in the slots now, as a problem's build makes them
-    for _, conf in declaring(system):
+    for _, conf in parts(system):
         for kind in ("signals", "solvers", "transients"):
             for inst in (getattr(conf, kind, None) or {}).values():
                 inst.compile()
@@ -100,8 +100,6 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
 
 def _document(system, refs, procedures, swept, map=False) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
-    from engforge.problem.graph import graph
-
     from engforge.binding import parts
 
     for prefix, conf in parts(system):

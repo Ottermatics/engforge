@@ -5,9 +5,8 @@
 """
 
 
-import attrs, uuid
-from engforge.attributes import ATTR_BASE, AttributeInstance, DEFAULT_COMBO
-from engforge.attr_slots import SLOT_TYPES
+import uuid
+from engforge.attributes import ATTR_BASE, AttributeInstance
 
 VALID_MODES = ["pre", "post", "both"]
 
@@ -101,9 +100,6 @@ class Signal(ATTR_BASE):
             combos=cls.process_combos(combos, combo_dflt, combo_dflt),
             default_options=cls.default_options.copy(),
         )
-        new_slot = type(new_name, (Signal,), new_dict)
-        new_slot.default_options["default"] = new_slot.make_factory()
-        new_slot.default_options["validator"] = new_slot.configure_instance
         new_sig = cls._setup_cls(new_name, new_dict)
         return new_sig
 
@@ -114,7 +110,3 @@ class Signal(ATTR_BASE):
         from engforge.problem.graph import graph
 
         graph.check_declaration(instance, cls)
-
-
-# Support Previous API
-Signal = Signal

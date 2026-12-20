@@ -28,26 +28,16 @@ reverts and carries, solve and search keep and carry, simulate reverts and does 
 import attrs
 import math
 import numbers
-import uuid
-import numpy
-from contextlib import contextmanager
-import copy
-import datetime
 
 from engforge.properties import *
 from engforge.solveable import SolveableMixin
 from engforge.system_reference import *
-import pprint
-import itertools, collections
-import inspect
 
 from engforge.solver_utils import *
 from engforge.solver_utils import check_search_options
 from engforge.problem.drivers import resolve_integrator
 from engforge.problem.options import IllegalArgument, ROOT_OPTIONS, SOLVER_ONLY
 from engforge.problem.problem import Problem
-from engforge.attr_solver import Solver, SolverInstance
-import sys
 
 
 class SolverLog(LoggingMixin):
@@ -56,16 +46,10 @@ class SolverLog(LoggingMixin):
 
 log = SolverLog()
 
-#: options that select or configure a solver: `eval` does not solve and refuses them (the names are
-#: kept with the problem's options: problem.options.SELECTION_OPTIONS, SOLVER_ONLY)
-SOLVER_OPTIONS = SOLVER_ONLY
-
 
 # add to any SolvableMixin to allow solver use from its namespace
 class SolverMixin(SolveableMixin):
     """A base class inherited by solveable items providing the ability to solve itself"""
-
-    # TODO: implement constraint equality solver as root
 
     # Verbs: eval, solve, search and simulate. Each builds a `Problem` and runs
     # nothing; the problem is called, stepped or opened. Run inside another problem (e.g. from a procedure)
@@ -88,7 +72,7 @@ class SolverMixin(SolveableMixin):
             ``activate``, ``deactivate``: which signals and procedures are on).
             A solver option raises: use `solve`.
         """
-        given = [k for k in list(kwargs) + list(inputs or {}) if k in SOLVER_OPTIONS]
+        given = [k for k in list(kwargs) + list(inputs or {}) if k in SOLVER_ONLY]
         # (a field or a slot named like a solve's own option, scope or config, is an input)
         own = set(attrs.fields_dict(type(self))) | set(self.slots_attributes()) if given else ()
         bad = sorted(k for k in given if k in ROOT_OPTIONS or k not in own)
@@ -266,5 +250,4 @@ class SolverMixin(SolveableMixin):
     def jacobian(self, of=None, wrt=None, step=None, **selection):
         """the Jacobian (`Problem.jacobian`) of the problem ``solve(**selection)`` builds: `of`
         against `wrt` at the system's state now, on an evaluation of its own. It changes nothing."""
-        ### FIXME: jacobean is only valid at one point? What does selection mean if its a iter map input (N-D)
         return self.solve(**selection).jacobian(of=of, wrt=wrt, step=step)

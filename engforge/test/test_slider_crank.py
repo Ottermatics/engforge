@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 
-from engforge._testing_components import *
+from engforge.test.models import *
 
 
 class TestSliderCrank(unittest.TestCase):

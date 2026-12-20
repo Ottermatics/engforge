@@ -10,10 +10,9 @@ from engforge.system import System
 from engforge.env_var import EnvVariable
 from engforge.problem import Problem, Scope
 from engforge.system_reference import Ref
-from engforge.env_var import EnvVariable
 from engforge.logging import LoggingMixin, change_all_log_levels
 from engforge.access import mapping
 
 # We build off attrs officially for our interface / composition: `field` is `attrs.field` that also
-# takes units= (dim= is a deferred seam; see design §9)
+# takes units=
 from engforge.fields import field

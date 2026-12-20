@@ -2,7 +2,7 @@ import unittest
 from engforge.problem import Scope
 from engforge.problem.graph import graph
 from engforge.system import System, forge
-from engforge._testing_components import *
+from engforge.test.models import *
 import random
 
 

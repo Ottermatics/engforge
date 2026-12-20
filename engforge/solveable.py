@@ -1,27 +1,15 @@
 import functools
-import attrs, attr
-import uuid
 import numpy
-import numpy as np
-import scipy.optimize as sciopt
-from contextlib import contextmanager
-import copy
-import datetime
-import typing
 
 
-from engforge.attributes import AttributeInstance
 from engforge.engforge_attributes import AttributedBaseMixin
-from engforge.configuration import Configuration, forge
-from engforge.problem.graph import graph, is_collection, member_type, members_of, owns
+from engforge.configuration import Configuration
+from engforge.problem.graph import graph, is_collection
 from engforge.problem.graph import Missing, member_items
 from engforge.properties import *
 from engforge.system_reference import *
-from engforge.system_reference import Ref, RefFan
 from engforge.solver_utils import *
-from engforge.attr_dynamics import IntegratorInstance
 
-import collections
 import itertools
 
 
@@ -100,10 +88,9 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     # internals caching
     # instance attributes
 
-    # TODO: move all system / property & identification to the problem package or a new system identification class
     @functools.cached_property
     def signals(self):
-        """this is just a record of signals from this solvable. dont use this to get the signals, use high level signals strategy #TODO: add signals strategy"""
+        """this is just a record of signals from this solvable"""
         return {k: getattr(self, k) for k in self.signals_attributes()}
 
     @functools.cached_property
@@ -119,11 +106,7 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     @property
     def iterable_components(self) -> dict:
         """the collections in this object's slots that a verb goes through one member at a time
-        (not `wide`): the slots the problem graph lists for the class, read as they are now.
-
-        FIXME(points-language): the collection's STORED one-at-a-time mode (`wide=False`)
-        migrates to the problem input `iter=`/`iterfilter=` — the mode becomes a property of the
-        problem, not of the collection. Defined in docs/IDEAS.md §10."""
+        (not `wide`): the slots the problem graph lists for the class, read as they are now."""
         out = {}
         for name in graph.schema(type(self)).slots:
             held = getattr(self, name, None)
@@ -173,7 +156,6 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
 
             for out in itertools.product(*list(iter_vals.values())):
                 for ck, ikey in out:
-                    # TODO: progress bar or print location
                     components[ck].current_item = ikey
                 yield out
 

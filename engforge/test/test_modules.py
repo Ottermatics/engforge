@@ -14,9 +14,6 @@ import engforge
 class ImportTest(unittest.TestCase):
     """We test the compilation of all included modules"""
 
-    def test_import_common(self):
-        import engforge.common
-
     def test_import_components(self):
         import engforge.components
 
@@ -35,11 +32,8 @@ class ImportTest(unittest.TestCase):
         with self.assertRaises(ModuleNotFoundError):
             import engforge.problem_context  # noqa: F401
 
-    # engforge.eng.* moved to the engforge-<domain> toolboxes (1.0 split);
-    # their import-smoke tests now live in those repos' CI.
-
     def test_import_needs_no_package_the_core_does_not_declare(self):
-        # (requests: only a slack notification posts with it; plots are engforge-data's)
+        # (the core imports none of these; plots are engforge-data's)
         for package in ("requests", "pyee", "deepdiff", "matplotlib", "seaborn"):
             code = f"import sys; sys.modules[{package!r}] = None; import engforge"
             done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)

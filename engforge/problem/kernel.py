@@ -334,7 +334,7 @@ def _watch_after(run, child, child_run):
         if address in own or address in written:
             continue
         if unknown is not None:  # (whether it is read cannot be known: it stops unless written)
-            sesh._pending.setdefault(address, checks._unfollowed_message(owner, child, path, *unknown))
+            sesh._pending.setdefault(address, checks._unfollowed_message(owner, child, path, *unknown[:2]))
             continue
         reader = reads.get(address)
         if reader is not None:

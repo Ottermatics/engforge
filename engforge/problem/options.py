@@ -139,7 +139,7 @@ VERB_OPTIONS = {
 }
 
 
-def parse_default(key, defaults, input_dict, rmv=False, empty_str=True):
+def parse_default(key, defaults, input_dict, rmv=False):
     """``(option, False)``: the option given for `key` in `input_dict` (popped with `rmv`), a string
     split into names; else ``(the default, True)`` where `defaults` has one; else ``(None, None)``"""
     if key in input_dict:
@@ -155,9 +155,6 @@ def parse_default(key, defaults, input_dict, rmv=False, empty_str=True):
             return option, False
 
         elif isinstance(option, str):
-            if not empty_str and not option:
-                return None, False
-
             option = split_top(option)  # (an expression's own commas are not names')
 
         if isinstance(option, (list, tuple)):  # names, without the spaces around them
@@ -177,11 +174,7 @@ def get_extra_kws(
     use_defaults=True,
 ):
     """extracts the combo input from the kwargs"""
-    # extract combo input
-    if not _check_keys:
-        return {}
     _check_keys = _check_keys.copy()
-    # TODO: allow extended check_keys / defaults to be passed in, now every value in check_keys has a default
     cur_in = kwargs
     output = {}
     for p, dflt in _check_keys.items():
@@ -192,14 +185,4 @@ def get_extra_kws(
             output[p] = val
         if rmv:
             cur_in.pop(p, None)
-
-    # copy from data
-    filtr = dict(
-        list(
-            filter(
-                lambda kv: kv[1] is not None or kv[0] in _check_keys,
-                output.items(),
-            )
-        )
-    )
-    return filtr
+    return output

@@ -9,17 +9,14 @@ CostModel isonly supported in wide mode at this time.
 Types:
 1. ComponentList, ordered by index
 2. ComponentDict, ordered by key
-3. ComponentGraph,  ?#TODO:
 """
 
 from collections import UserDict, UserList
 from engforge import configuration
 from engforge.components import Component
-from engforge.attr_slots import Slot
 from engforge.configuration import forge
 from engforge.problem.graph import graph
 from engforge.typing import *
-from engforge.system_reference import Ref, system_property
 from engforge.properties import *
 
 
@@ -185,8 +182,6 @@ class ComponentIter(Component):
         else:
             list.__setitem__(box, slice(None), items)
 
-    # FIXME(points-language): `wide` as a STORED collection flag migrates to the problem input
-    # `iter=`/`iterfilter=` (one-at-a-time becomes a property of the problem). docs/IDEAS.md §10.
     @property
     def wide(self) -> bool:
         """every member's references in the row (True), or one member at a time (False)"""
@@ -331,8 +326,6 @@ class ComponentDict(ComponentIter, UserDict):
     """Stores components by name, and allows tabulation of them"""
 
     component_type: type = attrs.field(validator=check_comp_type)
-
-    # tabulate_depth:int = attrs.field(default=1) #TODO: impement this
 
     # Dict Setup
     def __on_init__(self):

@@ -1,5 +1,5 @@
 import unittest
-from engforge._testing_components import *
+from engforge.test.models import *
 from engforge.problem import Scope
 import itertools
 

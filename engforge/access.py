@@ -31,7 +31,6 @@ signal reads and writes into the one tally (`tally`), kept on the same edges for
 process."""
 
 import ast
-import builtins
 import contextlib
 import enum
 import heapq
@@ -80,7 +79,7 @@ _COMPUTED = frozenset(
 VERBS = frozenset({"eval", "solve", "search", "simulate"})
 #: the engine's own names that read and write nothing of the model
 NEUTRAL = frozenset(
-    {"msg", "debug", "info", "warning", "error", "critical", "identity", "classname", "displayname",
+    {"msg", "debug", "info", "warning", "error", "critical", "identity", "classname",
      "log_level", "logger", "message_with_identiy", "extract_message"}
 )
 #: methods that change their value in place
@@ -1575,7 +1574,7 @@ def _model_frame() -> bool:
 
 
 def _engine_name(mod) -> bool:
-    return mod.startswith("engforge.") and not mod.startswith(("engforge.test", "engforge._testing"))
+    return mod.startswith("engforge.") and not mod.startswith("engforge.test")
 
 
 def _fields(cls) -> frozenset:

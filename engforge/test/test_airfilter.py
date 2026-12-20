@@ -11,7 +11,7 @@ from engforge.attr_signals import Signal
 from engforge.attr_slots import Slot
 from engforge.properties import *
 
-from engforge._testing_components import *
+from engforge.test.models import *
 
 from scipy.optimize import curve_fit, least_squares
 import numpy as np

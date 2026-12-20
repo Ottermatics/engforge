@@ -1,5 +1,4 @@
-"""Pure input-matrix expansion for `run()`/`simulate()` — the engforge 1.0 run
-input layer (the MAP cycle element; see docs/ENGFORGE_1.0.md Part IV).
+"""Pure input-matrix expansion for the verbs (`eval`, `solve`, `search`, `simulate`).
 
 Three input forms ride the one kwargs channel:
 
@@ -8,7 +7,7 @@ Three input forms ride the one kwargs channel:
                      rows vary JOINTLY (zipped) and cross the other factors —
                      a partial factorial, not a complete outer product
   * ``sequence=[{...},{...}]``                        -> row-dict group, crossed
-                     innermost, overriding on key collision (legacy semantics)
+                     innermost, overriding on key collision
 
 This module is deliberately pure (no engforge imports, stdlib only): the
 engforge-specific validation (field/slot existence, value types) stays in
@@ -82,8 +81,7 @@ def normalize_group_rows(key: str, subkeys: list, rows) -> list:
 
 def expand_point_factors(singles: dict, groups: list, sequence: list = None):
     """yield merged point dicts: product over factors — singles first (kwargs
-    insertion order, matching legacy ordering exactly when no groups exist),
-    then groups in declaration order; the last factor varies fastest and
+    insertion order), then groups in declaration order; the last factor varies fastest and
     ``sequence`` rows are the innermost factor, OVERRIDING colliding keys
     (what ``Problem._points`` runs).
 
@@ -91,9 +89,6 @@ def expand_point_factors(singles: dict, groups: list, sequence: list = None):
     :param groups:  [(subkeys, rows)] — each group ONE factor of zipped rows
     :param sequence: list of override dicts (or None/[] -> one empty row)
     """
-    # TODO(points-language): this eager product is where the points iteration language
-    # (outer/inner/filter/map, grouped iteration, sub_search) will compose; its result is a
-    # lazy stream of points, not a materialized list. Defined in docs/IDEAS.md §10.
     factors = []
     for k, vals in singles.items():
         factors.append([{k: v} for v in vals])

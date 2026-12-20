@@ -2,8 +2,7 @@
 
 An axis has a name and a unit. `engforge.Time` is the axis ``"time"``, in seconds. Define another
 with ``X = Dim.define_axis("x", units="m")`` and look it up with ``Dim("x")``. An integrator marches
-along an axis with ``X.integrate(var, rate)`` (``Time.integrate(...)`` for time). Declaring a field
-or property as a coordinate along an axis (``dim=``) is a deferred seam (design §9).
+along an axis with ``X.integrate(var, rate)`` (``Time.integrate(...)`` for time).
 """
 
 __all__ = ["Dim"]

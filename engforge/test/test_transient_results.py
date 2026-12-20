@@ -226,6 +226,12 @@ class TestWhatTheProblemSetsIsItsOwn(unittest.TestCase):
                 b.simulate(dt=0.5, endtime=1.0, name="runs")()  # (a run of its steps marches h)
         self.assertAlmostEqual(b.h, 3.0, places=6)
 
+    def test_a_rate_other_than_zero_is_refused(self):
+        for given in ({"dh": 0.5}, {"h": 0.5}, 0.5):
+            with self.assertRaises(IllegalArgument) as said:
+                Basin(q=1.0).solve(dxdt=given)()
+            self.assertIn("dxdt", str(said.exception))
+
     def test_a_state_given_as_an_input_is_the_problems_own(self):
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="(u - 0.25)**2", x=0.5) as proc:

@@ -81,7 +81,7 @@ class TestSimulateResult(unittest.TestCase):
     original system — the Result is handed back explicitly instead"""
 
     def test_a_simulate_gives_one_case_per_episode(self):
-        from engforge._testing_components import SpringMass
+        from engforge.test.models import SpringMass
 
         s = SpringMass()
         res = s.simulate(dt=0.01, endtime=0.2)()
