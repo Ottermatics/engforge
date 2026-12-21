@@ -155,8 +155,8 @@ def _check_dt(problem, root, stepped=False):
         raise IllegalArgument(
             f"{problem!r} runs code at each of its output times ({'; '.join(what)}): give it dt=, the "
             f"spacing of its output times, which says how often that code runs: "
-            f"system.simulate(dt=..., time=...) or system.simulate(dt=..., endtime=...) (a simulate "
-            f"with no code at its output times records its duration over 100 when it is given no dt)"
+            f"system.simulate(dt, duration) (a simulate with no code at its output times records "
+            f"its duration over 100 when it is given no dt)"
         )
 
 def _prepare_watch(problem, root, inputs):
@@ -479,9 +479,9 @@ def _two_clocks(problem, around) -> str:
 def _own_addresses(problem, root, inputs) -> frozenset:
     """the addresses this problem writes itself, at every point, before it reads: its unknowns
     (the solver's x) and its inputs (`inputs`), and every other name of each of those quantities
-    (a signal's target is its source); an input of the sequence rows is its own only where every
-    row gives it, or where the first row does and each point carries on from the one before
-    (``carry=True``). A child that puts one of them back puts back the problem's own value. A
+    (a signal's target is its source); an input of the rows of inputs (``inputs=[...]``) is its
+    own only where every row gives it. A child that puts one of them back puts back the problem's
+    own value. A
     simulate's own are its inputs and its states: it solves for none of the system's unknowns,
     unless it solves at its rates (``run_solver=True``)."""
     from engforge.inputs import split_group_key
@@ -494,7 +494,7 @@ def _own_addresses(problem, root, inputs) -> frozenset:
     mine = [k for key in inputs for k in split_group_key(key)]
     rows = [set(row) for row in problem._sequence or ()]
     if rows:
-        mine += sorted(rows[0] if problem._carry else set.intersection(*rows), key=str)
+        mine += sorted(set.intersection(*rows), key=str)
     for path in dict.fromkeys(mine):
         own.update(_addresses_given(root, problem.system, path))
     for value in inputs.values():  # (a component it puts in a slot: its fields are the problem's)
@@ -867,14 +867,15 @@ def _state_fed(system, plan, text, own=(), marched=None):
 
 def _given_addresses(problem) -> frozenset:
     """the addresses `problem` sets itself, by what it was built with: its unknowns named with
-    ``vars=`` and its inputs (a steady solve, ``dxdt=``, sets every state)"""
+    ``vars=`` and its inputs (a steady solve, ``steady=``, sets every state)"""
     from engforge.inputs import split_group_key
 
     system, out = problem.system, set()
-    if problem._given.get("dxdt") not in (None, False):
+    if problem._given.get("steady") not in (None, False):
         return frozenset(_states(system))
     names = [k for key in problem._inputs_of(problem._given) for k in split_group_key(key)]
-    names += str_list_f(problem._given.get("vars")) if problem._given.get("vars") else []
+    named = problem._given.get("vars")
+    names += [n for n in (list(named) if isinstance(named, dict) else str_list_f(named) or []) if "*" not in n]
     for path in names:
         try:
             ref = graph.locate(system, path)

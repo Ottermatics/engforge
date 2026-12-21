@@ -251,7 +251,7 @@ class TestTransients(unittest.TestCase):
         small, big = Tank(h=0.0, rate=1.0), Tank(h=5.0, rate=3.0)
         f = ChooseFill(tank=small)
         f.small, f.big = small, big
-        res = f.simulate(dt=0.01, endtime=1.0, size=[1.0, 7.0, 2.0])()
+        res = f.simulate(dt=0.01, duration=1.0, size=[1.0, 7.0, 2.0])()
         ends = [(c.dataframe["tank.h"].iloc[0], c.dataframe["tank.h"].iloc[-1]) for c in res.cases]
         for (first, last), (want_first, want_last) in zip(ends, [(0, 1), (5, 8), (0, 1)]):
             self.assertAlmostEqual(first, want_first, places=6)
@@ -266,7 +266,7 @@ class TestTransients(unittest.TestCase):
 
         first, second = Tank(), Tank(h=5.0, rate=3.0)
         f = Fill(tank=first)
-        res = f.simulate(dt=0.01, endtime=1.0, tank=[second], **{"tank.rate": [4.0]})()
+        res = f.simulate(dt=0.01, duration=1.0, tank=[second], **{"tank.rate": [4.0]})()
         df = res.cases[0].dataframe
         self.assertAlmostEqual(df["tank.h"].iloc[0], 5.0, places=6)
         self.assertAlmostEqual(df["tank.h"].iloc[-1], 9.0, places=6)

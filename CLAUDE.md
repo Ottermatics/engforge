@@ -72,11 +72,19 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
   and a simulate that keeps its march inside a march of the same states raises. Each takes
   `revert=` (what stays
   afterwards; eval and simulate put the system back, solve and search keep the answer) and
-  `carry=` (where each point starts; steady verbs carry, simulate does not). Each run opens a run of its own
+  `after=` (start from the end state of another problem's run); each point starts from the run's start (a
+  solve's unknowns from the previous answer). Each run opens a run of its own
   (a `Scope`) and a block per input point, so a verb run from a procedure nests; a verb called on an open problem (`pb.simulate(...)`) attaches a child the
-  problem runs at each of its steps. The table is in `docs/GUIDE.md`.
+  problem runs at each of its steps. The table is in `docs/GUIDE.md`. A simulate takes a value over
+  time where it takes an input value (`engforge.trace.Trace`, a table `(times, values)`, a function of
+  `(t)` or `(t, system)`, or an expression with `time` the clock): its point declares it for the run
+  (`compiled._named_at_call`), `Trace.input` as a pre signal writing the field, `Trace.rate` as an
+  integrator of it (`min=` / `max=` its limits); the other verbs refuse one. An integrator's
+  `add_var_constraint` limits its state in a march (`drivers.integral_rate`).
 - Declarations: `Solver.declare_var`, `Solver.constraint_equality` / `con_eq`,
-  `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`, selected by `combos=`.
+  `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`, selected by `combos=` (tags and
+  names, `!x` leaves out). The options of each verb are in `engforge/problem/options.py`
+  (`VERB_OPTIONS`); no field or slot takes their names (`RESERVED`).
 - Expressions (`engforge/expressions.py`): an objective, an equation's side or `obj=` / `zeros=`
   may be an expression (`"RSS(p1, p2, cfg.y)"`): paths of the system (of the declaring object, in
   a declaration). At the call, `obj=` / `zeros=` may also read the runs in the record by their label

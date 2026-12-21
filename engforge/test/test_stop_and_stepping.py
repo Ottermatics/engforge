@@ -5,7 +5,7 @@ problem runs, and a problem left open is caught when another problem opens.
   this output time; a solve or a search tries no more candidates: the next ``next()`` is its answer
   step at the best point it tried (``proc.final`` True; a point whose objective or a limit is nan
   ranks after every point of numbers), where the body runs once, marked not converged (a solve's
-  failed answer goes back, ``fail_revert``; a search out of its budget keeps its best), and its row
+  failed answer goes back unless ``on_fail="keep"``; a search out of its budget keeps its best), and its row
   and kept state are that point's. At the answer step ``stop()`` adds nothing. ``stop(revert=True)``
   puts back everything the problem changed, ``stop(revert=False)`` keeps the end it reached;
 - the first ``next()`` checks that the ``with`` statement that opened the problem runs below it, in a
@@ -210,7 +210,7 @@ class TestStop(unittest.TestCase):
 
     def test_a_simulate_ends_at_this_output_time(self):
         b = Basin()
-        with b.simulate(dt=0.25, endtime=1.0, revert=False) as proc:
+        with b.simulate(dt=0.25, duration=1.0, revert=False) as proc:
             while proc.next():
                 if b.time == 0.5:
                     proc.stop()
@@ -218,7 +218,7 @@ class TestStop(unittest.TestCase):
         self.assertEqual(b.time, 0.5)
         self.assertAlmostEqual(b.h, h_at(0.5), places=5)
         b = Basin()
-        with b.simulate(dt=0.25, endtime=1.0) as proc:  # (it puts back: its default)
+        with b.simulate(dt=0.25, duration=1.0) as proc:  # (it puts back: its default)
             while proc.next():
                 if b.time == 0.5:
                     proc.stop()
@@ -239,7 +239,7 @@ class TestStop(unittest.TestCase):
         best = min(tried)
         self.assertFalse(out["success"])
         self.assertEqual(out["Xans"]["q"], best[1])
-        self.assertEqual(b.q, 1.0)  # a failed answer goes back (fail_revert, its default)
+        self.assertEqual(b.q, 1.0)  # a failed answer goes back (on_fail=None, its default)
         self.assertIn("stopped", repr(proc))
         b = Basin()
         tried = []
@@ -259,7 +259,7 @@ class TestStop(unittest.TestCase):
         seen = []
         with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as proc:
             while proc.next():
-                run = s.simulate(endtime=0.5, dt=0.1, name="runs")()
+                run = s.simulate(duration=0.5, dt=0.1, name="runs")()
                 seen.append((run.dataframe["quality"].iloc[-1], s.kp, run, proc.final))
                 if not proc.final and len(seen) >= 2 and seen[-1][0] > min(t[0] for t in seen):
                     proc.stop()  # (at a candidate worse than one before it)
@@ -296,7 +296,7 @@ class TestStop(unittest.TestCase):
             self.assertEqual(proc.result.outcome, "stopped")
             if revert is False:  # (kept: the best point's state, what the body wrote there included)
                 self.assertEqual((b.q, b.miss), best[1:])
-            else:  # (a solve's failed answer goes back, fail_revert: its own option)
+            else:  # (a solve's failed answer goes back: its own on_fail)
                 self.assertEqual((b.q, b.miss), (1.0, 0.0))
             self.assertTrue(clean())
 
@@ -306,7 +306,7 @@ class TestStop(unittest.TestCase):
         config = {"options": {"maxiter": 3, "popsize": 3, "seed": 0}}
         with s.search(vars="kp", obj="SUM(runs.quality[-1])", config=config) as proc:
             while proc.next():
-                run = s.simulate(endtime=0.5, dt=0.1, name="runs")()
+                run = s.simulate(duration=0.5, dt=0.1, name="runs")()
                 tried.append((run.dataframe["quality"].iloc[-1], s.kp, proc.final))
                 if len(tried) == 4:
                     proc.stop()
@@ -388,7 +388,7 @@ class TestStop(unittest.TestCase):
             while ev.next():
                 if b.q == 3.0:
                     ev.stop()  # (at the last point)
-        with b.simulate(dt=0.25, endtime=0.5) as sim:
+        with b.simulate(dt=0.25, duration=0.5) as sim:
             while sim.next():
                 if b.time == 0.5:
                     sim.stop()  # (at the last output time)
@@ -518,7 +518,7 @@ class TestStop(unittest.TestCase):
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 with b.search(vars="q", obj=obj, config=QUICK) as proc:
-                    b.simulate(time=1.0, dt=0.25, revert=False)()
+                    b.simulate(duration=1.0, dt=0.25, revert=False)()
                     tried = 0
                     while proc.next():
                         tried += 1
@@ -627,11 +627,11 @@ class TestTheSteppingCheck(unittest.TestCase):
 
         def helper(proc, s):
             while advance(proc):
-                s.simulate(endtime=0.2, dt=0.1, name="runs")()
+                s.simulate(duration=0.2, dt=0.1, name="runs")()
 
         def bar(proc, s):
             for _ in progress(iter(proc.next, None)):
-                s.simulate(endtime=0.2, dt=0.1, name="runs")()
+                s.simulate(duration=0.2, dt=0.1, name="runs")()
 
         for loop in (helper, bar):
             s = Lg(site=Site())
@@ -966,7 +966,7 @@ class TestMisusesNameTheirFix(unittest.TestCase):
 
     def test_a_reverting_simulate_is_at_its_end_after_the_loop(self):
         b = Basin()
-        with b.simulate(dt=0.25, endtime=1.0) as proc:
+        with b.simulate(dt=0.25, duration=1.0) as proc:
             while proc.next():
                 pass
             end = (b.time, b.h)
@@ -978,7 +978,7 @@ class TestMisusesNameTheirFix(unittest.TestCase):
     def test_a_reverting_eval_in_a_simulates_body_that_sets_its_input_is_refused(self):
         b = Basin()
         with self.assertRaises(IllegalArgument) as said:
-            with b.simulate(dt=0.25, endtime=1.0) as proc:
+            with b.simulate(dt=0.25, duration=1.0) as proc:
                 while proc.next():
                     b.eval(q=2.0 - b.h)()
         self.assertIn("puts its run back", str(said.exception))
@@ -1014,8 +1014,8 @@ class TestMisusesNameTheirFix(unittest.TestCase):
     def test_default_names_do_not_take_a_name_given(self):
         b = Basin()
         with b.eval() as pb:
-            one = pb.simulate(dt=0.5, endtime=1.0, name="simulate1")
-            two = pb.simulate(dt=0.5, endtime=1.0, q=2.0)
+            one = pb.simulate(dt=0.5, duration=1.0, name="simulate1")
+            two = pb.simulate(dt=0.5, duration=1.0, q=2.0)
         self.assertNotEqual(two.name, "simulate1")
         self.assertEqual(one.name, "simulate1")
 
@@ -1033,7 +1033,7 @@ class TestMisusesNameTheirFix(unittest.TestCase):
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as proc:
-                proc.simulate(endtime=0.5, dt=0.1, name="runs")()
+                proc.simulate(duration=0.5, dt=0.1, name="runs")()
         self.assertIn("without the call", str(said.exception))
         self.assertTrue(clean())
 
@@ -1041,7 +1041,7 @@ class TestMisusesNameTheirFix(unittest.TestCase):
         b = Basin()
         with self.assertRaises(IllegalArgument) as said:
             with b.solve(vars="q", obj="SUM(sim.h)") as proc:
-                sim = proc.simulate(dt=0.5, endtime=1.0, name="sim")
+                sim = proc.simulate(dt=0.5, duration=1.0, name="sim")
                 while proc.next():
                     sim()
         self.assertIn("not laid out", str(said.exception))
@@ -1050,7 +1050,7 @@ class TestMisusesNameTheirFix(unittest.TestCase):
     def test_names_that_cannot_be_read_are_refused(self):
         for name in ("runs.a", "time", "run*"):
             with self.assertRaises(IllegalArgument, msg=name):
-                Basin().simulate(dt=0.5, endtime=1.0, name=name)
+                Basin().simulate(dt=0.5, duration=1.0, name=name)
         with self.assertRaises(IllegalArgument) as said:
             Basin().eval(name=["a", "b"])
         self.assertIn("inputs={'name'", str(said.exception))
@@ -1098,13 +1098,13 @@ class TestMisusesNameTheirFix(unittest.TestCase):
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="quality"):
-                s.simulate(endtime=0.5, dt=0.1)()
+                s.simulate(duration=0.5, dt=0.1)()
         self.assertIn("warm start", str(said.exception))
         s = Lg(site=Site())
         with warnings.catch_warnings(record=True) as caught:  # (followed: a warm start, a flat objective)
             warnings.simplefilter("always")
             with s.solve(vars="kp", obj="quality") as proc:
-                s.simulate(endtime=0.5, dt=0.1, revert=False)()
+                s.simulate(duration=0.5, dt=0.1, revert=False)()
                 while proc.next():
                     pass
         self.assertTrue([w for w in caught if "one value" in str(w.message)])
@@ -1117,7 +1117,7 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
         for given in ({"u": 3.0}, {"x": 2.0}):
             d = Driven()
             with self.assertRaises(IllegalArgument, msg=given) as said:
-                with d.simulate(dt=0.25, endtime=1.0) as proc:
+                with d.simulate(dt=0.25, duration=1.0) as proc:
                     while proc.next():
                         d.eval(**given)()
             self.assertIn("puts its run back", str(said.exception), given)
@@ -1127,7 +1127,7 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
     def test_a_simulates_states_are_its_own(self):
         # (a reverting eval given the state looks at another state; the march goes on from its own)
         d = Driven()
-        with d.simulate(dt=0.25, endtime=1.0) as proc:
+        with d.simulate(dt=0.25, duration=1.0) as proc:
             while proc.next():
                 d.eval(h=[0.9], name="look")()
         self.assertAlmostEqual(proc.result.dataframe["h"].iloc[-1], h_at(1.0), places=5)
@@ -1135,14 +1135,14 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
 
     def test_a_simulate_that_solves_at_its_rates_owns_its_unknowns(self):
         f = Follower()
-        with f.simulate(dt=0.05, endtime=0.2, run_solver=True) as proc:
+        with f.simulate(dt=0.05, duration=0.2, run_solver=True) as proc:
             while proc.next():
                 f.eval(q=10.0)()  # (q is solved at every rate: the march's own)
         df = proc.result.dataframe
         self.assertLess(abs(df["q"] - (2.0 + df["h"])).max(), 1e-7)
         f = Follower()
         with self.assertRaises(IllegalArgument):
-            with f.simulate(dt=0.05, endtime=0.2) as proc:
+            with f.simulate(dt=0.05, duration=0.2) as proc:
                 while proc.next():
                     f.eval(q=10.0)()
         self.assertTrue(clean())
@@ -1151,7 +1151,7 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
         # (a look in a march given k at its own value: put back, k is what it was, so nothing is lost
         # and nothing is refused)
         for system, name in ((Basin(), "q"), (Driven(), "u")):
-            with system.simulate(endtime=0.3, dt=0.1) as sim:
+            with system.simulate(duration=0.3, dt=0.1) as sim:
                 while sim.next():
                     system.eval(**{name: [getattr(system, name)]}, name="look")()
             self.assertAlmostEqual(sim.result.dataframe["h"].iloc[-1], h_at(0.3), places=5)
@@ -1231,7 +1231,7 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
         b = Basin()
         with b.eval(q=[2.0, 3.0]) as proc:
             while proc.next():
-                for wrong in ({"keep": True}, {"fail_revert": False}):
+                for wrong in ({"keep": True}, {"on_fail": "keep"}):
                     with self.assertRaises(IllegalArgument, msg=wrong) as said:
                         proc.stop(**wrong)
                     self.assertIn("revert=", str(said.exception))
@@ -1241,14 +1241,14 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
     def test_the_input_refusal_in_a_simulates_body_offers_only_revert_false(self):
         b = Basin()
         with self.assertRaises(IllegalArgument) as said:
-            with b.simulate(dt=0.25, endtime=1.0) as proc:
+            with b.simulate(dt=0.25, duration=1.0) as proc:
                 while proc.next():
                     b.eval(q=2.0 - b.h)()
         text = str(said.exception)
         self.assertIn("revert=False", text)
         self.assertNotIn("by name", text)
         b = Basin()
-        with b.simulate(dt=0.25, endtime=1.0) as proc:  # (followed: the input reaches the march)
+        with b.simulate(dt=0.25, duration=1.0) as proc:  # (followed: the input reaches the march)
             while proc.next():
                 b.eval(q=2.0 - b.h, revert=False)()
         self.assertGreater(proc.result.dataframe["h"].iloc[-1], h_at(1.0) + 0.05)

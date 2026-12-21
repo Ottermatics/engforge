@@ -160,7 +160,7 @@ class TestBind(unittest.TestCase):
 
         p, t = Plant(sizer=Sizer()), Tank()
         p.solve(combos="outer")()
-        t.simulate(dt=0.1, endtime=0.5)()
+        t.simulate(dt=0.1, duration=0.5)()
         p.eval(d=[1.0, 2.0])()
         for root in (p, t):
             for _, obj in graph.walk(root):

@@ -100,7 +100,7 @@ def sites():
 
 
 def miss_of(b):
-    return (b.simulate(dt=0.1, endtime=1.0)().dataframe["h"].iloc[-1] - 0.5) ** 2
+    return (b.simulate(dt=0.1, duration=1.0)().dataframe["h"].iloc[-1] - 0.5) ** 2
 
 
 def clean():
@@ -111,7 +111,7 @@ def laid_out(s, obj="SUM(runs.quality[-1])"):
     """the form that needs no loop: the children laid out in the block run at every step"""
     with s.solve(vars="kp", obj=obj) as pb:
         for site in sites():
-            pb.simulate(site=site, endtime=0.5, dt=0.1, name="runs")
+            pb.simulate(site=site, duration=0.5, dt=0.1, name="runs")
     return pb
 
 
@@ -123,7 +123,7 @@ class TestNext(unittest.TestCase):
             while proc.next():
                 seen.append(s.kp)
                 for site in sites():
-                    s.simulate(site=site, endtime=0.5, dt=0.1, name="runs")()
+                    s.simulate(site=site, duration=0.5, dt=0.1, name="runs")()
         self.assertGreater(len(seen), 3)
         self.assertTrue(proc.result["output"][0]["success"])
         self.assertTrue(clean())
@@ -135,7 +135,7 @@ class TestNext(unittest.TestCase):
         with looped.solve(vars="kp", obj="SUM(runs.quality[-1])") as proc:
             while proc.next():
                 for site in sites():
-                    looped.simulate(site=site, endtime=0.5, dt=0.1, name="runs")()
+                    looped.simulate(site=site, duration=0.5, dt=0.1, name="runs")()
         self.assertEqual(looped.kp, laid.kp)
         self.assertTrue(clean())
 
@@ -146,7 +146,7 @@ class TestNext(unittest.TestCase):
         with s.solve(vars="kp", obj="total") as proc:
             while proc.next():
                 ends = [
-                    s.simulate(site=site, endtime=0.5, dt=0.1)().dataframe["quality"].iloc[-1]
+                    s.simulate(site=site, duration=0.5, dt=0.1)().dataframe["quality"].iloc[-1]
                     for site in sites()
                 ]
                 s.total = ends[0] + ends[1]
@@ -159,8 +159,8 @@ class TestNext(unittest.TestCase):
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="SUM(slow.quality[-1]), SUM(fast.quality[-1])") as proc:
             while proc.next():
-                s.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="slow")()
-                s.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name="fast")()
+                s.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="slow")()
+                s.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name="fast")()
         laid = Lg(site=Site())
         laid_out(laid)
         self.assertAlmostEqual(s.kp, laid.kp, places=4)
@@ -181,7 +181,7 @@ class TestNext(unittest.TestCase):
             while proc.next():
                 points.append(proc.final)
         self.assertEqual(points, [True, True])
-        with b.simulate(dt=0.25, endtime=1.0) as proc:
+        with b.simulate(dt=0.25, duration=1.0) as proc:
             times = []
             while proc.next():
                 times.append((b.time, proc.final))
@@ -202,7 +202,7 @@ class TestNext(unittest.TestCase):
     def test_a_body_that_writes_restarts_the_march_there(self):
         # q steps from 1 to 0 at t = 0.5: h rises to 1 - e^-0.5, then decays from there
         b = Basin()
-        with b.simulate(dt=0.25, endtime=1.0, revert=False) as proc:
+        with b.simulate(dt=0.25, duration=1.0, revert=False) as proc:
             while proc.next():
                 if b.time == 0.5:
                     b.q = 0.0
@@ -414,7 +414,7 @@ class TestResultsByName(unittest.TestCase):
 
     def test_a_name_that_is_a_value_of_the_system_is_refused(self):
         with self.assertRaises(IllegalArgument) as said:
-            Lg(site=Site()).simulate(endtime=0.5, dt=0.1, name="quality")
+            Lg(site=Site()).simulate(duration=0.5, dt=0.1, name="quality")
         self.assertIn("quality", str(said.exception))
 
     def test_a_name_no_problem_of_the_step_gave_is_refused_at_the_read(self):
@@ -422,7 +422,7 @@ class TestResultsByName(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as proc:
                 while proc.next():
-                    s.simulate(site=Site(), endtime=0.5, dt=0.1)()  # (not named)
+                    s.simulate(site=Site(), duration=0.5, dt=0.1)()  # (not named)
         self.assertIn("runs", str(said.exception))
         self.assertIn("name=", str(said.exception))
         self.assertEqual(s.kp, 1.0)
@@ -432,11 +432,11 @@ class TestResultsByName(unittest.TestCase):
         one = Lg(site=Site())
         with one.solve(vars="kp", obj="SUM(runs.quality[-1])") as proc:
             while proc.next():
-                one.simulate(endtime=0.5, dt=0.1, name="runs")()
+                one.simulate(duration=0.5, dt=0.1, name="runs")()
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as proc:
             while proc.next():
-                Lg(site=Site(), kp=s.kp).simulate(endtime=0.5, dt=0.1, name="runs")()
+                Lg(site=Site(), kp=s.kp).simulate(duration=0.5, dt=0.1, name="runs")()
         self.assertEqual(s.kp, one.kp)
         self.assertTrue(clean())
 
@@ -456,7 +456,7 @@ class TestMisuse(unittest.TestCase):
         b = Basin()
         with self.assertRaises(IllegalArgument) as said:
             with b.solve(vars="q", obj="SUM(sim.h)") as proc:
-                sim = proc.simulate(dt=0.5, endtime=1.0, name="sim")
+                sim = proc.simulate(dt=0.5, duration=1.0, name="sim")
                 while proc.next():
                     sim()
         self.assertIn("runs it at each of its steps", str(said.exception))
@@ -477,7 +477,7 @@ class TestMisuse(unittest.TestCase):
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="quality"):
-                s.simulate(site=Site(), endtime=0.5, dt=0.1)()
+                s.simulate(site=Site(), duration=0.5, dt=0.1)()
         text = str(said.exception)
         self.assertIn("revert=False", text)
         self.assertIn("next()", text)
@@ -487,7 +487,7 @@ class TestMisuse(unittest.TestCase):
     def test_a_kept_problem_in_the_block_sets_where_the_steps_start(self):
         b = Basin()
         with b.eval(q=[2.0]) as pb:
-            b.simulate(dt=0.1, endtime=1.0, revert=False)()
+            b.simulate(dt=0.1, duration=1.0, revert=False)()
         self.assertAlmostEqual(pb.result.dataframe["h"].iloc[-1], 1 - math.exp(-1.0), places=5)
         self.assertEqual(b.h, 0.0)  # eval puts back what changed
         self.assertTrue(clean())
@@ -507,7 +507,7 @@ class TestMisuse(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="SUM(inner.quality)") as pb:
                 with pb.solve(vars="kf", obj="SUM(runs.quality[-1])", name="inner") as inner:
-                    inner.simulate(site=Site(), endtime=0.5, dt=0.1, name="runs")
+                    inner.simulate(site=Site(), duration=0.5, dt=0.1, name="runs")
         self.assertIn("runs.quality[-1, inner=-1]", str(said.exception))
         self.assertEqual((s.kp, s.kf), (1.0, 0.0))
         self.assertTrue(clean())
@@ -515,11 +515,11 @@ class TestMisuse(unittest.TestCase):
     def test_an_outer_reads_its_nested_problems_children_by_their_label(self):
         direct = Lg(site=Site())
         with direct.solve(vars="kp", obj="SUM(runs.quality[-1])") as pb:
-            pb.simulate(endtime=0.5, dt=0.1, name="runs")
+            pb.simulate(duration=0.5, dt=0.1, name="runs")
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as pb:
             with pb.eval(name="inner") as inner:
-                inner.simulate(endtime=0.5, dt=0.1, name="runs")
+                inner.simulate(duration=0.5, dt=0.1, name="runs")
         self.assertEqual(s.kp, direct.kp)
         self.assertTrue(clean())
 
@@ -530,7 +530,7 @@ class TestMisuse(unittest.TestCase):
                 while outer.next():
                     with s.solve(vars="kf", obj="SUM(runs.quality[-1])", name="inner") as inner:
                         while inner.next():
-                            s.simulate(endtime=0.5, dt=0.1, name="runs")()
+                            s.simulate(duration=0.5, dt=0.1, name="runs")()
         self.assertIn("runs.quality[-1, inner=-1]", str(said.exception))
         self.assertTrue(clean())
 

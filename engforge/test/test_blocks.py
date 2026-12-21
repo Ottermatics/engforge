@@ -223,7 +223,7 @@ class StatedRig(System):
     @Solver.procedure(reads=["basin.h"], writes=["seen", "basin.h"])
     def leg(self):
         tick("leg")
-        self.basin.simulate(dt=0.1, time=0.5, revert=False)()
+        self.basin.simulate(dt=0.1, duration=0.5, revert=False)()
         self.seen = self.basin.h
 
 
@@ -246,7 +246,7 @@ class MarchingGauge(Gauge):
     @system_property
     def level(self) -> float:
         tick("level")
-        self.basin.simulate(dt=0.1, time=0.5, revert=False)()
+        self.basin.simulate(dt=0.1, duration=0.5, revert=False)()
         return self.basin.h + 0.0 * self.q
 
 
@@ -643,7 +643,7 @@ class TestAnEmptyPass(unittest.TestCase):
 
     def test_a_march_of_an_empty_pass_makes_no_check(self):
         with Counted() as counted:
-            res = Bare().simulate(dt=0.1, endtime=0.5)()
+            res = Bare().simulate(dt=0.1, duration=0.5)()
         self.assertEqual(len(res.dataframe), 6)
         self.assertGreater(counted.n["propagate"], 0)
         self.assertEqual(counted.n["_another_pass"], 0)
@@ -653,7 +653,7 @@ class TestAnEmptyPass(unittest.TestCase):
             Signalled().solve(vars="x", zeros="gap")()
         self.assertGreater(counted.n["_another_pass"], 0)
         with Counted() as counted:
-            Signalled().simulate(dt=0.1, endtime=0.5)()
+            Signalled().simulate(dt=0.1, duration=0.5)()
         self.assertGreater(counted.n["_another_pass"], 0)
 
 
@@ -904,9 +904,56 @@ class TestTheRowAtFault(unittest.TestCase):
         self.assertNotIn("a row is wrong", said.text)
 
 
+@forge
+class Forward(System):
+    """p1 writes what p2, declared before it, reads: laid out p1, then p2"""
+
+    src: float = field(default=1.0)
+    a: float = field(default=0.0)
+    b: float = field(default=0.0)
+
+    @Solver.procedure
+    def p2(self):
+        self.b = 2.0 * self.a
+
+    @Solver.procedure
+    def p1(self):
+        self.a = self.src + 1.0
+
+
+@forge
+class Backward(System):
+    """procedures of the same names the other way round: p2 writes what p1 reads, the declared
+    order"""
+
+    src: float = field(default=1.0)
+    a: float = field(default=0.0)
+    b: float = field(default=0.0)
+
+    @Solver.procedure
+    def p2(self):
+        self.b = self.src + 1.0
+
+    @Solver.procedure
+    def p1(self):
+        self.a = 2.0 * self.b
+
+
 class TestTheLayoutKept(unittest.TestCase):
     """a pass's layout is kept per class arrangement: the classes of the objects in the tree, which
     paths reach one object, and the steps"""
+
+    def test_a_build_of_a_class_with_procedures_resolves_no_row_the_second_time(self):
+        laid_out(Forward())
+        with mock.patch.object(compiled, "_row_of_step", wraps=compiled._row_of_step) as rows:
+            laid = laid_out(Forward())
+        self.assertEqual(rows.call_count, 0)
+        self.assertEqual(names(laid), [(("p1",), False), (("p2",), False)])
+
+    def test_classes_whose_procedures_share_names_keep_their_own_layouts(self):
+        for _ in range(2):  # (the second time from the kept layouts)
+            self.assertEqual(names(laid_out(Forward())), [(("p1",), False), (("p2",), False)])
+            self.assertEqual(names(laid_out(Backward())), [(("p2",), False), (("p1",), False)])
 
     def test_a_build_of_the_same_classes_held_the_same_way_resolves_no_row(self):
         laid_out(OutOfOrder())

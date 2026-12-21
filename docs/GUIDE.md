@@ -22,15 +22,24 @@ design(theta=2.0)                 # and with an input changed for that run
 ```
 
 What the system holds after a run is yours to choose when the problem is built: `revert=` says what
-stays when the run ends, `carry=` says where each point of an input matrix starts. The table gives
-the defaults.
+stays when the run ends. Each point of an input matrix starts from the state (and the time) the run
+started at; a solve or a search starts its unknowns from the previous point's answer, as a starting
+guess. The table gives the defaults.
 
-| verb | at each point | between points (`carry`) | after the run (`revert`) |
+| verb | at each point | where a point starts | after the run (`revert`) |
 |---|---|---|---|
-| `eval(**inputs)` | set the inputs, run the signals and procedures, record a row. No solver. | carries | fields put back |
-| `solve(**inputs)` | set the inputs, solve the selected unknowns, apply the answer, record a row | carries (warm start) | **answer stays** |
-| `search(**inputs)` | as `solve`, with differential evolution over the unknowns' bounds | carries | **answer stays** |
-| `simulate(dt, endtime, **inputs)` | one transient per point, a row every `dt` (no `dt`: 100 equal intervals) and at the end | each transient starts from the state and the time the run started with | fields and time put back |
+| `eval(**inputs)` | set the inputs, run the signals and procedures, record a row. No solver. | the run's start | fields put back |
+| `solve(**inputs)` | set the inputs, solve the selected unknowns, apply the answer, record a row | the run's start; the unknowns from the last answer | **answer stays** |
+| `search(**inputs)` | as `solve`, with differential evolution over the unknowns' bounds | as `solve` | **answer stays** |
+| `simulate(dt, duration, **inputs)` | one transient per point, a row every `dt` (no `dt`: 100 equal intervals) and at the end | the run's start, state and time | fields and time put back |
+
+Every verb takes: its inputs as keywords or `inputs=` (a dict of factors, or a list of dicts: the
+rows), `combos=` (the selection), `revert=`, `after=`, `on_fail=`, `settle_tol=`, `name=` and `lift=`.
+`solve` and `search` take `vars=`, `obj=`, `kind=`, `zeros=` and `config=`; `solve` takes `steady=`.
+`simulate` takes `dt`, `duration`, `integrator=`, `run_solver=` and `config=`. These names are the
+verbs' own: a field or a slot named like one of them is refused when its class is built, naming it
+(the field `name` is the object's identity; `name=` at a verb names the problem). A keyword that is
+no option and no field or slot of the system raises `IllegalArgument`, naming it and the verb.
 
 - **`revert=True`**: every field written during the run goes back to its value before the run:
   inputs, unknowns, signal targets, fields a procedure wrote, swapped slots, the time. The system is
@@ -40,30 +49,39 @@ the defaults.
   put back: members a procedure adds to or removes from a collection, and a change made in place
   (`self.arr[0] = 1`, `self.items.append(x)`); see item broadcast in [IDEAS.md](IDEAS.md).
 - **`revert=False`**: nothing is put back. `simulate(revert=False)` keeps the time it ended at too,
-  so a second `simulate` continues from there; an `endtime` at or before that time raises.
-- **`carry=True`**: each point starts from what the previous point left (a solve warm-starts from the
-  previous answer; a transient starts at the time the previous one ended, so give it a duration,
-  `time=`). **`carry=False`**: each point starts from the state and the time the run started with;
-  if the problem keeps, the last point is what stays.
-- **A failed point** records its row (`converged` is false), the system returns to where that point
-  started, and the run goes on to the next point. In a transient (`run_solver=True`) a step whose
-  solve fails goes on from the unknowns it started with. `opt_fail=True` raises instead.
-- **A run that raises** (`opt_fail=True`, an error in a procedure, a refused procedure) puts back
-  everything it changed, whatever `revert` says: its fields are exactly as before it, and only what
-  is kept outside fields is brought up to date, so what failed is not done again.
-  `exit_on_failure=False` goes on instead: a point that raises is put back, records no row (its
-  case is still there, with its inputs: `res.cases[i]` is point `i`), and the run goes on to the
-  next point.
+  so a second `simulate` continues from there (its `duration` counts from that time).
+- **Each point** starts from the state and the time the run started with; if the problem keeps, the
+  last point is what stays. A solve's unknowns start from the previous point's answer (an input the
+  point gives an unknown is its start).
+- **`after=p`**: the problem starts from the end state of the problem `p`'s run: the values of every
+  field `p`'s run changed, as they were when it ended (before anything was put back,
+  `p.result.end_state`), and its end time (`p.result.end_time`), written in this problem's own
+  change log as it opens (its `revert` puts them back). `p` runs first if it has not run, so a
+  chain runs in order (`p3 = s.simulate(0.5, 5, after=p2)`: `p1`, `p2`, then `p3`, each with its
+  own rows, their times continuing). `p` of several points is refused (each has its own end).
+- **`on_fail=`** says what a failure does. None (the default): an error raises; a solve that does not
+  converge records its row (`converged` is false), the system returns to where that point started,
+  and the run goes on. `"raise"`: either stops the run. `"skip"`: either is recorded, the point put
+  back, and the run goes on (a point that raises records no row; its case is still there, with its
+  inputs: `res.cases[i]` is point `i`). `"keep"`: either is recorded, the point's state kept, and
+  the run goes on. In a transient (`run_solver=True`) a step whose solve fails goes on from the
+  unknowns it started with, unless the failure is kept.
+- **A run that raises** (`on_fail="raise"` and a solve that does not converge, an error in a
+  procedure, a refused procedure) puts back everything it changed, whatever `revert` says: its fields
+  are exactly as before it, and only what is kept outside fields is brought up to date, so what
+  failed is not done again.
 - **A problem abandoned inside another** (opened in a generator, or by hand, and still open when
   the problem around it closes) never finished: what it changed is put back, as for a problem that
   raised, and leaving its block later raises `IllegalArgument`.
 
 ```python
-s.solve(x=[1, 2, 3])()                          # each point warm-starts from the last; the last answer stays
+s.solve(x=[1, 2, 3])()                          # each point's unknowns start from the last answer; the last stays
 s.solve(x=[1, 2, 3], revert=True)()             # the same rows; the system is put back
-s.eval(x=[1, 2, 3], carry=False)()              # each point from the starting state, then put back
-s.simulate(dt=0.1, endtime=10, revert=False)()  # keep the state and the clock ...
-s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
+s.eval(x=[1, 2, 3])()                           # each point from the starting state, then put back
+s.simulate(0.1, 10, revert=False)()             # keep the state and the clock ...
+s.simulate(0.1, 10, revert=False)()             # ... and continue from t = 10 to 20
+warm = s.simulate(0.1, 10)                      # or: a problem whose end another starts from
+s.simulate(0.1, 10, after=warm)()               # from warm's end state, t = 10 to 20; both put back
 ```
 
 **A problem is called, or opened and stepped in its block.**
@@ -71,18 +89,14 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
 - **`pb()`** opens the problem, runs every point and closes it. It returns the `Result`, which is
   also `pb.result`. Each call is a run of its own: it starts from the system as it is then and has
   its own `Result`. Keywords are inputs that replace the ones the problem was built with, for that
-  run; the options (the selection, `revert=`, `carry=`, ...) belong to the problem as it was built,
-  and one given at a call raises `IllegalArgument`, as does an input a `sequence=` row sets.
+  run; the options (the selection, `revert=`, `after=`, ...) belong to the problem as it was built,
+  and one given at a call raises `IllegalArgument`, as does an input a row of `inputs=[...]` sets.
 - **A problem holds what it was built with.** Its inputs are checked when it is built
   (`s.eval(lod=3)` raises there when the system has no field `lod`; so does a path through a slot
   that names nothing, `s.eval(**{"part.lod": 3})`), and it keeps its own copy of the lists, rows,
   dicts and `RunConfig` it was given: changing them afterwards changes nothing.
 - **A call replaces inputs.** A key that names part of a group the problem was built with
   (`pb(a=5)` for a built `"a,b"`) raises; a group that covers a built input replaces it.
-- **A field named like an option.** A field named like one of a verb's own keywords (`carry`,
-  `sequence`, `inputs`, `scope`, `config`, `dt`, `endtime`) is given in the verb's
-  `inputs=` dict, or at a call. A field named like an option of the solve (`kind`, `weights`,
-  `combos`, ...) cannot be an input: every verb takes the name as the option, and says so.
 - **`with pb as p:`** opens the problem and runs the block once inside it. What the block writes is
   part of the problem: it is where the points start, and it is kept or put back with them. Leaving
   the block runs the points. A call in the block (`p()`) runs them there instead, each call once
@@ -107,7 +121,7 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
   `state` its point's inputs, the unknowns at the step (a solve, a search) and the time (a march),
   read-only; None when the problem has none left. It is then at its end state (a solve's or a
   search's answer, the last point, the end time reached, whatever its `revert`; a solve's answer
-  that failed is put back already, as `fail_revert` says), open until the block ends, which keeps
+  that failed is put back already, unless `on_fail="keep"`), open until the block ends, which keeps
   it or puts it back as `revert` says. `for i, state in p:` is the same loop. `p.final`, read at a
   step, is true where the problem records the state (an eval point, an output time, the answer of a
   solve or a search) and false for a candidate, which is put back.
@@ -116,7 +130,7 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
   with s.search(vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])") as p:
       for i, state in p:
           for c in s.env.conditions:                    # your Python, at every candidate
-              s.simulate(site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs")()
+              s.simulate(site=c, duration=10.0, dt=0.2, combos="sine_input", name="runs")()
   ```
 
   A problem the body runs is a result of the step: its declarations read it by its label (`name=`,
@@ -142,7 +156,7 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
     more candidates: the next `p.next()` is its answer step at the best point it tried (`p.final`
     true), where the body runs once, and the answer, its row and the state it keeps are that
     point's, reported not converged (`success` false, `stopped` true; a solve's failed answer goes
-    back, `fail_revert`, and a search out of its budget keeps its best). `p.stop()` at the answer
+    back unless `on_fail="keep"`, and a search out of its budget keeps its best). `p.stop()` at the answer
     step adds nothing. Then `p.next()` returns None, and points of the input matrix after the one
     stopped at are not run. `p.stop(revert=True)` puts back everything the problem changed;
     `p.stop(revert=False)` keeps the end it reached; another keyword raises, naming `revert=`. A
@@ -206,13 +220,16 @@ s.simulate(dt=0.1, endtime=20, revert=False)()  # ... and continue from t = 10
   its end: a candidate, a point or an output time left). Its `Result.outcome` says the same.
 - While problems are open inside one another, only the innermost runs its points.
 
-`solve`, `search` and `simulate` take the selection options (`combos=`, `ign_combos=`,
-`only_combos=`, `slv_vars=`, `add_vars=`, `activate=`, `deactivate=`, `weights=`, `dxdt=`),
-`inputs=` and `sequence=`; `solve` and `search` take optimizer settings as `config=` (a `RunConfig` of `method` /
-`tol` / `options`).
-`eval` takes the selection of what exists (`combos=`, `ign_combos=`, `only_combos=`, `activate=`,
-`deactivate=`: which signals and procedures are on), `inputs=` and `sequence=`; a
-solver option raises `IllegalArgument`.
+**The selection** is `combos=`, on every verb: which declarations a problem has (unknowns,
+equations, limits, objectives, signals, procedures, integrators). An entry takes what is tagged with
+it (`combos="design"`) or what is named so, by its name in the problem (`"x"`, `"comp.costA"`);
+`*` makes a pattern of either. `!x` leaves out what is tagged or named `x`, whatever else takes it,
+an untagged signal or procedure included (`combos="design,!heater"`); exclusions alone leave them
+out of the default selection (`combos="!heater"`). A declaration declared `active=False` is taken
+only where an entry names it in full (no pattern: `combos="*"` turns none on).
+`solve` and `search` take the optimizer's settings as `config=` (a dict or a `RunConfig` of `method`,
+`tol`, `options` and `success_thresh`); `simulate(run_solver=True)` takes the settings of its solves
+the same way. `eval` given a solver option raises `IllegalArgument`, naming the verb that takes it.
 
 `search` needs a min and a max on every unknown (`add_var_constraint`); `config.options` go to
 `scipy.optimize.differential_evolution` (`seed`, `maxiter`, `popsize`, …). A search that uses up
@@ -229,11 +246,10 @@ breaks a limit it is put back, like any failed point.
   start is not put in it). A positional array is refused, naming that spelling; differential
   evolution's own methods (`"latinhypercube"`, `"sobol"`, `"halton"`, `"random"`) are taken as they are.
 - **The settings** are `config=` alone: a solve's `method` (any of `scipy.optimize.minimize`'s), its
-  `tol`, and the method's own `options` passed through (budgets such as `maxiter`, a `seed`, a
-  `popsize`). A key that is no setting of the run is refused, naming it inside `options`; an option
-  differential evolution does not take is refused, naming those it takes; a `method` given to a
-  search is refused, naming `solve(config={"method": ...})`; `min_kw=` on a solve or a search is
-  refused, naming `config=` (it sets the solves a simulate makes at its rates, `run_solver=True`).
+  `tol`, the method's own `options` passed through (budgets such as `maxiter`, a `seed`, a
+  `popsize`), and `success_thresh`. A key that is no setting of the run is refused, naming it inside
+  `options`; an option differential evolution does not take is refused, naming those it takes; a
+  `method` given to a search is refused, naming `solve(config={"method": ...})`.
 
 **Naming the problem at the call.** `solve` and `search` take the problem by path:
 
@@ -253,13 +269,18 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
   procedures tagged with combos: it has the untagged ones, which are in every problem, and those
   the `combos=` given with it selects.
 - A named unknown is the one declared on that field and keeps every bound declared on it, whatever
-  their combos. A field no declaration names is an unknown without bounds.
+  their combos. A field no declaration names is an unknown without bounds, or with those a dict
+  gives (`vars={"w": {"min": 0.0, "max": 2.0}}`; a declared unknown given bounds is refused). A
+  pattern names every active declared unknown whose path it matches (`vars="comp.*"`); one that
+  matches none is refused.
 - Names that leave no unknown raise `IllegalArgument`, and so do names that leave nothing to solve
   it for (name an `obj=` or `zeros=`: a value of the system, a field the loop body writes, or a
   problem run at each step by its label, `obj="SUM(runs.q[-1])"`); so does a path that is not on the
-  system, and an integrated state (its steady value is solved with `dxdt=0`).
-- `slv_vars=` is not this: it filters every selected declaration by name (unknowns, objectives,
-  equations and limits alike).
+  system, and an integrated state (its steady value is solved with `steady=True`).
+
+**A steady solve.** `solve(steady=True)` makes every state the selection has (integrated fields and
+state-space states) an unknown and every rate an equation equal to 0; `steady={"x": 1.0}` holds the
+rate of the state `x` at 1.0 (an equation) and the others at 0. A key that is no state is refused.
 
 **How a solve is solved.** The engine chooses the method from the problem's shape — no `method=` or
 `config` needed:
@@ -284,7 +305,7 @@ A root that does not converge falls back to the minimizer. A system with more th
 local optimizer with more than one optimum, reaches the one nearest the state the solve opens from,
 so a warm start or a physical initial guess selects the branch. A solve with an objective succeeds
 where its solver converges, whatever the objective's value there; it is held to a threshold only
-where one is given (`success_thresh=` on the verb, or a `success_thresh` of the system's): the
+where one is given (`config={"success_thresh": ...}`, or a `success_thresh` of the system's): the
 value minimized must end below it (for `kind="max"`, the objective's negative). A threshold of 0 or
 None is none, and a solve that does not converge fails whatever its threshold. A solve or a search
 whose objective and constraints took exactly one value at every one of two or more points it tried
@@ -322,7 +343,7 @@ pass, a rate evaluation or the refresh after a revert:
   ```python
   with s.search(vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])") as pb:
       for c in s.env.conditions:
-          pb.simulate(site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs")  # laid out, not run here
+          pb.simulate(site=c, duration=10.0, dt=0.2, combos="sine_input", name="runs")  # laid out, not run here
   ```
 
   The block runs once and lays out; leaving it runs the search, and every candidate (and the
@@ -358,9 +379,9 @@ pass, a rate evaluation or the refresh after a revert:
   asks what it reads (`reads=`). A child that keeps puts back only what reverting problems within it
   put back. The problem's own fields are never watched: its unknowns (a simulate solves for none of
   the system's unless `run_solver=True`: its own are its inputs and its states) and its inputs, by
-  any of their names, and the fields of a component it puts in a slot; a sequence row's input is its
-  own only where every row gives it, or where the first row does and each point carries on from the
-  one before (`carry=True`). A value the step itself writes to the field (its code, the loop body, a
+  any of their names, and the fields of a component it puts in a slot; an input of the rows of
+  `inputs=[...]` is its own only where every row gives it. A value the step itself writes to the
+  field (its code, the loop body, a
   child that keeps), before the child or after it, is its own; writing the value the field already
   holds is no write, and the run stops. A problem the step code runs itself, rather than giving it,
   is not watched, nor is a field only an unknown's bound reads.
@@ -399,7 +420,7 @@ the state as it is, as an eval point's.
 **A raw block** follows the same rule: `with Scope(system, {...}, revert=False): ...` keeps
 what the block changed, and the default puts it back, inside another block too. Entered, a block
 gives its run (`with Scope(system, {}) as run:`): the problem's options and what it compiled are read
-there. The block object itself holds only how it closes (`revert`, `fail_revert`, `exit_on_failure`).
+there. The block object itself holds only how it closes (`revert`, and what an error does: `on_fail`).
 
 **Time goes with the state.** While a transient marches, every object it holds reads its clock
 (`self.time`), a system in a slot included. A transient that keeps what it marched
@@ -420,7 +441,7 @@ s.solve(vars="x", obj="RSS(p1, p2, p3 + p4, cfg.y)")()      # paths of the syste
 
 with s.search(vars="control.kp,control.ki", obj="SUM(runs.quality[-1])") as pb:
     for c in s.env.conditions:
-        pb.simulate(site=c, endtime=10.0, dt=0.2, name="runs")   # the runs labelled runs
+        pb.simulate(site=c, duration=10.0, dt=0.2, name="runs")   # the runs labelled runs
 
 total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
 ```
@@ -436,8 +457,9 @@ total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
   (`case`); its outcome (`ran`, `stopped`, `left`, `failed`). A label is plain (`name="sims"`) or
   built with numbers of your own (`name=f"sims_{i}_{k}"`): the steps are recorded either way, so a
   plain label in a loop body never meets itself at another step. The record is kept for the life of
-  the run of the outermost problem; `record_rows=` on that problem caps the rows it keeps (1,000,000
-  by default): past it the oldest runs' rows are dropped, with one warning naming the cap, and a read
+  the run of the outermost problem; the setting `FORGE_RECORD_ROWS` (an environment variable) caps the
+  rows it keeps (1,000,000 by default): past it the oldest runs' rows are dropped, with one warning
+  naming the cap, and a read
   that reaches them raises, naming it. See "What a run returns" for the record as one DataFrame.
 - **A label's column** (`runs.quality`) is the value `quality` the runs labelled `runs` recorded: every
   row of each run (a transient's rows at its output times; an eval point's row; a solve's answer).
@@ -540,7 +562,7 @@ total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
   value of a problem that does not march (`SUM(inner.J)`, where the eval `inner` ran the runs, inside
   `mid`) raises, naming the runs' query. Where a run that kept its march ran after the ones that put
   it back, the error names both. The problem's own unknowns and inputs are its own (`x=0.5` given
-  to the solve; a steady solve, `dxdt=0`); a state a run kept (`revert=False`) is read as it is, at
+  to the solve; a steady solve, `steady=True`); a state a run kept (`revert=False`) is read as it is, at
   that run's end (a warm start: see Transients); and a problem inside a march reads at its time a
   state the march marches and no run inside the problem put back. In a problem whose runs marched,
   where the map cannot follow code that may feed what a declaration reads (a pre procedure that
@@ -698,8 +720,8 @@ evaluation), the post phase, or both.
 
 - **Which are on.** A signal without `combos=` is part of every problem, like an untagged procedure.
   With `combos=` it is on when one of them is selected, and in the default problem.
-  `deactivate="name"` (dotted for a signal declared below: `"sub.name"`) drops either kind;
-  `slv_vars` never adds or drops a signal.
+  `combos="!name"` (dotted for a signal declared below: `"!sub.name"`) drops either kind; `vars=`
+  never adds or drops a signal.
 - **One quantity.** A pre (or both) signal from a field to a field makes the target its source
   under another name: an unknown declared on any name of it is one unknown (bounds of every name
   intersected, `Xans` reports every name), and an input given for any name is written to the source.
@@ -752,7 +774,7 @@ Every verb takes an input matrix. Inputs can sweep:
   system.eval(**{"x,comp.y": [(1, 10), (2, 20)]})()   # 2 points: (1,10) and (2,20)
   ```
 
-- **A `sequence=[{...}, {...}]`** channel is crossed innermost and overrides on key collision.
+- **Rows, `inputs=[{...}, {...}]`**, are crossed innermost and override on key collision.
 
 The expansion is pure stdlib in `engforge/inputs.py`; `count_points(...)` is the dry run before an
 expensive sweep.
@@ -793,7 +815,7 @@ while the problem runs; the expressions read the runs themselves. Segmenting is 
 ```python
 with s.search(vars="kp", obj="MEAN(sims.quality[-1])", name="outer") as p:
     for i, state in p:
-        s.simulate(endtime=2.0, dt=0.1, name="sims")()
+        s.simulate(duration=2.0, dt=0.1, name="sims")()
 df = p.result.record
 df.xs("sims", level="label")                                       # every run labelled sims
 df.xs(3, level="outer")                                            # every run of outer's step 3
@@ -805,14 +827,14 @@ outermost problem's.
 
 ## Transients
 
-`simulate(dt, endtime, **inputs)()` marches every integrated state from the time the system reads
-to `endtime` (or for a duration: `simulate(dt, time=10.0)`), once per point of the input matrix,
+`simulate(dt, duration, **inputs)()` marches every integrated state for `duration` from the time the
+system reads (or from the end of `after=`), once per point of the input matrix,
 and returns a `Result`: one `Case` per point whose rows are the time series
 (`res.cases[i].dataframe`; `res.dataframe` combines them). A row is recorded at every `dt` from the
 start and at the end, each at exactly that time: the engine steps scipy's RK45 (a step is at most
 0.01 by default: `integrator={"max_step": ...}` sets it, with `"method"`, `"rtol"`, `"atol"`) and
 reads the states at the output times off each step's interpolant, as `solve_ivp(t_eval=...)` does.
-Without `dt` (`simulate(time=10.0)`) the rows are the start and 100 equal intervals of the march
+Without `dt` (`simulate(duration=10.0)`) the rows are the start and 100 equal intervals of the march
 (101 rows): `dt` is the duration over 100, and it is the `dt` the rate hooks of state-space
 components are handed. The values a transient ends with (what `runs.x[-1]` reads of a run) do not
 depend on `dt`, since the stepper's steps are its own, unless code at an output time (step code, a
@@ -840,10 +862,9 @@ any `max_step`).
 - `revert=` (every verb): put back what the run changed when it ends (eval and simulate, by
   default), or keep it (solve and search keep their answer, by default; `simulate(revert=False)`
   keeps the end state and the time it ended at, and the next transient starts there).
-- `carry=` (every verb): each point of the input matrix starts from what the point before left
-  (eval, solve, search, by default), or from the state the run started with (simulate, by default).
-- `fail_revert=` (every verb): a point that fails (a solve that did not converge) is put back (the
-  default), or kept.
+- `after=p` (every verb): start from the end state and the end time of the problem `p`'s run.
+- `on_fail=` (every verb): a point that fails (a solve that did not converge) is put back (the
+  default), or kept (`on_fail="keep"`).
 - `p.stop(revert=)`: what a run stopped early leaves (None, the default: as the options above say).
 
 Two ways to use them, both right where they are meant:
@@ -852,10 +873,10 @@ Two ways to use them, both right where they are meant:
 
   ```python
   with s.solve(vars="q", obj="(SUM(runs.h[-1]) - 1.5)**2") as p:
-      s.simulate(time=1.0, dt=0.5, revert=False)()          # the warm start, kept: t = 1
+      s.simulate(duration=1.0, dt=0.5, revert=False)()          # the warm start, kept: t = 1
       while p.next():
           for _ in range(2):
-              s.simulate(time=0.5, dt=0.25, name="runs")()  # each from t = 1 and its state, put back
+              s.simulate(duration=0.5, dt=0.25, name="runs")()  # each from t = 1 and its state, put back
   ```
 
   The warm start runs once, in the block before the steps (a run there that puts back is refused:
@@ -863,23 +884,67 @@ Two ways to use them, both right where they are meant:
 - **Chaining** (kept): a transient that keeps, then another that goes on from its end:
 
   ```python
-  s.simulate(time=0.5, dt=0.25, revert=False, name="leg1")()
-  s.simulate(time=0.5, dt=0.25, revert=False, name="leg2")()   # from leg1's end: time and state go on
+  s.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")()
+  s.simulate(duration=0.5, dt=0.25, revert=False, name="leg2")()   # from leg1's end: time and state go on
   ```
 
   in a loop body, in step code (yielded one after the other), or in the block before the steps.
-  `time=` is a duration from where a transient starts; with `endtime=` the second would end where
-  it starts, which raises, naming `time=`.
+  `duration=` counts from where a transient starts. Outside a problem, `after=` chains problems
+  without keeping anything on the system (`leg2 = s.simulate(0.25, 0.5, after=leg1)`).
 
 A problem that does not march reads a kept state as it is (its end); the transients it runs that
 put back are read by their labels (see "A value over time is a result", in Expressions).
 
 Make a variable a dynamic state with `Time.integrate(var, rate)`.
 
-**The integrator.** `simulate(..., integrator=)` picks scipy's stepper: None is RK45; a name
-(`"RK23"`, `"DOP853"`, `"Radau"`, `"BDF"`, `"LSODA"` — the last three for stiff models) or a dict
-`{"method": ..., "rtol": ..., "atol": ..., "max_step": ...}`. An unknown name or key is refused
-when the problem is built.
+**Limits of a state.** `add_var_constraint(value, kind="min" | "max")` on an integrator
+(`fill = Time.integrate("h", "dh")`, then `fill.add_var_constraint(0, kind="min")`) holds its state
+within the limit: where the state is at or past its min and its rate is negative, or at or past its
+max and its rate is positive, the rate is 0, and the march writes the state into its field within
+its limits. A limit is a number or a function of the integrator's system (`lambda s: s.floor`). A
+problem takes a limit by its combos (with `default` and `lim`) and `active` as it takes an unknown's
+bounds: `combos="default,!lim"` leaves the limits out.
+
+**Values over time (`Trace`).** A simulate takes a value over time where it takes an input value (a
+keyword, a key of `inputs=`), by a number field's name or path:
+
+```python
+from engforge import Trace
+
+X.simulate(duration=60, throttle=Trace.input(t, vals))                  # a table: times, values
+X.simulate(duration=60, throttle=Trace.input(t, vals, step=True))       # each held until the next time
+X.simulate(duration=60, throttle=Trace.input(lambda t: 0.5 + 0.1 * t))  # a function of the clock
+X.simulate(duration=60, throttle=Trace.input("0.5 + 0.1*time"))         # an expression
+X.simulate(duration=60, throttle=Trace.input("0.2*pump.flow + 0.1*time"))      # ... reading the system
+X.simulate(duration=60, throttle=Trace.input(lambda t, s: 0.2 * s.pump.flow))  # a function of (t, system)
+X.simulate(duration=60, level=Trace.rate("pump.flow - 0.1*level"))      # the field marches by this rate
+X.simulate(duration=60, level=Trace.rate("pump.flow", min=0, max=2))     # ... held within its limits
+X.simulate(duration=60, throttle=[Trace.input(t, a), Trace.input(t, b)])  # two profiles: two points
+```
+
+The times are the march's clock (with `after=p` it goes on from `p`'s end). A table is interpolated
+linearly inside its times and held at its end values outside them; `step=True` holds each value until
+the next time. The stepper stops at each of a table's times inside the march and goes on from there
+with a new one, so a step never spans a corner or a jump. A function takes `(t)` or `(t, system)`: one
+positional parameter or two, read from its signature (another is refused, naming the two). An
+expression is the expression language over the system's paths, `time` being the clock, read as
+`obj=` reads one. A Trace is a declaration of the run while its point is open: a `Trace.input` is a
+signal of the pre phase (named `<field>=Trace.input`, a node of `pb.map`) whose source is the Trace,
+first in the declared order; its row is what an expression reads (the blocks run it after what writes
+that; one of the clock alone reads nothing of the system; a function's row is not known, and the pass
+keeps the declared order). A `Trace.rate` is an integrator of the field at the Trace's rate (`min=` /
+`max=` its limits), a state of the march from the field's value as the march starts. The rows record
+the field, and the run puts it back as any input. `eval`, `solve` and `search` refuse a Trace, naming
+`simulate`; a Trace on a field that is no number is refused, and the rules of signals and integrators
+hold: a field another signal writes, a Trace.input on a state, a Trace.rate on a field an integrator
+marches already are refused.
+
+**The integrator.** `simulate(..., integrator=)` picks scipy's stepper: None is RK45 with each
+step at most 0.01; `"adaptive"` is RK45 stepping by its tolerances (`rtol=1e-6`, `atol=1e-9`),
+each step at most 0.1, which marches a smooth model in about a tenth of the rate evaluations; a
+name (`"RK23"`, `"DOP853"`, `"Radau"`, `"BDF"`, `"LSODA"` — the last three for stiff models) or a
+dict `{"method": ..., "rtol": ..., "atol": ..., "max_step": ...}`. An unknown name or key is
+refused when the problem is built.
 
 **Axes.** `Time` is the axis a transient marches: `Dim.define_axis("time", units="s")`. An
 integrator declared on another scalar axis (`Years = Dim.define_axis("years", units="yr")`;
@@ -986,13 +1051,8 @@ collection's path (`legs.dP`). A mapped run computes the same values, though a c
 reaches less than half as deep before Python's recursion limit; it is slow (a field read costs about
 twenty times what it does otherwise), and outside the block nothing is left. It does not nest.
 
-**The tally orders a pass.** A problem given `tally="blocks"` lays its pre pass out with the tallied
-row of each function the rule refuses: the paths its tallied edges have hits on, where the tally saw
-it access something, sees all it reads (as `suggest` says) and its source runs no verb (nothing hands
-the object to a call). The check in the declared order still runs, so a tallied row that misses a
-read costs passes, as a wrong row does. Without the option, or for a function the tally has not seen,
-the pass keeps the declared order where a row is not known. Nothing else reads the tally: a cached
-getter and the check of what a reverting child put back need a row the rule or a statement gives.
+The tally is a tool for writing models: nothing a run does reads it. A cached getter, the blocks of
+a pass and the check of what a reverting child put back read the rows the rule or a statement gives.
 
 **The problem's map.** `pb.map` is the access map of the problem's system as its run reads it, as a
 networkx graph, with the problem not run and the system left as it was: a node per getter, procedure,
@@ -1084,7 +1144,8 @@ engine's part, in the order it is paid:
 inputs; a sectioned one (`{"inputs": {...}, "settings": {...}, "sequence": [...]}`) may hold only
 those three sections. `parse_set_overrides(["x=[3]", "mode=fast"])` reads `KEY=VALUE` strings, each
 value JSON-parsed (a bare string otherwise). A verb takes them as it takes any inputs:
-`system.solve(**sets["inputs"], **sets["settings"])()`, with a `sequence` section as `sequence=`.
+`system.solve(**sets["inputs"], **sets["settings"])()`, with a `sequence` section as the rows,
+`inputs=sets["sequence"]`.
 
 ## Imports
 

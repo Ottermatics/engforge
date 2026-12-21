@@ -81,7 +81,7 @@ def rig(t_rec, x_rec, **kw) -> Rig:
 def identify(r: Rig) -> tuple:
     """the (k, c) whose march over the recording's 10 s misses it least; kept on the rig"""
     with r.solve(vars="k,c", obj="march.err[-1]") as fit:
-        fit.simulate(endtime=10.0, dt=0.05, name="march")
+        fit.simulate(duration=10.0, dt=0.05, name="march")
     return r.k, r.c
 
 

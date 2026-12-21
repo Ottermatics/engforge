@@ -207,61 +207,82 @@ def ext_str_list(extra_kw, key, default=None):
     return out
 
 
-def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=None) -> bool:
-    """whether a problem with the options `extra_kw` takes the declaration `solver_inst` under the
-    name `var_name`: it is active (or activated), its combos are taken (`taken`, when the problem
-    graph answered it: ``graph.takes``), and its name passes ``slv_vars``"""
+def _named(name, entries) -> bool:
+    """an entry of `entries` is `name`, or a pattern (``*``) that matches it"""
+    return isinstance(name, str) and any(isinstance(e, str) and arg_var_compare(name, e) for e in entries)
+
+
+def _tags(inst) -> list:
+    """the combos a declaration is tagged with (an untagged signal: ``*``, in every problem)"""
     from engforge.attr_signals import SignalInstance
 
-    # proceed to filter active items if vars / combos inputs is '*' select all, otherwise discard if not active
-    # corresponds to problem.options.slv_dflt_options
+    if isinstance(inst, SignalInstance) and not inst.signal.tagged:
+        return ["*"]
+    return [t for t in str_list_f(getattr(inst, "combos", None) or []) if isinstance(t, str)]
+
+
+def left_out(name, tags, extra_kw) -> bool:
+    """an exclusion of ``combos=`` (``!x``) matches the name `name` or one of the `tags`"""
+    from engforge.problem.graph import _matches, _selection_key
+
+    leave = _selection_key(extra_kw or {})[1]
+    if not leave:
+        return False
+    return _named(name, leave) or any(_matches(t, g) for t in tags for g in leave)
+
+
+def named_in_full(name, extra_kw) -> bool:
+    """an entry of ``combos=`` is `name` itself (no pattern): what takes an inactive declaration"""
+    from engforge.problem.graph import _selection_key
+
+    return name in _selection_key(extra_kw or {})[0]
+
+
+def named_by(name, extra_kw) -> bool:
+    """an entry of ``combos=`` is `name`, or a pattern that matches it"""
+    from engforge.problem.graph import _selection_key
+
+    return _named(name, _selection_key(extra_kw or {})[0])
+
+
+def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=None) -> bool:
+    """whether a problem with the options `extra_kw` takes the declaration `solver_inst` under the
+    name `var_name` (its path in the problem): an exclusion of ``combos=`` (``!x``) that matches its
+    name or one of its tags leaves it out; otherwise an active declaration is taken where an entry
+    matches one of its tags (`taken`, when the problem graph answered it: ``graph.takes``) or its
+    name, and an inactive one (``active=False``) only where an entry is its name, in full"""
+    from engforge.attr_solver import SolverInstance
+    from engforge.attr_dynamics import IntegratorInstance
+    from engforge.attr_signals import SignalInstance
+
     if extra_kw is None:
         extra_kw = {}
-
-    outa = True
-    if extra_kw.get("only_active", True):
-        outa = filt_active(var_name, solver_inst, extra_kw=extra_kw, dflt=False)
-        if not outa:
-            log.msg(
-                f"filt not active: {var_name:>10} {attr_name:>15}| C:{False}\tV:{False}\tA:{False}\tO:{False}"
-            )
-            return False
-
-    both_match = extra_kw.get("both_match", True)
-    # Otherwise look at the combo filter, its its false return that
+    declared = isinstance(solver_inst, (SolverInstance, IntegratorInstance, SignalInstance))
+    if left_out(var_name, _tags(solver_inst) if declared else [], extra_kw):
+        return False
+    if not declared:
+        return True  # (a state-space part's states: no tags)
+    if not solver_inst.is_active(False):
+        return named_in_full(var_name, extra_kw)
     outc = taken if taken is not None else filter_combos(var_name, solver_inst, extra_kw, combos)
-    if isinstance(solver_inst, SignalInstance):
-        # combos (and deactivate=, above) say which signals exist; slv_vars chooses unknowns
-        return bool(outc)
-    outp = None
-
-    # if the combo filter didn't explicitly fail, check the var filter
-    if (outc and both_match) or (not outc and not both_match):
-        outp = filter_vals(var_name, solver_inst, extra_kw)
-        if log.log_level <= 2:
-            log.msg(f"both match? {var_name:>20}| {outp} {outc}")
-
-        if both_match:
-            outr = all((outp, outc))
-        else:
-            outr = any((outp, outc))
-    else:
-        if log.log_level <= 2:
-            log.msg(f"initial match: {var_name:>20}| {outc}")
-        outr = outc
-
-    fin = bool(outr) and outa
-
+    fin = bool(outc) or named_by(var_name, extra_kw)
     if not fin:
-        log.debug(
-            f"filter: {var_name:>20} {attr_name:>15}| C:{outc}\tV:{outp}\tA:{outa}\tO:{fin}"
-        )
-    elif fin:
-        log.debug(
-            f"filter: {var_name:>20} {attr_name:>15}| C:{outc}\tV:{outp}\tA:{outa}\tO:{fin}| {combos}"
-        )
-
+        log.debug(f"filter: {var_name:>20} {attr_name:>15}| not taken")
     return fin
+
+
+def procedure_taken(name, combos, extra_kw, taken=None) -> bool:
+    """whether a problem with the options `extra_kw` runs the procedure `name` (its dotted name)
+    tagged with `combos` (None: untagged, in every problem): left out by an exclusion that matches
+    its name or a tag, else taken by a tag (`taken`, when the problem graph answered it) or by its
+    name"""
+    tags = ["*"] if combos is None else [t for t in str_list_f(combos) if isinstance(t, str)]
+    if left_out(name, tags, extra_kw):
+        return False
+    if combos is None:
+        return True
+    hit = taken if taken is not None else filter_combos(name, None, extra_kw, combos)
+    return bool(hit) or named_by(name, extra_kw)
 
 
 # filters return true for items they want to remove
@@ -275,8 +296,7 @@ def filter_combos(var, inst, extra_kw=None, combos_in=None):
     if log.log_level <= 2:
         log.info(f"checking combos: {var} {inst} {extra_kw} {combos_in}")
 
-    # an untagged signal is physics, part of every problem (like an untagged procedure);
-    # deactivate= still drops it by name (filt_active)
+    # an untagged signal is physics, part of every problem (like an untagged procedure)
     if isinstance(inst, SignalInstance) and not inst.signal.tagged:
         return True
 
@@ -292,77 +312,16 @@ def filter_combos(var, inst, extra_kw=None, combos_in=None):
 
     # parse extra kwargs
     groups = ext_str_list(extra_kw, "combos", "")
-    bm = extra_kw.get("both_match", True)
     if groups is None:
-        return bm if bm is True else None
+        return True  # (combos=None: every declaration)
 
     if not combos:
         log.info(f"no combos for {var} {combos} {groups}")
         return None  # no combos to filter to match, its permanent
 
-    # taken when one of its combos is (the problem graph's combo index)
+    # taken when one of its combos is and an exclusion names none (the problem graph's combo index)
     from engforge.problem.graph import graph
 
+    if any(graph.combo_left_out(extra_kw, combo) for combo in combos):
+        return False
     return any(graph.combo_taken(extra_kw, combo) for combo in combos)
-
-
-def filter_vals(var, inst, extra_kw=None):
-    from engforge.attr_solver import SolverInstance
-    from engforge.attr_dynamics import IntegratorInstance
-    from engforge.attr_signals import SignalInstance
-
-    groups = ext_str_list(extra_kw, "slv_vars", "")
-    if groups is None:
-        return True  # no var filter!
-
-    if log.log_level <= 2:
-        log.info(f"checking vals: {var} {inst} {extra_kw}")
-
-    # vars not considered (a state-space part's states are: `engforge.binding.STATE_SPACE`)
-    if not (
-        isinstance(inst, (SolverInstance, IntegratorInstance, SignalInstance))
-        or getattr(inst, "_state_space", False)
-    ):
-        return True
-
-    # check values, and filters
-    initial_match = [grp for grp in groups if arg_var_compare(var, grp)]
-    if log.log_level < 2:
-        log.msg(f"initial match: {var} in {initial_match}")
-
-    if not any(initial_match):
-        if log.log_level < 3:
-            log.msg(f"skip {var}: nothing")
-        return False
-    return True
-
-
-def filt_active(var, inst, extra_kw=None, dflt=False):
-    from engforge.attr_solver import SolverInstance
-    from engforge.attr_dynamics import IntegratorInstance
-    from engforge.attr_signals import SignalInstance
-
-    # not considered
-    if not isinstance(inst, (SolverInstance, IntegratorInstance, SignalInstance)):
-        return True
-
-    activate = ext_str_list(extra_kw, "activate", [])
-    deactivate = ext_str_list(extra_kw, "deactivate", [])
-
-    act = inst.is_active(dflt)  # default is inclusion boolean
-
-    # check for possibilities of activation
-    if not act and not activate:
-        if log.log_level < 3:
-            log.msg(f"skip {var}: not active")
-        return False  # shortcut
-    if activate and any(arg_var_compare(var, grp) for grp in activate):
-        if log.log_level < 3:
-            log.msg(f"{var} activated!")
-        return True
-    if deactivate and any(arg_var_compare(var, grp) for grp in deactivate):
-        if log.log_level < 3:
-            log.msg(f"{var} deactivated!")
-        return False
-    log.msg(f"{var} is active={act}!")
-    return act

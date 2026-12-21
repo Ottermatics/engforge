@@ -12,7 +12,7 @@ drawn with ``map=True``, from the access rows (`engforge.access`).
     engforge                                          XDSM
     an objective selected (solve, search)             node "optimization"
     equations only (solve, simulate)                  node "mda"
-    a list among the inputs (a sweep), sequence=      node "doe" around the driver
+    a list among the inputs (a sweep), rows           node "doe" around the driver
     a component owning a declaration end              node "function"
     a selected procedure                              node "function"
     an unknown                                        edge driver -> its owner
@@ -21,30 +21,28 @@ drawn with ``map=True``, from the access rows (`engforge.access`).
 """
 
 import json
+from collections.abc import Mapping
 
 import attrs
 import numpy as np
 
 __all__ = ["xdsm"]
 
-# keywords a verb takes that are not inputs and do not change the selection
-_NOT_INPUTS = ("config", "run_config", "min_kw", "sequence", "scope", "inputs", "revert", "carry")
-
 
 def xdsm(system, path=None, map=False, **selection) -> dict:
     """the XDSMjs document of `system`'s problem for `selection`: the keywords `solve` takes
-    (``combos=``, ``slv_vars=``, ..., ``scope=``, ``inputs=``, ``sequence=`` and inputs, where a
+    (``combos=``, ``vars=``, ``steady=``, ..., ``inputs=`` (a dict, or the rows) and inputs, where a
     list or an array sweeps). Written as JSON to `path` when given.
 
     With ``map=True`` the diagram also draws what the access rows say and the declarations do not
     (`engforge.access`): what each selected procedure reads and writes, and what a getter or an
     integrator reads of another component, each by its own row (a property it reads is drawn by its
     name). A getter or a procedure the rule cannot follow draws nothing."""
-    from engforge.problem.options import get_extra_kws, refuse_removed_options, RUN_OPTIONS
-    from engforge.problem.options import slv_dflt_options
+    from engforge.problem.options import get_extra_kws, OPTIONS, VERB_OPTIONS
+    from engforge.problem.options import slv_dflt_options, unknown_keyword, verb_inputs
     from engforge.problem.graph import graph
     from engforge.binding import bind, parts
-    from engforge.solver_utils import filter_combos
+    from engforge.solver_utils import procedure_taken
 
     if map is not None and not isinstance(map, bool):
         # not the option: an input of a model with a field named map (as the verbs take it)
@@ -55,40 +53,42 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
         map = False
     graph.verify(system)  # what the declarations name, as a problem on it would check
 
-    # merged as solve merges them: inputs=, then scope=, then the keywords
-    merged = dict(selection.get("inputs") or {})
-    merged.update(selection.get("scope") or {})
-    merged.update({k: v for k, v in selection.items() if k not in ("inputs", "scope")})
+    # merged as solve merges them: inputs= (a dict; a list is the rows), then the keywords
+    given = selection.get("inputs")
+    rows = list(given) if isinstance(given, (list, tuple)) else []
+    merged = dict(given) if isinstance(given, Mapping) else {}
+    merged.update({k: v for k, v in selection.items() if k != "inputs"})
     options = {k: v for k, v in merged.items() if k in slv_dflt_options}
-    inputs = {
-        k: v
-        for k, v in merged.items()
-        if k not in slv_dflt_options and k not in RUN_OPTIONS and k not in _NOT_INPUTS
-    }
+    inputs = {k: v for k, v in merged.items() if k not in OPTIONS}
     # what a verb would refuse, the diagram refuses too
-    refuse_removed_options(system, (), merged)
+    taken = set(VERB_OPTIONS["solve"])
+    own = verb_inputs(system)
+    for key in merged:
+        if key in OPTIONS and key not in taken:
+            raise unknown_keyword(system, "solve", key)
+        if key not in OPTIONS and not ("." in key or "," in key or key in own):
+            raise unknown_keyword(system, "solve", key)
     system.parse_run_kwargs(**inputs)
-    for row in selection.get("sequence") or []:
+    for row in rows:
         for key in row:
             system._validate_input_key(key)
 
     swept = [k for k, v in inputs.items() if isinstance(v, (list, np.ndarray)) and len(v) > 1]
-    for row in selection.get("sequence") or []:
+    for row in rows:
         swept += [k for k in row if k not in swept]
 
     slv_kw = get_extra_kws(dict(options), slv_dflt_options)
-    dxdt = slv_kw.get("dxdt")
     # the declarations follow the components in the slots now, as a problem's build makes them
     for _, conf in parts(system):
         for kind in ("signals", "solvers", "transients"):
             for inst in (getattr(conf, kind, None) or {}).values():
                 inst.compile()
-    dynamics = dxdt is not None and dxdt is not False
+    dynamics = merged.get("steady") not in (None, False)
     refs = bind(system, slv_kw, check_dynamics=dynamics, records=False).solver
     procedures = [
         name
         for name, (fn, combos, mode) in system.collect_procedures().items()
-        if combos is None or filter_combos(name, None, slv_kw, combos)
+        if procedure_taken(name, combos, slv_kw)
     ]
     doc = _document(system, refs, procedures, swept, map)
 

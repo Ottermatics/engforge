@@ -1000,7 +1000,7 @@ class TestMapping(unittest.TestCase):
         self.assertIs(Late.__dict__["__get__"], late_get)  # put back with the others
 
     def test_a_verb_takes_no_observe_a_run_is_mapped_by_mapping(self):
-        with self.assertRaises(IllegalArgument) as caught:
+        with self.assertRaises(IllegalArgument) as caught:  # (no field of that name: refused as an input)
             Copier().eval(observe=True)
         self.assertIn("observe", str(caught.exception))
 

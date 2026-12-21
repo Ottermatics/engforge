@@ -7,6 +7,7 @@ every context that writes what it reads, a loop's members together. Also the lay
 through (`Layout`, `LiftRef`)."""
 
 import os
+import fnmatch
 import re
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -17,11 +18,14 @@ from engforge.expressions import ExpressionError, parse as parse_expression
 from engforge.problem.options import IllegalArgument, log
 from engforge.problem.graph import graph, is_collection
 from engforge.solver_utils import (
-    arg_var_compare,
     create_constraint,
-    ext_str_list,
     filter_combos,
+    left_out,
+    named_by,
+    named_in_full,
+    procedure_taken,
     ref_to_val_constraint,
+    str_list_f,
 )
 from engforge.system_reference import Ref, RefFan
 
@@ -42,7 +46,7 @@ _UNSEEN = object()
 
 
 # the options a binding does not read: a problem applies them to its own copy (`_named_at_call`)
-_UNBOUND_OPTIONS = frozenset(("vars", "obj", "zeros", "kind", "weights"))
+_UNBOUND_OPTIONS = frozenset(("vars", "obj", "zeros", "kind"))
 
 
 class CompileCacheError(AssertionError):
@@ -230,10 +234,7 @@ def _arrangement(system):
 def _binding_key(sesh):
     """the key a binding for `sesh` is kept under on its root: the classes (their generation), the
     arrangement of its objects, the options a binding reads and whether it binds dynamics; None
-    when no binding of it is kept (a problem that adds unknowns by name, `add_vars`, binds each
-    time)"""
-    if sesh._slv_kw.get("add_vars"):
-        return None  # (bind declares the unknowns it adds anew, each time)
+    when no binding of it is kept"""
     arrangement = _arrangement(sesh.system)
     if arrangement is None:
         return None
@@ -257,8 +258,8 @@ def _kept(system, key):
 
 def _keep(system, key, bound):
     """keep `bound` on `system` under `key`, with the layouts of the pre passes built on it and its
-    arrangement maps (`_lay_out_pre_pass`, `arrangement_map`: id(binding) -> [binding, {steps:
-    layout}, {state of the tally: map}]). It goes with the object (its
+    arrangement map (`_lay_out_pre_pass`, `arrangement_map`: id(binding) -> [binding, {steps:
+    layout}, map]). It goes with the object (its
     references hold the objects: kept anywhere else, it would keep them alive); a copy is another
     object (another uid) and keeps its own (`TabulationMixin.__getstate__` leaves these out of a
     copy)."""
@@ -447,13 +448,18 @@ def _row_of_step(step, obj, name, amap):
     the live objects have it, or a stated row whose source may run one), or a path goes through a
     component held in a field that is no slot (it can be held anew with no structure event). A
     signal's row is read off its references, which are what it reads and writes until the next
-    build: its targets; the root it copies (a field-to-field signal), or the reach of the property it
-    copies on the object holding it (None where its source is no getter of the arrangement)."""
+    build: its targets; the root it copies (a field-to-field signal), the reach of the property it
+    copies on the object holding it (None where its source is no getter of the arrangement), or, for a
+    function (a source given at the call), the reach of the references it keeps (`refs`: an
+    expression's; None where it keeps none: what it reads is not known)."""
     if step[0] == "signal":
         sig, root = step[1], step[2]
         writes = frozenset(graph.gid(t.comp, t.key) for t in _leaves(sig.target))
         if root is not None:
             return frozenset((graph.gid(root.comp, root.key),)), writes
+        if sig.source.key_override:
+            reads = _reach_of(getattr(sig.source.key, "refs", None), amap)
+            return None if reads is None else (reads, writes)
         obj, name = sig.source.comp, sig.source.key
     try:
         reads = amap.reads(obj, name)
@@ -467,22 +473,49 @@ def _row_of_step(step, obj, name, amap):
     return None if isinstance(writes, access.Refusal) else (reads, writes)
 
 
+def _reach_of(refs, amap):
+    """the addresses the references `refs` read on the live objects (the run's arrangement map,
+    `amap`): a field's own, a property's reach; None where `refs` is None or a reach is not known
+    (as for a step's own row: `_row_of_step`)"""
+    if refs is None:
+        return None
+    reads = set()
+    for ref in refs:
+        if _is_field(ref):
+            reads.add(graph.gid(ref.comp, ref.key))
+            continue
+        try:
+            reach = amap.reads(ref.comp, ref.key)
+        except KeyError:
+            return None
+        if isinstance(reach, access.Refusal):
+            return None
+        if amap.unsteady(ref.comp, ref.key) or amap.opens(ref.comp, ref.key):
+            return None
+        reads |= reach
+    return frozenset(reads)
+
+
+def declared_at_call(inst) -> bool:
+    """the declaration instance `inst` was declared for a run at its call (a simulate's point gives
+    it: `trace.Trace.declare`), not by a class: no class holds its declaration"""
+    return not hasattr(inst.class_attr, "config_cls")
+
+
 def arrangement_map(system, plan):
-    """the access map of `system` (`access.ArrangementMap`), with the tallied rows of the functions
-    the rule refuses where the run's `tally="blocks"` says so (`plan._tally`), kept with the binding
-    a run's `plan` was built on for it (`plan._kept`: the same objects held the same way), one per
-    state of the tally; else made for the call"""
+    """the access map of `system` (`access.ArrangementMap`), kept with the binding a run's `plan`
+    was built on for it (`plan._kept`: the same objects held the same way); else made for the
+    call"""
     held, key, bound = plan._kept
-    state = plan._tally
     store = system.__dict__.get("_bindings") if held is system and key is not None else None
     mine = store[2].get(id(bound)) if store is not None else None
-    if mine is not None and mine[0] is bound and state in mine[2]:
-        return mine[2][state]
-    amap = access.ArrangementMap(system, tally=state is not None)
+    if mine is not None and mine[0] is bound and mine[2] is not None:
+        return mine[2]
+    amap = access.ArrangementMap(system)
     if store is not None:
         if mine is None or mine[0] is not bound:
-            mine = store[2][id(bound)] = [bound, {}, {}]
-        mine[2][state] = amap
+            mine = store[2][id(bound)] = [bound, {}, None]
+        mine[2] = amap
     return amap
 
 
@@ -494,7 +527,9 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
     procedure once, however many names reach its object). The blocks are kept per class arrangement
     (`_layout_key`, `_LAID`) where the build's binding is kept under `key`: a build of the same
     classes held the same way resolves no row; and with the binding `bound` kept under `key` (the
-    same objects held the same way), per steps."""
+    same objects held the same way), per steps. A pass with a signal declared at the call
+    (`declared_at_call`: its row is its source's, no class's) is laid out for its build and not
+    kept."""
     aliases = sesh.plan._aliases
     signals = []
     for sig in ((sesh.plan._sys_refs.get("attrs") or {}).get("signal.signal") or {}).values():
@@ -508,14 +543,16 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
     steps = [("signal", sig, root) for sig, root in signals]
     once = set()
     for name, fn in sesh.plan._procedures.items():
-        key = (id(fn.__self__), name.rsplit(".", 1)[-1])
-        if key not in once:
-            once.add(key)
+        own = (id(fn.__self__), name.rsplit(".", 1)[-1])
+        if own not in once:
+            once.add(own)
             steps.append(("procedure", name, fn))
     steps = tuple(steps)
     sign = mine = None
+    if any(declared_at_call(sig) for sig, _ in signals):
+        key = None  # (laid out for this build)
     if key is not None:  # (the layouts kept with the binding: `_keep`)
-        sign = (tuple(s[1] if s[0] == "procedure" else id(s[1]) for s in steps), sesh.plan._tally)
+        sign = tuple(s[1] if s[0] == "procedure" else id(s[1]) for s in steps)
         mine = sesh.system.__dict__["_bindings"][2].get(id(bound))
         found = mine[1].get(sign) if mine is not None and mine[0] is bound else None
         if found is not None:
@@ -523,7 +560,6 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
             order = None if laid is None else steps if flat is None else tuple(steps[i] for i in flat)
             return PrePass(tuple(signals), steps, laid, order, loops)
     kept = _layout_key(sesh, key, steps) if key is not None and steps else None
-    kept = None if kept is None else (kept, sesh.plan._tally)  # (and the state of the tally it read)
     found = _LAID.get(kept, _UNSEEN) if kept is not None else _UNSEEN
     if found is _UNSEEN:
         amap = arrangement_map(sesh.system, sesh.plan) if steps else None
@@ -540,7 +576,7 @@ def _lay_out_pre_pass(sesh, key=None, bound=None) -> PrePass:
     if key is not None:
         mine = sesh.system.__dict__["_bindings"][2].get(id(bound))
         if mine is None or mine[0] is not bound:
-            mine = sesh.system.__dict__["_bindings"][2][id(bound)] = [bound, {}, {}]
+            mine = sesh.system.__dict__["_bindings"][2][id(bound)] = [bound, {}, None]
         mine[1][sign] = found
     laid, flat, loops = found
     order = None if laid is None else steps if flat is None else tuple(steps[i] for i in flat)
@@ -595,8 +631,20 @@ def problem_map(run):
         for g in amap.writes(obj, name):
             M.add_edge(node, address(g), kind="writes")
     pre = run.plan._pre_pass
-    if pre is not None and pre._laid is not None:
+    if pre is not None:
         names = [label(*_context_of(step)) for step in pre.steps]
+        for name, step in zip(names, pre.steps):
+            if name in M:
+                continue
+            # a signal declared at the call (no class declares it): a node of its own, with what its
+            # row reads (where it is known) and what it writes
+            M.add_node(name, kind=step[0], cls=type(_context_of(step)[0]).__name__)
+            row = _row_of_step(step, *_context_of(step), amap)
+            for g in row[0] if row is not None else ():
+                M.add_edge(address(g), name, kind="reads")
+            for obj, field in _fields_of(step):
+                M.add_edge(name, address(graph.gid(obj, field)), kind="writes")
+    if pre is not None and pre._laid is not None:
         for k, (members, loop) in enumerate(pre._laid):
             for i in members:
                 M.nodes[names[i]]["block"], M.nodes[names[i]]["loop"] = k, loop
@@ -611,13 +659,52 @@ def problem_map(run):
 def _rate_plan(run, intl_refs) -> tuple:
     """a march's rates laid out once per build and set of states: (the states, the build's tables,
     each state's position by name, (position or None, integrator) in declaration order, (name,
-    component) of each dynamic component)"""
+    component) of each dynamic component, (position, integrator, its mins, its maxes) of each
+    integrator with a limit the problem takes (`_limits`))"""
     plan = run.root.plan
     index = {p: i for i, p in enumerate(intl_refs)}
     integrators = tuple(
         (index.get(_state_name(name, trdct)), trdct) for name, trdct in plan.integrators.items()
     )
-    return (intl_refs, plan._sys_refs, index, integrators, tuple(plan.dynamic_comps.items()))
+    limited = []
+    for i, inst in integrators:
+        lows, highs = _limits(run, inst)
+        if i is not None and (lows or highs):
+            limited.append((i, inst, lows, highs))
+    return (
+        intl_refs, plan._sys_refs, index, integrators, tuple(plan.dynamic_comps.items()), tuple(limited)
+    )
+
+
+def _limits(run, inst) -> tuple:
+    """``(mins, maxes)``: the limits of the integrator `inst` (its ``add_var_constraint``; each a
+    number or a function of its system) the problem takes, as it takes an unknown's bounds
+    (`_taken_bound`); one declared at the call keeps every one"""
+    lows, highs = [], []
+    named = declared_at_call(inst)
+    for con in getattr(inst.class_attr, "constraints", None) or ():
+        if con.get("value") is not None and _taken_bound(run, con, inst, named):
+            (lows if con["type"] == "min" else highs).append(con["value"])
+    return tuple(lows), tuple(highs)
+
+
+def _taken_bound(run, con, inst, named) -> bool:
+    """whether the problem takes the bound `con` (a constraint ``add_var_constraint`` declares on
+    `inst`, an unknown or an integrator): an exclusion of ``combos=`` (``!x``) that matches its
+    declaration's name or one of its combos leaves it out; an inactive one is taken where ``combos=``
+    names it in full; otherwise one of its combos is selected, or ``combos=`` names it (`named`: the
+    declaration was named at the call, and keeps every bound)"""
+    if "combos" not in con:
+        return True
+    combos, name, extra_kw = con["combos"], con["combo_var"], run.kwargs
+    tags = [t for t in str_list_f(combos or []) if isinstance(t, str)]
+    if left_out(name, tags, extra_kw):
+        return False
+    if not con.get("active", True) and not named_in_full(name, extra_kw):
+        return False
+    if combos and not named:
+        return bool(filter_combos(name, inst, extra_kw, combos) or named_by(name, extra_kw))
+    return True
 
 
 def _read_option(option, text):
@@ -671,10 +758,10 @@ def _with_key(text, path, key) -> str:
     return rx.sub(put, text)
 
 
-def _record_trace(root, path, label, column, keys, text):
+def _record_column(root, path, label, column, keys, text):
     """the column `column` of the runs labelled `label` (a pattern: every label it matches) in the
     record of the problem run outermost, at the steps `keys` say, by default the step of `root` and of
-    each problem around it: a `Trace`. A refusal names a spelling that reads them (`text`: the
+    each problem around it: a `Column`. A refusal names a spelling that reads them (`text`: the
     expression as written; `path`: the column in it)"""
     from engforge.problem.kernel import _loops
     from engforge.results import Refused
@@ -683,7 +770,7 @@ def _record_trace(root, path, label, column, keys, text):
     if record is None:
         raise ExpressionError(f"{path}: no run is recorded here: a run's record is made by the problem that runs it")
     try:
-        return record.trace(label, column, keys, _loops(upto=root))
+        return record.column(label, column, keys, _loops(upto=root))
     except Refused as refused:
         if refused.loop is not None:
             last = _with_key(text, path, ", ".join(f"{name}=-1" for name in refused.loop))
@@ -740,7 +827,6 @@ class Plan:
         self._bound = {}  # {target address: signal name} written from a property in the pre phase
         self._pre_pass = None  # the pre pass laid out by the build (`_lay_out_pre_pass`, `PrePass`)
         self._kept = (None, None, None)  # (system, key, binding) the build kept (`arrangement_map`)
-        self._tally = None  # with tally="blocks", the tally's generation its rows were read at
         self._rate_plan = None  # a march's rates laid out for its build and states (`_rate_plan`)
         self._writes_checked = None  # the build (and kind) `_check_signal_writes` last passed
         self._constraint_labels = []  # what each of its constraints is, as a message names it
@@ -887,14 +973,7 @@ def compile(run, force=False) -> bool:
 
     # Problem Variable Definitions: an unknown on any name of a signal class is its root
     sesh.plan._aliases = _signal_classes(sesh)
-    tally = getattr(sesh, "tally", None)
-    if tally not in (None, "blocks"):
-        raise IllegalArgument(
-            f"tally={tally!r}: a function the rule refuses may order the pre pass by its tallied row "
-            f'(the counts mapping mode keeps), written tally="blocks"; nothing else reads the tally'
-        )
     sesh.plan._kept = (sesh.system, key, bound)
-    sesh.plan._tally = graph.tally_generation if tally == "blocks" else None
     sesh.plan._pre_pass = _lay_out_pre_pass(sesh, key, bound)
     _leave_unknowns_around(sesh)
     sesh.plan.Xref = _condensed_vars(sesh)
@@ -930,8 +1009,16 @@ def _named_at_call(run):
     selection.
 
     A named unknown is the one declared on that field, with every bound declared on it whatever
-    their combos; a field no declaration names is an unknown without bounds. An objective is
-    minimized (``kind="max"``: maximized); an equation is its path equal to zero."""
+    their combos; a field no declaration names is an unknown without bounds, or with those a dict
+    gives (``vars={"w": {"min": 0, "max": 2}}``). A pattern (``*``) names every active declared
+    unknown whose path it matches. An objective is minimized (``kind="max"``: maximized); an
+    equation is its path equal to zero.
+
+    A simulate's point gives a field a value over time (`trace.Trace`, the run's `_point_traces`
+    while the point is open): declared for the run (`Trace.declare`), a `Trace.input` as a signal of
+    the pre phase, first in the declared order (what the point gives is its input), a `Trace.rate`
+    as an integrator, after the selection's; a field an integrator of the selection marches already
+    is refused."""
     from engforge.attr_solver import Solver, SolverInstance
 
     sesh = run.root
@@ -942,7 +1029,29 @@ def _named_at_call(run):
     sesh.plan._named_objs = {}
     sesh.plan._only_untagged = False
     sesh.plan._child_terms = {}
-    parts = ("solver.var", "solver.obj", "solver.eq", "solver.ineq")
+    first = {}  # the signals given, by table: first in its declared order
+    for key, given in (sesh._point_traces or {}).items():
+        name, inst = given.declare(sesh, key)
+        family = "signal" if given.kind == "input" else "time"
+        if family == "time" and name in sesh.plan.integrator_var_refs:
+            raise IllegalArgument(
+                f"{key}={given!r}: {key} is a state an integrator of {type(system).__name__} marches "
+                f"already: one state, one rate"
+            )
+        tables = [(sesh.plan._sys_refs["type"].setdefault(family, {}), inst)] + [
+            (attrs.setdefault(f"{family}.{part}", {}), ref) for part, ref in inst.as_ref_dict().items()
+        ]
+        for table, entry in tables:
+            if family == "signal":
+                first.setdefault(id(table), (table, {}))[1][name] = entry
+            else:
+                table[name] = entry
+    for table, given in first.values():
+        rest = dict(table)
+        table.clear()
+        table.update(given)
+        table.update(rest)
+    parts =("solver.var", "solver.obj", "solver.eq", "solver.ineq")
     if all(kw.get(option) is None for option in ("vars", "obj", "zeros")):
         if kw.get("kind") is not None:
             raise IllegalArgument(f"kind={kw['kind']!r} goes with an objective named with obj=")
@@ -963,6 +1072,7 @@ def _named_at_call(run):
         given = kw.get(option)
         if given is None:
             return []
+        given = list(given) if isinstance(given, Mapping) else given
         given = given if isinstance(given, (list, tuple)) else [given]
         for name in given:
             if not isinstance(name, str) or not name:
@@ -991,18 +1101,41 @@ def _named_at_call(run):
     if names:
         fields = sesh.plan._num_refs["attributes"]  # every number field the system reaches, by path
         states = sesh.plan.integrator_var_refs  # the integrated and dynamic states, by path
+        bounds = kw.get("vars") if isinstance(kw.get("vars"), Mapping) else {}
+        declared = {
+            n: i for n, i in types.items()
+            if getattr(i, "slvtype", None) == "var" and i.var is not None
+        }
         chosen = {}
         for name in names:
-            inst = types.get(name)
+            if "*" in name:  # the active declared unknowns whose paths it matches
+                hits = [n for n in declared if fnmatch.fnmatch(n, name) and declared[n].is_active(False)]
+                if not hits:
+                    raise IllegalArgument(
+                        f"vars={name!r} matches no declared unknown of {system.classname} (its "
+                        f"declared unknowns: {', '.join(sorted(declared)) or 'none'})"
+                    )
+                for n in hits:
+                    chosen[n] = declared[n].var
+                continue
             if name in states:
                 raise IllegalArgument(
                     f"vars={name!r} is an integrated state: its steady value is solved with "
-                    f"dxdt=0, which makes every state an unknown and its rate an equation"
+                    f"steady=True, which makes every state an unknown and its rate an equation"
                 )
-            if getattr(inst, "slvtype", None) == "var" and inst.var is not None:
-                chosen[name] = inst.var  # the declared unknown, selected by its combos or not
+            if name in bounds and name in declared:
+                raise IllegalArgument(
+                    f"vars={{{name!r}: {bounds[name]!r}}}: {name} is a declared unknown, with the "
+                    f"bounds declared on it (add_var_constraint); a dict gives bounds to a field no "
+                    f"declaration names"
+                )
+            if name in declared:
+                chosen[name] = declared[name].var  # the declared unknown, selected by its combos or not
             elif name in fields:
-                types[name] = SolverInstance(Solver.declare_var(name), system)
+                declare = Solver.declare_var(name)
+                if name in bounds:
+                    _bound(declare, name, bounds[name])
+                types[name] = SolverInstance(declare, system)
                 chosen[name] = fields[name].copy()
             else:
                 raise IllegalArgument(
@@ -1029,7 +1162,7 @@ def _named_at_call(run):
         sesh.plan._named_zeros = tuple(names)
 
     # what is named must be a problem: an unknown, and something to solve it for (a steady
-    # solve of the dynamics, dxdt=, brings its own unknowns and equations)
+    # solve of the dynamics, steady=, brings its own unknowns and equations)
     if sesh._dxdt in (None, False):
         given = ", ".join(f"{o}={kw[o]!r}" for o in ("vars", "obj", "zeros") if kw.get(o))
         if not attrs.get("solver.var"):
@@ -1044,11 +1177,28 @@ def _named_at_call(run):
             )
 
 
+def _bound(declare, name, given):
+    """the bounds ``vars={name: {"min": .., "max": ..}}`` gives the unknown `declare` (a missing
+    one is no bound)"""
+    if not isinstance(given, Mapping) or set(given) - {"min", "max"}:
+        raise IllegalArgument(
+            f"vars={{{name!r}: {given!r}}}: an unknown's bounds are a dict of min and max: "
+            f"vars={{{name!r}: {{'min': 0.0, 'max': 1.0}}}}"
+        )
+    for at, kind in ((0, "min"), (1, "max")):
+        value = given.get(kind)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise IllegalArgument(f"vars={{{name!r}: {given!r}}}: its {kind} is a number")
+        declare.constraints[at]["value"] = value
+
+
 def _expression_ref(run, option, expr) -> Ref:
     """a Ref that computes the expression `expr`, given as `option` (obj=, zeros=), at a step
-    of this problem: a path of the system is read off it; a label's column (``runs.quality``)
-    off the record of the runs, the runs so labelled at the step by default (`_record_trace`). The
-    labels it names are checked when the points start (`checks._check_children`)."""
+    of this problem: a path of the system is read off it; ``time``, where the system has no value
+    of that name, is the clock it reads (``system.time``); a label's column (``runs.quality``)
+    off the record of the runs, the runs so labelled at the step by default (`_record_column`). The
+    labels it names are checked when the points start (`checks._check_children`). Its function
+    keeps the references of the system's paths it reads (`refs`)."""
     sesh = run.root
     system = sesh.system
     located, children = {}, {}
@@ -1069,6 +1219,8 @@ def _expression_ref(run, option, expr) -> Ref:
                     f"{option}={expr.text!r}: {path} goes through an empty slot"
                 )
             located[path] = ref
+        elif path == "time":
+            continue  # (the clock)
         elif not rest:
             raise IllegalArgument(_names_nothing(option, expr.text, head, system))
         else:
@@ -1083,8 +1235,10 @@ def _expression_ref(run, option, expr) -> Ref:
             ref = located.get(path)
             if ref is not None:
                 return ref.value(ref.comp, prob)
+            if path == "time" and path not in children:
+                return system.time
             label, column = children[path]
-            return _record_trace(root, path, label, column, keys or {}, text)
+            return _record_column(root, path, label, column, keys or {}, text)
 
         said = root.__dict__.get("_said_multi")  # (the multi-valued warnings given in this run)
         if said is None:
@@ -1095,6 +1249,7 @@ def _expression_ref(run, option, expr) -> Ref:
             raise IllegalArgument(f"{option}={text!r}: {error}") from None
 
     value.__name__ = text
+    value.refs = tuple(located.values())
     return Ref(system, value)
 
 
@@ -1222,18 +1377,17 @@ def _diagnose_missing_targets(run):
 def refresh_procedures(run):
     """select the procedures this problem runs: untagged ones always, tagged ones when one of
     their combos is selected (the problem graph's tags, as for every other declaration:
-    `graph.takes`); each in the phase its mode names (pre, post or both)."""
+    `graph.takes`) or ``combos=`` names them, none that an exclusion (``!x``) names; each in the
+    phase its mode names (pre, post or both)."""
     sesh = run.root
     kw = sesh._slv_kw
 
     def taken(name, fn, combos):
-        if combos is None:
-            return True
-        if sesh.plan._only_untagged:
+        if combos is not None and sesh.plan._only_untagged:
             return False
         owner = getattr(fn, "__self__", None)
-        hit = graph.takes(kw, type(owner), name.rpartition(".")[2]) if owner else None
-        return hit if hit is not None else filter_combos(name, None, kw, combos)
+        hit = graph.takes(kw, type(owner), name.rpartition(".")[2]) if owner and combos else None
+        return procedure_taken(name, combos, kw, hit)
 
     selected = [
         (name, fn, mode)
@@ -1317,17 +1471,6 @@ def sys_solver_constraints(run):
 
     extra_kw = run.kwargs
 
-    deactivated = (
-        ext_str_list(extra_kw, "deactivate", [])
-        if "deactivate" in extra_kw and extra_kw["deactivate"]
-        else []
-    )
-    activated = (
-        ext_str_list(extra_kw, "activate", [])
-        if "activate" in extra_kw and extra_kw["activate"]
-        else []
-    )
-
     slv_inst = sys_refs.get("type", {}).get("solver", {})
     trv_inst = {v.var: v for v in sys_refs.get("type", {}).get("time", {}).values()}
     sys_refs = sys_refs.get("attrs", {})
@@ -1374,54 +1517,15 @@ def sys_solver_constraints(run):
                 run.msg(f"const: {slvr} {ctype}")
 
             if cval is not None and xname in Xvars:
-                # Check for combos & activation
-                combos = None
-                if "combos" in ctype:
-                    combos = ctype["combos"]
-                    combo_var = ctype["combo_var"]
-                    active = ctype.get("active", True)
-                    in_activate = (
-                        any([arg_var_compare(combo_var, v) for v in activated])
-                        if activated
-                        else False
-                    )
-                    in_deactivate = (
-                        any([arg_var_compare(combo_var, v) for v in deactivated])
-                        if deactivated
-                        else False
-                    )
-
-                    if log.log_level <= 5:
-                        run.debug(f"filter combo: {ctype}=?{extra_kw}")
-
-                    # Check active or activated
-                    if not active and not activated:
-                        if log.log_level < 3:
-                            run.msg(f"skip con: inactive {var} {slvr} {ctype}")
-                        continue
-
-                    elif not active and not in_activate:
-                        if log.log_level < 3:
-                            run.msg(f"skip con: inactive {var} {slvr} {ctype}")
-                        continue
-
-                    elif active and in_deactivate:
-                        if log.log_level < 3:
-                            run.msg(f"skip con: deactivated {var} {slvr} ")
-                        continue
-
-                # (an unknown named at the call keeps every bound declared on it)
-                if combos and slvr not in sesh.plan._named_vars:
-                    filt = filter_combos(combo_var, slv, extra_kw, combos)
-                    if not filt:
-                        if log.log_level < 5:
-                            run.debug(
-                                f"filtering constraint={filt} {var} |{combos}"
-                            )
-                        continue
+                # its combos, its name and its active flag (an unknown named at the call keeps
+                # every bound declared on it)
+                if not _taken_bound(run, ctype, slv, slvr in sesh.plan._named_vars):
+                    if log.log_level < 5:
+                        run.debug(f"skip con: not taken {var} {slvr} {ctype}={extra_kw}")
+                    continue
 
                 if log.log_level < 10:
-                    run.debug(f"adding var constraint {var,slvr,ctype,combos}")
+                    run.debug(f"adding var constraint {var,slvr,ctype}")
 
                 # get the index of the variable
                 x_inx = Xvars.index(xname)

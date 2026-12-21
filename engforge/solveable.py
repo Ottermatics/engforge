@@ -170,7 +170,12 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
                 set(self.input_fields()), set(self.slots_attributes())
             )
             if k not in inpossible:
-                raise AssertionError(f"bad input {k}")
+                from engforge.problem.options import IllegalArgument
+
+                raise IllegalArgument(
+                    f"{k}=: {type(self).__name__} has no field or slot {k!r}, and {k} is no option "
+                    f"of the verb"
+                )
         elif k.split(".")[0] not in self.slots_attributes():
             raise AssertionError(f"bad slot references {k}")
         else:
@@ -276,7 +281,11 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
 
     @staticmethod
     def _test_input_value(v, addty):
-        return isinstance(v, (int, float, str, *addty)) or v is None
+        """a value an input takes: a number, text, None, a component for a slot, or a `Trace` (a
+        simulate's: the problem checked its verb and its field)"""
+        from engforge.trace import Trace
+
+        return isinstance(v, (int, float, str, Trace, *addty)) or v is None
 
     @staticmethod
     def _refused_value(k, v, addty) -> str:

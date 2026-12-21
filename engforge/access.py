@@ -971,13 +971,11 @@ class ArrangementMap:
     dense up to `DENSE_ADDRESSES` addresses and sparse above.
 
     A context reads a `Refusal` where the rule refuses it, or where its influence reaches a
-    property whose getter the rule refuses. With `tally`, a function the rule refuses has its
-    tallied row where the tally saw it access something and can see all it reads
-    (`ProblemGraph.access_rows`). Its `unsteady` and `opens` flags are its row's, carried
-    through its influence: a path through a component held in a field that is no slot; a child
-    problem run."""
+    property whose getter the rule refuses (`ProblemGraph.access_rows`). Its `unsteady` and
+    `opens` flags are its row's, carried through its influence: a path through a component held in
+    a field that is no slot; a child problem run."""
 
-    def __init__(self, root, tally=False):
+    def __init__(self, root):
         graph = _graph()
         is_collection = (_COLLECTIONS or _collections())[0]
         comps, pos = [], {}
@@ -988,7 +986,7 @@ class ArrangementMap:
         classes = list(dict.fromkeys(type(c) for c in comps))
         cid = {c: k for k, c in enumerate(classes)}
         cls_of = np.array([cid[type(c)] for c in comps], dtype=np.int64)
-        rows = {cls: graph.access_rows(cls, tally) for cls in classes}
+        rows = {cls: graph.access_rows(cls) for cls in classes}
         names, inner = {}, set()
         for table in rows.values():
             for row in table.values():
@@ -1481,7 +1479,6 @@ class Tally:
     def clear(self):
         """empty the tally: every function's counts, and the edges only the tally drew (the static
         map stays)"""
-        _graph().tally_generation += 1
         G = _graph().G
         for _, data in G.nodes(data=True):
             for name in ("openings", "total", "own"):

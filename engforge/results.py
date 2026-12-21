@@ -14,6 +14,8 @@ from collections.abc import Mapping
 import numpy as np
 import pandas
 
+from engforge.env_var import EnvVariable
+
 
 class Case:
     """one point of the input matrix: its inputs, rows, and solver output. `children` are the
@@ -109,6 +111,11 @@ class Result(Mapping):
     #: the record of the runs of the problem run outermost (`Record`), and whether this run is that one
     _record = None
     _outermost = False
+    #: the state its run ended at, before anything was put back: ``{(uid, field): (object, field,
+    #: value)}`` for every field the run changed, and the time the system read then (None: its last
+    #: point did not end). A problem built with ``after=`` starts there
+    end_state = None
+    end_time = None
 
     def __init__(self, system=None):
         self.system = system
@@ -236,8 +243,22 @@ class Result(Mapping):
 
 
 # --- the record -------------------------------------------------------------------------------------
-#: the rows a record keeps by default (``record_rows=``): past it the oldest runs' rows are dropped
-RECORD_ROWS = 1_000_000
+#: the rows a record keeps (the setting ``FORGE_RECORD_ROWS``): past it the oldest runs' rows are
+#: dropped
+RECORD_ROWS = EnvVariable("FORGE_RECORD_ROWS", type_conv=int, default=1_000_000, obscure=False, dontovrride=True)
+
+
+def record_rows() -> int:
+    """the rows the record of the runs keeps (`RECORD_ROWS`): a whole number above 0"""
+    from engforge.problem.options import IllegalArgument
+
+    rows = RECORD_ROWS.secret
+    if isinstance(rows, bool) or not isinstance(rows, (int, np.integer)) or rows <= 0:
+        raise IllegalArgument(
+            f"FORGE_RECORD_ROWS={rows!r}: the number of rows the record of the runs keeps, a whole "
+            f"number above 0 (past it the oldest runs' rows are dropped)"
+        )
+    return int(rows)
 
 #: names that are keys of the record: a problem is not named so
 RECORD_KEYS = frozenset(("label", "nth", "case", "outcome", "row", "time"))
@@ -389,7 +410,7 @@ class Record:
     name, its last step, its outcome]), and the rows it keeps (`rows`, at most `cap`: past it the oldest
     blocks' rows are dropped, once warned). Within one step a run of a later settle pass replaces those of an earlier one (`add`)."""
 
-    def __init__(self, owner, cap=RECORD_ROWS):
+    def __init__(self, owner, cap=1_000_000):
         self.owner = owner
         self.cap = cap
         self.blocks = {}  # serial -> Block, in the order recorded
@@ -461,8 +482,8 @@ class Record:
         if not self._warned:
             self._warned = True
             warnings.warn(
-                f"the record of {self.owner} holds more than record_rows={self.cap} rows: the oldest runs' "
-                f"rows are dropped (their keys stay); give record_rows= a larger number to keep more",
+                f"the record of {self.owner} holds more than FORGE_RECORD_ROWS={self.cap} rows: the oldest "
+                f"runs' rows are dropped (their keys stay); set FORGE_RECORD_ROWS larger to keep more",
                 RuntimeWarning,
                 stacklevel=4,
             )
@@ -555,9 +576,9 @@ class Record:
                 raise Refused(_not_ended(b))
         return found
 
-    def trace(self, label, column, keys, chain, text=None):
-        """the `Trace` of `column` of the blocks `select` gives (`text`: the column as written)"""
-        from engforge.expressions import Trace
+    def column(self, label, column, keys, chain, text=None):
+        """the `Column` of `column` of the blocks `select` gives (`text`: the column as written)"""
+        from engforge.expressions import Column
 
         found = self.select(label, keys, chain)
         if not found:
@@ -567,7 +588,7 @@ class Record:
             if not b.held:
                 raise Refused(
                     f"the rows of {b.label} (nth {b.nth}, case {b.case}{_at(b)}) were dropped past the cap of the "
-                    f"record, record_rows={self.cap}: give the outermost problem a larger record_rows= to keep them"
+                    f"record, FORGE_RECORD_ROWS={self.cap}: set FORGE_RECORD_ROWS larger to keep them"
                 )
             if b.n == 0:
                 raise Refused(
@@ -596,7 +617,7 @@ class Record:
             whose.append(b.label)
             of.append(b.call)
             ids.append(b.serial)
-        return Trace(cases, times, label, whose=whose, of=of, ids=ids, blocks=found)
+        return Column(cases, times, label, whose=whose, of=of, ids=ids, blocks=found)
 
     def _nothing(self, label, keys, chain) -> str:
         """what ran where the selection found no run of `label`"""

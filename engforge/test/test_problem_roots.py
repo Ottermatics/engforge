@@ -56,7 +56,7 @@ class TestScopes(unittest.TestCase):
 
     def test_a_march_runs_on_its_problems_root(self):
         HANDLES.clear()
-        Marcher().simulate(dt=0.5, endtime=1.0)()
+        Marcher().simulate(dt=0.5, duration=1.0)()
         self.assertTrue(HANDLES)
         self.assertEqual(set(HANDLES), {"absent"})
 
@@ -65,13 +65,14 @@ class TestScopes(unittest.TestCase):
         puts back what it changed unless told to keep it); every other option is the run's, read on
         the run"""
         s = RootSys()
-        given = dict(run_solver=True, opt_fail=False, settle_tol=1e-9, success_thresh=5.0)
+        given = dict(run_solver=True, settle_tol=1e-9)
         # (asserted after the run: a run told to go on past an error would go on past a failed one)
-        with Scope(s, {}, fail_revert=False, exit_on_failure=False, revert=False, **given) as run:
+        with Scope(s, {}, on_fail="keep", revert=False, config={"success_thresh": 5.0}, **given) as run:
             block = Scope(s, {})
-            told = Scope(s, {}, fail_revert=True, exit_on_failure=True, revert=False)
+            told = Scope(s, {}, on_fail="raise", revert=False)
             read = {name: getattr(run, name) for name in given}
-        for name in list(given) + ["_dxdt", "min_kw", "run_config"]:
+            self.assertEqual(run.success_thresh, 5.0)
+        for name in list(given) + ["_dxdt", "config", "opt_fail", "success_thresh"]:
             self.assertNotIn(name, vars(block), name)
         self.assertIs(block.system, s)
         self.assertEqual((block.fail_revert, block.exit_on_failure, block.revert), (False, False, True))

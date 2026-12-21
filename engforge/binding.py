@@ -7,7 +7,7 @@ gives
   a component overrides to report what it has just computed);
 - `numbers`: the same with the number fields only (unknowns named by path);
 - `solver`: the declarations the selection takes, ``{"comps", "attrs", "type", "skipped",
-  "missing", "dynamic_comps"}``, the dynamics of the tree among them, plus ``add_vars``.
+  "missing", "dynamic_comps"}``, the dynamics of the tree among them.
 
 The references are the graph's (`graph.ref`, `graph.locate`): one per attribute while an open
 problem holds the object, kept on it only that long. Nothing is cached on the objects otherwise."""
@@ -101,8 +101,8 @@ def _two_under_one_name(named, prefix, first, second):
 
 
 def bind(system, selection=None, *, check_dynamics=True, records=True) -> Binding:
-    """the references of a problem on `system` for the options `selection` (combos, slv_vars,
-    activate, ..., add_vars): ONE walk of its parts (`parts`), empty slots included. Without
+    """the references of a problem on `system` for the options `selection` (``combos=``): ONE
+    walk of its parts (`parts`), empty slots included. Without
     `records` only the declarations are taken (a drawing of the problem): no component is asked
     for its references, so nothing it computes to report them runs."""
     from engforge.solver_utils import combo_filter
@@ -131,8 +131,6 @@ def bind(system, selection=None, *, check_dynamics=True, records=True) -> Bindin
         if dynamics is not None and getattr(comp, "_state_space", False) and comp.is_dynamic:
             _add_dynamics(dynamics, prefix, comp)
     solver = declared.finish(dynamics)
-    if records is not None and kw.get("add_vars"):
-        _add_vars(system, solver, numbers, kw["add_vars"])
     return Binding(records, numbers, solver)
 
 
@@ -315,33 +313,3 @@ def _add_dynamics(dynamics, prefix, conf):
     tables["dynamics.output"].update({f"{prefix}{k}": v for k, v in conf.Yt_ref.items()})
     tables["dynamics.rate"].update({f"{prefix}{k}": v for k, v in conf.dXtdt_ref.items()})
     comps[prefix[:-1]] = conf
-
-
-def _add_vars(system, solver, numbers, addvar):
-    """``add_vars``: unknowns made from number fields by name pattern (a str, a list, or a dict of
-    name -> {"min": , "max": } bounds); each is positive only unless bounded otherwise"""
-    import fnmatch
-    from engforge.attr_solver import Solver, SolverInstance
-
-    base = {"min": 0, "max": None}
-    if isinstance(addvar, str):
-        addvar = [a.strip() for a in addvar.split(",")]
-    added = set()
-    names = list(numbers["attributes"])
-    for pattern in addvar:
-        if isinstance(addvar, dict) and isinstance(addvar[pattern], dict):
-            bounds = {**base, **addvar[pattern]}
-        elif isinstance(addvar, dict):
-            raise ValueError(f"dictionary must have a subdictionary for {pattern}")
-        else:
-            bounds = dict(base)
-        for name in fnmatch.filter(names, pattern):
-            if name in added:
-                continue
-            added.add(name)
-            ref = numbers["attributes"][name].copy()
-            declared = Solver.declare_var(name)
-            declared.constraints[0]["value"] = bounds["min"]
-            declared.constraints[1]["value"] = bounds["max"]
-            solver["attrs"].setdefault("solver.var", {})[name] = ref
-            solver["type"].setdefault("solver", {})[name] = SolverInstance(declared, system)

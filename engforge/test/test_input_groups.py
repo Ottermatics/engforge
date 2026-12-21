@@ -8,6 +8,7 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot
 from engforge.properties import system_property
+from engforge.problem import IllegalArgument
 
 
 @forge
@@ -109,7 +110,7 @@ class TestGroupErrors(unittest.TestCase):
             mk().eval(**{"a,b": [(1, 2)], "a": [1]}, **RUNKW)()
 
     def test_bad_subkey_name(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             mk().eval(**{"a,nope": [(1, 2)]}, **RUNKW)()
 
     def test_bad_dotted_subkey(self):
@@ -118,20 +119,20 @@ class TestGroupErrors(unittest.TestCase):
 
 
 class TestSequence(unittest.TestCase):
-    def test_sequence_rows_cross_and_override(self):
+    def test_rows_cross_and_override(self):
         t = mk()
         r = t.eval(
-            a=[1, 2], sequence=[{"b": 1}, {"b": 2}, {"a": 9, "b": 3}], **RUNKW
+            inputs=[{"b": 1}, {"b": 2}, {"a": 9, "b": 3}], a=[1, 2], **RUNKW
         )()
         pts = sorted((p["a"], p["b"]) for p in r["input_sets"].values())
         # 2 (a) x 3 (sequence rows); third row OVERRIDES a
         self.assertEqual(pts, [(1, 1), (1, 2), (2, 1), (2, 2), (9, 3), (9, 3)])
 
-    def test_sequence_now_validated(self):
+    def test_rows_validated(self):
+        with self.assertRaises(IllegalArgument):
+            mk().eval(a=[1], inputs=[{"nope": 1}], **RUNKW)()
         with self.assertRaises(AssertionError):
-            mk().eval(a=[1], sequence=[{"nope": 1}], **RUNKW)()
-        with self.assertRaises(AssertionError):
-            mk().eval(a=[1], sequence=[{"b": object()}], **RUNKW)()
+            mk().eval(a=[1], inputs=[{"b": object()}], **RUNKW)()
 
 
 class TestComponentValues(unittest.TestCase):

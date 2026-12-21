@@ -62,7 +62,7 @@ class Marker(System):
     @Solver.procedure(mode="each")
     def step(self):
         self.mark = self.go + 1.0
-        self.pot.simulate(dt=0.1, time=0.5, revert=False)()
+        self.pot.simulate(dt=0.1, duration=0.5, revert=False)()
 
 
 @forge
@@ -95,7 +95,7 @@ class Watched(System):
 
     def cost(sys, prob=None):
         Watched.SEEN.append(sys.pot.time)
-        sys.pot.simulate(dt=0.1, time=0.5, revert=False)()
+        sys.pot.simulate(dt=0.1, duration=0.5, revert=False)()
         return (sys.x - 1.0) ** 2
 
     best = Solver.objective(cost, combos="fit")
@@ -285,7 +285,7 @@ class TestStepCode(unittest.TestCase):
                 Ticker.TIMES.append(self.time)
 
         try:
-            Ticker().simulate(dt=0.25, endtime=1.0)()
+            Ticker().simulate(dt=0.25, duration=1.0)()
             self.assertEqual(Ticker.TIMES, [0.0, 0.25, 0.5, 0.75, 1.0])
         finally:
             graph.forget(Ticker)
@@ -377,7 +377,7 @@ class TestStepReview(unittest.TestCase):
     def test_a_component_put_in_a_slot_at_an_output_time_is_marched(self):
         Rack.NEW.clear()
         rk = Rack(cell=Cell())
-        rk.simulate(dt=0.25, endtime=1.0, revert=False, combos="swap")()
+        rk.simulate(dt=0.25, duration=1.0, revert=False, combos="swap")()
         (new,) = Rack.NEW
         self.assertIs(rk.cell, new)
         self.assertAlmostEqual(new.h, 2.0 * (1 - math.exp(-0.5)), places=5)
@@ -389,7 +389,7 @@ class TestStepReviewOfI3(unittest.TestCase):
     def test_a_pre_procedure_does_not_change_what_a_march_holds(self):
         RackE.NEW.clear()
         with self.assertRaises(IllegalArgument) as said:
-            RackE(cell=Cell()).simulate(dt=0.25, endtime=1.5, revert=False, combos="preswap")()
+            RackE(cell=Cell()).simulate(dt=0.25, duration=1.5, revert=False, combos="preswap")()
         self.assertIn("step code", str(said.exception))
         self.assertFalse(bool(graph.active))
 
@@ -416,7 +416,7 @@ class TestStepReviewOfI3(unittest.TestCase):
         # the copy has the cell's values: it is still another component, which the march integrates
         RackCopy.NEW.clear()
         rk = RackCopy(cell=Cell())
-        rk.simulate(dt=0.25, endtime=1.0, revert=False, combos="copy")()
+        rk.simulate(dt=0.25, duration=1.0, revert=False, combos="copy")()
         (new,) = RackCopy.NEW
         self.assertIs(rk.cell, new)
         self.assertAlmostEqual(new.h, 1 - math.exp(-1.0), places=5)

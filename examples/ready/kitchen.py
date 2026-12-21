@@ -9,8 +9,8 @@ That sentence is the program:
 
     with cup.solve(vars="room", zeros="ten.late_miss[-1]") as outer:   # choose the room ...
         with outer.solve(vars="k", zeros="five.early_miss[-1]") as fit:  # ... fit k at each one
-            fit.simulate(endtime=5.0, name="five")                    #     to the 5-min reading
-        outer.simulate(endtime=10.0, name="ten")                      # ... and check 10 min
+            fit.simulate(duration=5.0, name="five")                    #     to the 5-min reading
+        outer.simulate(duration=10.0, name="ten")                      # ... and check 10 min
 
 - The cup is marched by its integrator.
 - The nested fit is a block inside the outer block, not a procedure that runs `cup.solve()()`.
@@ -65,8 +65,8 @@ def room_from_two_readings(cup: Cup) -> tuple:
     """(room, k): the room temperature, and the cup's cooling rate at it"""
     with cup.solve(vars="room", zeros="ten.late_miss[-1]") as outer:
         with outer.solve(vars="k", zeros="five.early_miss[-1]") as fit:
-            fit.simulate(endtime=5.0, dt=0.05, name="five")
-        outer.simulate(endtime=10.0, dt=0.05, name="ten")
+            fit.simulate(duration=5.0, dt=0.05, name="five")
+        outer.simulate(duration=10.0, dt=0.05, name="ten")
     return cup.room, cup.k
 
 

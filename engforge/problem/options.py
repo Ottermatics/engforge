@@ -1,10 +1,10 @@
-"""The options a problem's run and a verb take: the defaults of each, the options removed in 1.0
-(refused by name), how options are read out of what a verb is given (`get_extra_kws`), the error a
-problem raises (`IllegalArgument`), and the problem log."""
+"""The options a problem's run and a verb take: the defaults of each, the options of each verb and
+the names a field cannot take (`RESERVED`), how a verb's keywords split into its options and its
+inputs (`split_options`), how options are read out of what a verb is given (`get_extra_kws`), what
+`on_fail=` makes a run do (`ON_FAIL`), the error a problem raises (`IllegalArgument`), and the problem
+log."""
 
 import itertools
-
-import attrs
 
 from engforge.expressions import split_top
 from engforge.logging import LoggingMixin
@@ -24,126 +24,115 @@ class IllegalArgument(Exception):
     """a problem cannot run as it is given: an option, an input or a state it refuses"""
 
 
-# The KW Defaults for Solver via kw_dict
-# IMPORTANT:!!! these group parameter names by behavior, they are as important as the following class, add/remove variables with caution
-# these choices affect how solver-items are selected and added to the solver
+#: the selection and the formulation a run reads (`Scope.establish_system`), with their defaults.
+#: ``vars``, ``obj``, ``kind`` and ``zeros`` name the problem at the call: each one given replaces
+#: that part of what the combos select (compiled._named_at_call)
 slv_dflt_options = dict(
     combos="default",
-    ign_combos=None,
-    only_combos=None,
-    slv_vars="*",
-    add_vars=None,
-    only_active=True,
-    activate=None,
-    deactivate=None,
-    dxdt=None,
-    weights=None,
-    both_match=True,
-    # the unknowns, the objective and the equations named at the call, by path: each one given
-    # replaces that part of what the combos select (compiled._named_at_call)
     vars=None,
     obj=None,
     kind=None,  # of the objective named with obj=: "min" (default) or "max"
     zeros=None,
 )
-#: the options of a run (a `Scope`): how it closes, fails and settles, and what its solver is given.
-#: Where one is not given a run reads `Scope`'s class attribute of that name (None where it has none)
-RUN_OPTIONS = frozenset(
-    (
-        "revert",
-        "fail_revert",
-        "exit_on_failure",
-        "opt_fail",
-        "success_thresh",
-        "run_solver",
-        "min_kw",
-        "run_config",
-        "settle_tol",
-        "record_rows",
-        "tally",
-    )
-)
-
-# options removed in 1.0: refused by name, so code written for them fails instead of running
-# differently (a problem otherwise passes options it does not know on, or drops them)
-REMOVED_OPTIONS = {
-    "revert_last": "use revert=",
-    "revert_every": "use revert= on a block, carry= on a verb",
-    "pre_exec": "procedures run on every evaluation",
-    "post_exec": "use @Solver.procedure(mode='post')",
-    "post_callback": "use @Solver.procedure(mode='post')",
-    "cb": "use @Solver.procedure(mode='post')",
-    "copy_system": "a problem puts back what it changed",
-    "enter_refresh": "a problem is built again when its structure changes",
-    "Xnew": "write the values inside the block: it puts them back",
-    "ctx_fail_new": "fail_revert= decides what an error puts back",
-    "persist": "revert=False keeps what the block changed",
-    "print_kw": "read the Result the run returns",
-    "ign_vars": "name the unknowns to take in slv_vars= or vars=",
-    "only_vars": "name the unknowns to take in slv_vars= or vars=",
-    "add_obj": "it did nothing: an objective is selected by combos= or named with obj=",
-    "save_mode": "a row holds every value of the system",
-    "observe": "map a run with engforge.mapping()",
-    "level_name": "a problem's run is named by its problem's verb",
-    "save_on_exit": "a block records no row as it closes: call save_data() in it",
-}
-
-
-def refuse_removed_options(system, options=(), mixed=()):
-    """raise for an option removed in 1.0: any of `options`, and any key of `mixed` (options and
-    inputs together) that is not a field or a slot of `system` (a field named `cb` is an input)"""
-    removed = [k for k in options if k in REMOVED_OPTIONS]
-    named = [k for k in mixed if k in REMOVED_OPTIONS]
-    if named:
-        own = set(attrs.fields_dict(type(system))) | set(system.slots_attributes())
-        removed += [k for k in named if k not in own]
-    if removed:
-        raise IllegalArgument(
-            "removed in engforge 1.0: "
-            + "; ".join(f"{k} ({REMOVED_OPTIONS[k]})" for k in sorted(set(removed)))
-        )
+#: the options of a run (a `Scope`): what it puts back, what a failure does, how it settles, the
+#: optimizer's settings and whether a march solves its unknowns at its rates. Where one is not
+#: given a run reads `Scope`'s class attribute of that name (None where it has none)
+RUN_OPTIONS = frozenset(("revert", "on_fail", "settle_tol", "config", "run_solver"))
 
 
 #: what the root context of a problem takes as its options (Scope.__init__ and
 #: establish_system): the rest of what a verb is given is its input matrix
-ROOT_OPTIONS = frozenset(slv_dflt_options) | RUN_OPTIONS | {"root", "min_kw", "dxdt"}
-#: options that say which declarations exist (signals, procedures, ...): every verb takes them
-SELECTION_OPTIONS = ("combos", "ign_combos", "only_combos", "activate", "deactivate", "only_active")
-#: options that select or configure a solver: `eval` does not solve and refuses them
-SOLVER_ONLY = tuple(k for k in slv_dflt_options if k not in SELECTION_OPTIONS) + (
-    "scope",
-    "config",
-    "run_config",
-    "min_kw",
-    "opt_fail",
-    "success_thresh",
-)
+ROOT_OPTIONS = frozenset(slv_dflt_options) | RUN_OPTIONS | {"steady"}
 #: options that name things: their names may be given as any iterable (dict keys, an array, a
 #: generator), read as a list by `establish_system`
-NAME_OPTIONS = (
-    "combos",
-    "ign_combos",
-    "only_combos",
-    "slv_vars",
-    "activate",
-    "deactivate",
-)
-#: what each verb takes besides its inputs and its root's options (an input when the system has a
-#: field or a slot of that name: given in the verb's `inputs=` dict, or at a call)
-_EVERY_VERB = ("carry", "sequence", "inputs")
+NAME_OPTIONS = ("combos", "vars")
+#: the options of each verb. Every keyword of a verb that is none of them is an input: a field or a
+#: slot of the system (or a dotted path into it)
+_EVERY_VERB = ("inputs", "combos", "revert", "after", "on_fail", "settle_tol", "name", "lift")
+_SOLVES = ("vars", "obj", "kind", "zeros", "config")
 VERB_OPTIONS = {
     "eval": _EVERY_VERB,
-    "solve": _EVERY_VERB + ("scope", "config"),
-    "search": _EVERY_VERB + ("scope", "config"),
-    "simulate": _EVERY_VERB + ("dt", "endtime", "time", "integrator"),
+    "solve": _EVERY_VERB + _SOLVES + ("steady",),
+    "search": _EVERY_VERB + _SOLVES,
+    "simulate": _EVERY_VERB + ("dt", "duration", "integrator", "run_solver", "config"),
 }
+#: every option of a verb
+OPTIONS = frozenset(o for taken in VERB_OPTIONS.values() for o in taken)
+#: the names no field or slot of a forge class takes (`forge` refuses them): each is an option of a
+#: verb. ``name`` is not among them: a field ``name`` is the object's identity, and ``name=`` at a
+#: verb names the problem
+RESERVED = OPTIONS - {"name"}
+
+#: what ``on_fail=`` makes a run do: ``(fail_revert, exit_on_failure, opt_fail)``, the run's flags
+#: (an error puts back what its block changed; an error stops the run; a solve that does not
+#: converge stops the run). None: an error stops the run, a solve that does not converge is
+#: recorded (success False), put back, and the run goes on. "raise": either stops the run, put back.
+#: "skip": either is recorded, the point put back, and the run goes on. "keep": either is recorded,
+#: the point's state kept, and the run goes on
+ON_FAIL = {
+    None: (True, True, False),
+    "raise": (True, True, True),
+    "skip": (True, False, False),
+    "keep": (False, False, False),
+}
+
+
+def on_fail_flags(value) -> tuple:
+    """``(fail_revert, exit_on_failure, opt_fail)`` for ``on_fail=value``; another value is refused"""
+    try:
+        return ON_FAIL[value]
+    except (KeyError, TypeError):
+        raise IllegalArgument(
+            f"on_fail={value!r}: None (an error raises; a solve that does not converge is recorded and "
+            f"put back, and the run goes on), 'raise' (either stops the run), 'skip' (either is "
+            f"recorded, the point put back, and the run goes on) or 'keep' (either is recorded, the "
+            f"point's state kept, and the run goes on)"
+        ) from None
+
+
+def split_options(system, verb, kwargs) -> tuple:
+    """``(options, inputs)``: the keywords `kwargs` of `verb` split into the verb's options and its
+    inputs. An option of another verb is refused, naming the verbs that take it; a keyword that is
+    no option and no field or slot of `system` (a dotted path is an input, checked as one) is
+    refused, naming it."""
+    own = verb_inputs(system)
+    options, inputs = {}, {}
+    taken = VERB_OPTIONS[verb]
+    for key, value in kwargs.items():
+        if key in taken:
+            options[key] = value
+        elif key in OPTIONS:
+            others = [v for v, names in VERB_OPTIONS.items() if key in names]
+            does = "does not solve" if verb == "eval" else f"takes no {key}="
+            raise IllegalArgument(
+                f"{key}=: {verb} {does}; {key}= is an option of {' and '.join(others)}"
+            )
+        elif "." in key or "," in key or key in own:
+            inputs[key] = value
+        else:
+            raise unknown_keyword(system, verb, key)
+    return options, inputs
+
+
+def unknown_keyword(system, verb, key) -> IllegalArgument:
+    """the refusal of the keyword `key` at `verb`: no option of it, and no field or slot of `system`"""
+    return IllegalArgument(
+        f"{key}=: {type(system).__name__} has no field or slot {key!r}, and {key} is no option of "
+        f"{verb} (its options: {', '.join(VERB_OPTIONS[verb])})"
+    )
+
+
+def verb_inputs(system) -> frozenset:
+    """the names of `system`'s fields and slots: what a verb takes as an input by name"""
+    import attrs
+
+    return frozenset(attrs.fields_dict(type(system))) | frozenset(system.slots_attributes())
 
 
 def parse_default(key, defaults, input_dict, rmv=False):
     """``(option, False)``: the option given for `key` in `input_dict` (popped with `rmv`), a string
     split into names; else ``(the default, True)`` where `defaults` has one; else ``(None, None)``"""
     if key in input_dict:
-        # kwargs will no longer have key!
         if not rmv:
             option = input_dict.get(key)
         else:

@@ -212,8 +212,8 @@ class TestByOnTheRecord(unittest.TestCase):
 
     def test_by_case(self):
         def body(s):
-            s.simulate(site=Site(g=0.8), rho=[0.1, 0.3], endtime=0.5, dt=0.1, name="sims")()
-            s.simulate(site=Site(g=1.5), rho=[0.1, 0.3], endtime=0.5, dt=0.1, name="sims")()
+            s.simulate(site=Site(g=0.8), rho=[0.1, 0.3], duration=0.5, dt=0.1, name="sims")()
+            s.simulate(site=Site(g=1.5), rho=[0.1, 0.3], duration=0.5, dt=0.1, name="sims")()
 
         proc, got = self.solved("MAX(MEAN(sims.quality, by=case))", body)
         rows = self.last_step(proc)
@@ -225,7 +225,7 @@ class TestByOnTheRecord(unittest.TestCase):
         def body(s):
             with s.eval(rho=[0.1, 0.3], name="inner") as inner:
                 while inner.next():
-                    s.simulate(endtime=0.5, dt=0.1, name="sims")()
+                    s.simulate(duration=0.5, dt=0.1, name="sims")()
 
         proc, got = self.solved("MIN(MEAN(sims.quality[inner=:], by=inner))", body)
         rows = self.last_step(proc)
@@ -277,10 +277,10 @@ class TestTheWarmStartWrittenTheOldWay(unittest.TestCase):
     def run_it(self, obj):
         s = Basin()
         with s.solve(vars="q", obj=obj) as p:
-            s.simulate(time=1.0, dt=0.5, revert=False)()
+            s.simulate(duration=1.0, dt=0.5, revert=False)()
             while p.next():
                 for _ in range(2):
-                    s.simulate(time=0.5, dt=0.25, name="runs")()
+                    s.simulate(duration=0.5, dt=0.25, name="runs")()
         self.assertTrue(clean())
         return p
 
@@ -307,7 +307,7 @@ class TestTheWarmStartWrittenTheOldWay(unittest.TestCase):
             with s.solve(vars="q", obj="(SUM(runs.h) - 1.5)**2") as p:
                 while p.next():
                     for _ in range(2):
-                        s.simulate(time=0.5, dt=0.25, name="runs")()
+                        s.simulate(duration=0.5, dt=0.25, name="runs")()
         self.assertTrue(clean())
         self.assertEqual(self.shown_at(got), {(os.path.normcase(__file__), line)})
 
@@ -315,7 +315,7 @@ class TestTheWarmStartWrittenTheOldWay(unittest.TestCase):
         s = Basin()
         pb = s.solve(vars="q", obj="(SUM(runs.h) - 1.5)**2")
         for _ in range(2):
-            pb.simulate(time=0.5, dt=0.25, name="runs")
+            pb.simulate(duration=0.5, dt=0.25, name="runs")
         with warnings.catch_warnings(record=True) as got:
             warnings.simplefilter("always")
             line = sys._getframe().f_lineno + 1

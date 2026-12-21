@@ -1,3 +1,4 @@
+import json
 import logging
 import traceback
 import sys
@@ -165,10 +166,27 @@ class LoggingMixin(logging.Filter):
         self.logger.error(m)
 
     def critical(self, *args):
-        """Writes to log as critical"""
+        """Writes to log as critical, and posts it to the Slack webhook where one is set
+        (`slack_notification`)"""
         msg = self.extract_message(args)
         msg = self.message_with_identiy(msg, "magenta")
         self.logger.critical(msg)
+        self.slack_notification(self.identity.title(), msg)
+
+    def slack_notification(self, category, message):
+        """posts `message` under `category` and this host's name (env var FORGE_HOSTNAME) to the
+        Slack webhook in the env var FORGE_SLACK_LOG_WEBHOOK; posts nothing where it is not set"""
+        from engforge.env_var import SLACK_WEBHOOK, HOSTNAME
+
+        url = SLACK_WEBHOOK.secret
+        if not url:
+            return
+        data = {"text": f"{category.upper()} on {HOSTNAME.secret}:\n```{message}```"}
+        import requests  # (only a slack notification needs it: not a dependency of the core)
+
+        requests.post(
+            url, data=json.dumps(data).encode("ascii"), headers={"Content-type": "application/json"}
+        )
 
     def message_with_identiy(self, message: str, color=None):
         """converts to color and string via the termcolor library

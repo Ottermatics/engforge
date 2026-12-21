@@ -504,6 +504,27 @@ folder.
 **Waiting for**: a model whose optimizer stalls where the body knows a better point than any it is
 given, and that a restart or a first population cannot serve.
 
+## 10d. One time series: `Trace` in and out (defined, not built)
+
+**What it would be.** A trace is a time series, and one class serves both ways: the column of runs a
+problem records (`expressions.Column`, read by the expression language) and the value over time given
+to a march (`engforge.Trace`: a table, a function of the clock, an expression). The data is the
+record's own shape: a dataframe with a `time` column and a column per field path; "the dataframe data
+is the record of what was in the model". No `(times, values)` form of its own.
+
+**The ways to use it** (Kevin, 12-21: "we want to provide flexible ways to use this time series"):
+- replay: a recorded run given back as an input, `Trace.input(res.dataframe, "x")`;
+- flexible input: a column of a record (or a whole record, its columns by field path) given where a
+  value is given, `simulate(x_meas=bench["x"])`, with no wrapper;
+- operators on traces (arithmetic, selection by time) that give a trace;
+- a march stops only where a table jumps (`step=True`), not at every time of a linear table (199
+  restarts made system_id's fit 10% slower).
+
+**First use**: system_id's recording as the dataframe a march of the true rig records, given to the
+fit's march, in place of the `Recording` component and its tuples.
+
+**Waiting for**: the core's 1.0 work; Kevin, 12-21: "This trace / timeseries input is a sideshow".
+
 ## 11. The ledger
 
 **A. Landed and staying**

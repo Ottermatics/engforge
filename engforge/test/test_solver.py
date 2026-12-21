@@ -18,13 +18,13 @@ class SingleCompSolverTest(unittest.TestCase):
         self.sc = CubeSystem(comp=CubeComp())
 
     def test_exec_results(self):
-        extra = dict(combos=indep_l, slv_vars=indep, activate=[], only_active=True)
+        extra = dict(combos=indep_l)
         o = self.sc.solve(**extra)()["output"][0]
         self.assertDictEqual(o["Xstart"], o["Xans"])
 
     def test_run_results(self):
         """test that inputs stay the same when no objecives present"""
-        extra = dict(combos=indep, slv_vars=indep_l, activate=[], only_active=True)
+        extra = dict(combos=indep)
 
         scx, scy, scz = self.sc.x, self.sc.y, self.sc.z
         sccx, sccy, sccz = self.sc.comp.x, self.sc.comp.y, self.sc.comp.z
@@ -52,13 +52,7 @@ class SingleCompSolverTest(unittest.TestCase):
             attempts = []
             for var in objs[ok]:
                 for con in cons[ck]:
-                    extra = dict(
-                        combos=[ok, ck, "min_len"],
-                        slv_vars=indep,
-                        activate=[var, con],
-                        only_active=True,
-                        both_match=False,
-                    )
+                    extra = dict(combos=[ok, ck, "min_len", var, con] + indep_l)
                     o = self.sc.solve(**extra)()["output"][0]
                     attempts.append(o)
 
@@ -73,36 +67,24 @@ class SingleCompSolverTest(unittest.TestCase):
 
     def test_system_execute(self):
         """check the system solver methods work as expected (objectives are optimized)"""
-        extra = dict(
-            combos="volume,height,min_len,total_*",
-            slv_vars=indep,
-            activate=[],
-            only_active=True,
-            both_match=False,
-        )
+        extra = dict(combos="min_len,total_*," + indep)
 
         # (each solve keeps its answer: the second starts from the first's)
-        H = self.sc.solve(**extra, weights={"hght": 1, "obj": 0})()["output"][0]
-        V = self.sc.solve(**extra, weights={"hght": 0, "obj": 1})()["output"][0]
+        H = self.sc.solve(**extra, obj="total_height", kind="max")().dataframe.iloc[-1]
+        V = self.sc.solve(**extra, obj="total_volume", kind="max")().dataframe.iloc[-1]
 
-        self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
-        self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
+        self.assertGreater(H["total_height"], V["total_height"])
+        self.assertGreater(V["total_volume"], H["total_volume"])
 
     def test_system_run(self):
         """check the system solver methods work as expected (objectives are optimized)"""
-        extra = dict(
-            combos="volume,height,min_len,total_*",
-            slv_vars=indep,
-            activate=[],
-            only_active=True,
-            both_match=False,
-        )
+        extra = dict(combos="min_len,total_*," + indep)
 
-        H = self.sc.solve(**extra, weights={"hght": 1, "obj": 0}, revert=True)()["output"][0]
-        V = self.sc.solve(**extra, weights={"hght": 0, "obj": 1}, revert=True)()["output"][0]
+        H = self.sc.solve(**extra, obj="total_height", kind="max", revert=True)().dataframe.iloc[-1]
+        V = self.sc.solve(**extra, obj="total_volume", kind="max", revert=True)().dataframe.iloc[-1]
 
-        self.assertGreater(H["Yobj"]["hght"], V["Yobj"]["hght"])
-        self.assertGreater(V["Yobj"]["obj"], H["Yobj"]["obj"])
+        self.assertGreater(H["total_height"], V["total_height"])
+        self.assertGreater(V["total_volume"], H["total_volume"])
 
     def test_system_eval(self):
         """eval runs the system at its inputs without solving: solver options are refused and the
@@ -110,7 +92,7 @@ class SingleCompSolverTest(unittest.TestCase):
         from engforge.problem import IllegalArgument
 
         with self.assertRaises(IllegalArgument):
-            self.sc.eval(slv_vars=indep, weights={"hght": 1, "obj": 0})()
+            self.sc.eval(vars=indep)()
         start = (self.sc.x, self.sc.y, self.sc.z)
         res = self.sc.eval(combos="volume,height,min_len,total_*")()
         row = res.dataframe.iloc[0]

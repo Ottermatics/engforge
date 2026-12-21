@@ -9,6 +9,7 @@ from engforge.components import Component
 from engforge.system import System
 from engforge.env_var import EnvVariable
 from engforge.problem import Problem, Scope
+from engforge.trace import Trace
 from engforge.system_reference import Ref
 from engforge.logging import LoggingMixin, change_all_log_levels
 from engforge.access import mapping

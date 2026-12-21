@@ -84,7 +84,7 @@ class TestSimulateResult(unittest.TestCase):
         from engforge.test.models import SpringMass
 
         s = SpringMass()
-        res = s.simulate(dt=0.01, endtime=0.2)()
+        res = s.simulate(dt=0.01, duration=0.2)()
         cases = [c for c in res.cases if c.rows]
         self.assertEqual(len(cases), 1)  # one episode, one case
         self.assertEqual(len(cases[0].rows), len(res.dataframe))
@@ -112,7 +112,7 @@ class SolvedSys(System):
 
 class TestRows(unittest.TestCase):
     def test_a_row_holds_every_value(self):
-        res = SolvedSys(comp=Inner()).solve(a=[1.0, 2.0], combos="w", slv_vars="*")()
+        res = SolvedSys(comp=Inner()).solve(a=[1.0, 2.0], combos="w")()
         df = res.dataframe
         self.assertEqual(len(df), 2)
         for col in ("a", "w", "s", "err", "comp.y", "name"):

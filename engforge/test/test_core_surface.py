@@ -40,6 +40,7 @@ MODULES = {
     "system",
     "system_reference",
     "tabulation",
+    "trace",
     "typing",
     "units",
     "xdsm",
@@ -104,8 +105,9 @@ class TestCoreSurface(unittest.TestCase):
         from engforge.problem.graph import graph
         from engforge.system import System
 
-        for name in ("Plot", "Trace", "Analysis", "save_all_figures_to_pdf"):
+        for name in ("Plot", "Analysis", "save_all_figures_to_pdf"):
             self.assertFalse(hasattr(engforge, name), name)
+        self.assertIs(engforge.Trace, engforge.trace.Trace)  # (a value over time given to a march)
         self.assertNotIn("PlottingMixin", [c.__name__ for c in System.__mro__])
         for name in ("plot_attributes", "trace_attributes"):
             self.assertFalse(hasattr(AttributedBaseMixin, name), name)
@@ -159,7 +161,7 @@ class TestCoreSurface(unittest.TestCase):
         runs = []
         for problem in (
             Pushed(leaf=Leaf()).solve(),
-            TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0)).simulate(dt=0.1, endtime=0.5),
+            TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0)).simulate(dt=0.1, duration=0.5),
             Plant(sizer=Sizer()).solve(combos="outer"),
         ):
             with problem as pb:
@@ -224,7 +226,7 @@ class TestCoreSurface(unittest.TestCase):
                 sys.setprofile(profile)
                 try:
                     Pushed(leaf=Leaf()).solve()()
-                    TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0)).simulate(dt=0.1, endtime=0.5)()
+                    TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0)).simulate(dt=0.1, duration=0.5)()
                     Pushed(leaf=Leaf()).jacobian()
                 finally:
                     sys.setprofile(None)
@@ -345,7 +347,6 @@ class TestCoreSurface(unittest.TestCase):
             with getattr(s, verb)() as pb:
                 self.assertEqual(pb._open.verb, verb)
         for name in ("level_name", "save_on_exit"):
-            self.assertIn(name, options.REMOVED_OPTIONS)
             self.assertNotIn(name, options.ROOT_OPTIONS)
             self.assertFalse(hasattr(Scope, name), name)
             with self.assertRaises(IllegalArgument):
@@ -361,7 +362,7 @@ class TestCoreSurface(unittest.TestCase):
         self.assertIsInstance(options.RUN_OPTIONS, frozenset)
         self.assertFalse(hasattr(options, "dflt_parse_kw"))
         self.assertFalse(hasattr(options, "transfer_kw"))
-        self.assertLessEqual({"revert", "fail_revert", "exit_on_failure"}, options.RUN_OPTIONS)
+        self.assertLessEqual({"revert", "on_fail"}, options.RUN_OPTIONS)
         with Scope(Pushed(leaf=Leaf()), {}) as run:
             self.assertEqual(run.success_thresh, Scope.success_thresh)
 
@@ -381,7 +382,10 @@ class TestCoreSurface(unittest.TestCase):
     def test_a_result_has_these_public_names(self):
         self.assertEqual(
             public(Result),
-            {"add_exporter", "dataframe", "new_case", "numeric_rows", "outcome", "record", "save", "units", "verb"},
+            {
+                "add_exporter", "dataframe", "end_state", "end_time", "new_case", "numeric_rows", "outcome",
+                "record", "save", "units", "verb",
+            },
         )
 
     def test_the_graph_keeps_no_map_of_its_own_the_rows_are_the_map(self):
@@ -440,7 +444,7 @@ class TestCoreSurface(unittest.TestCase):
         self.assertEqual(names, {"MAX_PASSES", "SETTLE_PASSES"})
         # (a loop rests, or comes within the tolerance a verb states: every verb takes it)
         self.assertIn("settle_tol", options.ROOT_OPTIONS)
-        self.assertNotIn("settle_tol", options.SOLVER_ONLY)
+        self.assertIn("settle_tol", options.VERB_OPTIONS["eval"])
 
     def test_the_engine_has_no_switch_but_its_checks(self):
         def switches(module) -> set:
@@ -481,23 +485,35 @@ class TestCoreSurface(unittest.TestCase):
         self.assertFalse(any(hasattr(m, "_BOOKKEEPING") for m in PACKAGE))
         self.assertNotIn("dataframe", configuration.PROTECTED_NAMES)
 
+    def test_the_engine_keeps_no_table_of_removed_options_and_no_tally_option(self):
+        from engforge.access import ArrangementMap
+        from engforge.problem import Scope
+        from engforge.problem.graph import ProblemGraph, graph
+
+        self.assertFalse(hasattr(options, "REMOVED_OPTIONS"))
+        self.assertFalse(hasattr(options, "refuse_removed_options"))
+        self.assertNotIn("tally", options.RUN_OPTIONS)
+        self.assertFalse(hasattr(Scope, "tally"))
+        self.assertFalse(hasattr(graph, "tally_generation"))
+        self.assertFalse(hasattr(ProblemGraph, "_tallied_row"))
+        self.assertNotIn("tally", inspect.signature(ArrangementMap).parameters)
+        self.assertNotIn("tally", inspect.signature(ProblemGraph.access_rows).parameters)
+
     def test_a_verb_takes_these_options(self):
-        self.assertEqual(set(options.VERB_OPTIONS["eval"]), {"carry", "sequence", "inputs"})
-        self.assertIn("observe", options.REMOVED_OPTIONS)  # (engforge.mapping() maps a run)
+        every = {"inputs", "combos", "revert", "after", "on_fail", "settle_tol", "name", "lift"}
+        solves = {"vars", "obj", "kind", "zeros", "config"}
+        self.assertEqual(set(options.VERB_OPTIONS["eval"]), every)
+        self.assertEqual(set(options.VERB_OPTIONS["solve"]), every | solves | {"steady"})
+        self.assertEqual(set(options.VERB_OPTIONS["search"]), every | solves)
+        self.assertEqual(
+            set(options.VERB_OPTIONS["simulate"]), every | {"dt", "duration", "integrator", "run_solver", "config"}
+        )
+        self.assertEqual(options.RESERVED, options.OPTIONS - {"name"})
         for verb in ("eval", "solve", "search", "simulate"):
             self.assertNotIn("observe", inspect.signature(getattr(SolverMixin, verb)).parameters, verb)
         self.assertNotIn("observe", inspect.signature(Problem.__init__).parameters)
-        self.assertEqual(
-            set(options.SELECTION_OPTIONS),
-            {"combos", "ign_combos", "only_combos", "activate", "deactivate", "only_active"},
-        )
-        self.assertEqual(
-            set(options.SOLVER_ONLY),
-            {
-                "slv_vars", "add_vars", "dxdt", "weights", "both_match", "vars", "obj", "kind", "zeros",
-                "scope", "config", "run_config", "min_kw", "opt_fail", "success_thresh",
-            },
-        )
+        for gone in ("SELECTION_OPTIONS", "SOLVER_ONLY"):
+            self.assertFalse(hasattr(options, gone), gone)
 
     def test_a_row_holds_every_value(self):
         self.assertNotIn("save_mode", options.ROOT_OPTIONS)

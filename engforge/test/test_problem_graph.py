@@ -902,8 +902,8 @@ class TestClassLayer(unittest.TestCase):
             graph.verify(sp)
             index = sorted(v[1] for v in self.out(("decl", Spaced, "s"), "tagged"))
             self.assertEqual(index, ["default", "design", "flow", "signals"])  # as a selection matches
-            # slv_vars names the unknowns and the equations to keep (was: " y", " ex" matched none)
-            df = Two().solve(slv_vars="x, y, ex, ey")().dataframe
+            # combos= names the unknowns and the equations to take, by their names
+            df = Two().solve(combos="x, y, ex, ey")().dataframe
             self.assertAlmostEqual(df["x"].iloc[-1], 1.0, places=6)
             self.assertAlmostEqual(df["y"].iloc[-1], 2.0, places=6)
         finally:

@@ -29,18 +29,20 @@ from engforge.problem.compiled import (
     LiftRef,
 )
 from engforge.problem.options import (
-    _EVERY_VERB,
     IllegalArgument,
-    refuse_removed_options,
+    on_fail_flags,
+    OPTIONS,
     ROOT_OPTIONS,
-    SOLVER_ONLY,
-    VERB_OPTIONS,
+    split_options,
+    unknown_keyword,
+    verb_inputs,
 )
 from engforge.problem.scope import Scope
 from engforge.problem.stepping import _left_open_around, _Next, _paused_at_step, _with_frame
 from engforge.problem.graph import graph
-from engforge.results import RECORD_ROWS, Record
+from engforge.results import record_rows, Record
 from engforge.solver_utils import str_list_f
+from engforge.trace import check_given
 
 
 #: a system class -> the names of its fields and slots (`Problem._own`; fixed when it is made)
@@ -104,54 +106,78 @@ class Problem:
     _lifting = ()  # a lifted child's LiftRefs while its parent's step runs it (applied as it opens)
     _watched = None  # the run whose step runs it now: it watches what this one's run puts back
 
-    def __init__(
-        self, system, verb, inputs=None, given=None, *, revert, carry, sequence=None, args=None, lift=None,
-        name=None, **root
-    ):
+    def __init__(self, system, verb, inputs=None, given=None, *, args=None):
         """
         :param verb: ``eval``, ``solve``, ``search`` or ``simulate``
-        :param inputs: the input matrix as a dict, ``{field: value | [values]}``
-        :param given: the verb's keywords: inputs and options together (the root context the
-            problem opens takes its options out, and what is left is the input matrix)
-        :param revert: put back every field the run changed when it ends
-        :param carry: each point starts from what the previous point left; else from the state the
-            run started with
-        :param sequence: override rows crossed innermost
-        :param args: what a point of the verb takes (simulate: ``dt``, ``endtime``)
-        :param name: how its results are named where a problem's step runs it (its child, or a
-            problem its loop body runs): that problem's expressions read them by this name
-        :param root: options of the root context (simulate: ``dxdt``, ``run_solver``, ``min_kw``)
+        :param inputs: the input matrix as a dict, ``{field: value | [values]}``, or the rows of
+            inputs, a list of such dicts (crossed innermost with the matrix of the keywords)
+        :param given: the verb's keywords: its options and its inputs (`split_options`)
+        :param args: what a simulate takes positionally (``dt``, ``duration``)
         """
-        merged = {}
-        if inputs:
-            assert isinstance(inputs, dict), "inputs must be a dict of field->value(s)"
-            merged.update(inputs)
-        merged.update(given or {})
-        merged.setdefault("opt_fail", False)  # a failed point records its row and the run goes on
-        refuse_removed_options(system, (), merged)
+        options, merged = split_options(system, verb, given or {})
+        rows = None
+        if isinstance(inputs, (list, tuple)):
+            if not all(isinstance(row, Mapping) for row in inputs):
+                raise IllegalArgument(
+                    f"inputs={inputs!r}: the rows of inputs are dicts, one value each: "
+                    "inputs=[{'x': 1.0}, {'x': 2.0, 'y': 3.0}]"
+                )
+            rows = list(inputs)
+        elif inputs is not None:
+            if not isinstance(inputs, Mapping):
+                raise IllegalArgument(
+                    f"inputs={inputs!r}: the input matrix is a dict ({{field: value | [values]}}), or "
+                    "the rows a list of dicts"
+                )
+            merged = {**inputs, **merged}
+        own = verb_inputs(system)
+        for row in [merged] + (rows or []):
+            for key in row:
+                if key in OPTIONS and key not in own:
+                    raise IllegalArgument(
+                        f"inputs: {key} is an option of {verb}: give it to the verb "
+                        f"({type(system).__name__}.{verb}({key}=...))"
+                    )
+                if not ("." in key or "," in key or key in own):
+                    raise unknown_keyword(system, verb, key)
+        revert = options.pop("revert", verb in ("eval", "simulate"))
+        if not isinstance(revert, (bool, np.bool_)):
+            raise IllegalArgument(f"revert={revert!r}: True (put back what the run changed) or False (keep it)")
+        name = options.pop("name", None)
+        lift = options.pop("lift", None)
+        after = options.pop("after", None)
+        on_fail_flags(options.get("on_fail"))  # (a value it does not take is refused here)
+        options.setdefault("on_fail", None)
+        root = {}
+        if "config" in options or verb == "search":
+            from engforge.run_config import RunConfig
+
+            cfg = RunConfig.from_dict(options.get("config"))
+            if verb == "search":
+                cfg = attrs.evolve(cfg, method="differential_evolution")
+            options["config"] = cfg
+        if verb == "simulate":
+            args = dict(args or {})
+            args["integrator"] = options.pop("integrator", None)
+            drivers.check_march(args)  # (dt, the duration and the stepper, refused as built)
+            root["integrate"] = True
         if name is not None:
             _check_name(system, name)
         self.name = name
         self.system = system
         self.verb = verb
-        for name, value in (("revert", revert), ("carry", carry)):
-            # the verb's own keyword, never a field of that name: say so rather than read 7.0 as True
-            if not isinstance(value, (bool, np.bool_)) and name in self._own():
-                raise IllegalArgument(
-                    f"{name}={value!r}: {name} is the verb's option (True or False); the field "
-                    f"{type(system).__name__}.{name} is given in inputs={{{name!r}: ...}}, or at a "
-                    "call"
-                )
+        merged.update(options)
         self._given = _own_copy(merged)
-        self._sequence = [_own_copy(row) for row in sequence] if sequence is not None else None
-        self._revert, self._carry = revert, carry
+        self._sequence = [_own_copy(row) for row in rows] if rows is not None else None
+        self._revert = revert
+        self._after = _check_after(self, after) if after is not None else None
         # the unknown paths this problem's enclosing solve drives (as a child with lift=);
         # the LiftRefs it builds from them are kept on the child and collected by the parent's
         # all_problem_vars from `_children` at compile — there is no separate registry
         self._lift = str_list_f(lift) if lift else None
         self._lift_refs = []  # the LiftRefs this problem (as a lifted child) applies before it runs
         self._args = args or {}
-        self._root = _own_copy(root)
+        self._root = root
         self._check_inputs(self._inputs_of(self._given))  # a misspelt input fails here
         checks._check_expressions(self)  # and an expression that cannot be read
         self._children = []  # the problems it runs at each of its steps (`pb.<verb>(...)`)
@@ -165,13 +191,8 @@ class Problem:
         return f"<{self.verb} problem of {self.system.identity}: {state}>"
 
     def _own(self) -> frozenset:
-        """the names of the system's fields and slots: such a name is an input, unless the root
-        context takes it as its option (kept per class: its fields are fixed when it is made)"""
-        cls = type(self.system)
-        own = _INPUT_NAMES.get(cls)
-        if own is None:
-            own = _INPUT_NAMES[cls] = frozenset(attrs.fields_dict(cls)) | frozenset(cls.slots_attributes())
-        return own
+        """the names of the system's fields and slots: such a name is an input"""
+        return verb_inputs(self.system)
 
     def __del__(self):
         if not self._used:
@@ -257,42 +278,38 @@ class Problem:
         return {k: v for k, v in given.items() if k not in ROOT_OPTIONS}
 
     def _check_inputs(self, inputs: dict, sequence=None):
-        """the keys and values of an input matrix and of the sequence rows, against the system's
-        fields and slots (raises AssertionError ``bad input <key>``)"""
+        """the keys and values of an input matrix and of the rows of inputs, against the system's
+        fields and slots; a `Trace` (a value over time) is a simulate's, given to a number field"""
         system = self.system
-        for row in sequence if sequence is not None else self._sequence or ():
+        rows = sequence if sequence is not None else self._sequence or ()
+        check_given(system, self.verb, inputs, rows)
+        for row in rows:
             for key, value in row.items():
                 addty = system._validate_input_key(key)
-                assert system._test_input_value(value, addty), f"bad sequence value {key}:{value!r}"
+                assert system._test_input_value(value, addty), f"bad value in a row of inputs {key}:{value!r}"
         system.parse_run_kwargs(**inputs)
 
     def _call_inputs(self, changed: dict) -> dict:
         """the input matrix of a call: the problem's, with the call's keywords replacing what they
-        name. The call's keywords are inputs: an option of the problem, an input a sequence row
-        sets, and a key that names part of a group the problem was built with are refused."""
+        name. The call's keywords are inputs: an option of the problem, an input a row of
+        ``inputs=[...]`` sets, and a key that names part of a group the problem was built with are
+        refused."""
         from engforge.inputs import split_group_key
 
         system, own = self.system, self._own()
-        refuse_removed_options(system, (), changed)  # (by name, as the verb refuses them)
-        verb_options = VERB_OPTIONS.get(self.verb, _EVERY_VERB)
         for name in changed:
-            if name in ROOT_OPTIONS and name in own:
-                raise IllegalArgument(
-                    f"{type(system).__name__} has a field {name!r}, but every verb takes {name}= "
-                    "as an option of its problem: such a field cannot be an input"
-                )
-            if self.verb == "eval" and name in SOLVER_ONLY and name not in own:
-                raise IllegalArgument(f"eval does not solve: {name} configures a solver")
-            if name in ROOT_OPTIONS or (name in verb_options and name not in own):
+            if name in OPTIONS and name not in own:
                 raise IllegalArgument(
                     f"{name} is an option of the problem: give it to the verb that builds it "
                     f"({type(system).__name__}.{self.verb}({name}=...)); a call takes inputs only"
                 )
+            if not ("." in name or "," in name or name in own):
+                raise unknown_keyword(system, self.verb, name)
         rows = {key for row in self._sequence or () for key in row}
         clash = sorted(rows.intersection(m for key in changed for m in split_group_key(key)))
         if clash:
             raise IllegalArgument(
-                f"{clash}: the problem's sequence rows set them, so a call cannot replace them"
+                f"{clash}: the problem's rows of inputs set them, so a call cannot replace them"
             )
         inputs = self._inputs_of(self._given)
         for key in changed:
@@ -387,16 +404,16 @@ class Problem:
         candidates: the next `next` is its answer step at the best point it tried (``proc.final``
         True), where the body runs once, and the answer, its row and the state it keeps are that
         point's, marked not converged (``success`` False, ``stopped`` True; a solve's failed answer
-        is put back, ``fail_revert``; a search out of its budget keeps its best). At the answer step
+        is put back unless ``on_fail="keep"``; a search out of its budget keeps its best). At the answer step
         `stop` adds nothing (the run ends after it; points left of an input matrix are not run).
         `next` then gives None and the block ends with no error. A ``break`` after `stop` at a
         solve's candidate leaves the loop before its answer step: an error, as any loop left at a
         step.
 
         :param revert: what state the problem leaves when its block ends: None, as its own options
-            say (``revert``, ``fail_revert``); True, everything it changed goes back; False, the end
-            it reached is kept (a solve's best point too). It is the one option: another keyword
-            (``keep=``, ``fail_revert=``) is refused, naming it"""
+            say (``revert``, ``on_fail``); True, everything it changed goes back; False, the end it
+            reached is kept (a solve's best point too). It is the one option: another keyword
+            (``keep=``, ``on_fail=``) is refused, naming it"""
         if other:
             name, value = next(iter(other.items()))
             raise IllegalArgument(
@@ -444,6 +461,7 @@ class Problem:
         if self._is_open:
             raise IllegalArgument(f"{self!r} cannot be opened again before it closes")
         self._used = True
+        start = _start_of(self) if self._after is not None else None
         stale = _left_open_around()
         if stale is not None:  # (an earlier problem whose with's code returned with it open: put back here)
             error = IllegalArgument(
@@ -455,17 +473,6 @@ class Problem:
             raise error
         # the record of every run: the outermost problem's, which every problem inside it adds to
         record = next((r._record for r in graph.open_problems if r._record is not None), None)
-        rows = self._given.get("record_rows")
-        if record is not None and "record_rows" in self._given:
-            raise IllegalArgument(
-                f"record_rows={rows!r}: every run inside {record.owner!r} is in its record, so the rows "
-                f"it keeps are an option of that problem, the outermost: give it record_rows= there"
-            )
-        if rows is not None and not (isinstance(rows, (int, np.integer)) and not isinstance(rows, bool) and rows > 0):
-            raise IllegalArgument(
-                f"record_rows={rows!r}: the number of rows the record of the runs keeps, a whole number "
-                f"above 0 (past it the oldest runs' rows are dropped)"
-            )
         if self._lift and self._parent is None:
             raise IllegalArgument(
                 f"lift={self._lift!r}: a lifted unknown is solved by the problem a child is laid out "
@@ -515,11 +522,9 @@ class Problem:
             # tolerance stops an inner solve before a finite-difference step can move it
             from engforge.run_config import RunConfig
 
-            cfg = RunConfig.from_dict(given.get("run_config"))
+            cfg = RunConfig.from_dict(given.get("config"))
             if cfg.tol is None and cfg.method != "differential_evolution":
-                given["run_config"] = RunConfig(
-                    method=cfg.method, tol=drivers.NESTED_SOLVE_TOL, options=cfg.options
-                )
+                given["config"] = attrs.evolve(cfg, tol=drivers.NESTED_SOLVE_TOL)
         for lr in self._lifting:  # lift: a lifted child's values, as its parent's step runs it
             lr.apply()
         root = Scope(
@@ -531,6 +536,7 @@ class Problem:
             **self._root,
         )
         root._children = self._children  # (one list: a child attached in the block runs too)
+        root._start = start  # (the end state of `after=`, written as it opens)
         root._problem = self  # (the problem it is the root of: checks the children step code gives)
         # the line that opened it (its with, or the call that ran it): where its warnings are shown
         # when no user code is on the stack
@@ -539,7 +545,7 @@ class Problem:
         user = _user_frame(sys._getframe(1))
         root._place = (user.f_code.co_filename, user.f_lineno, user.f_globals) if user is not None else None
         del user
-        root._record = record if record is not None else Record(self, rows if rows is not None else RECORD_ROWS)
+        root._record = record if record is not None else Record(self, record_rows())
         try:
             root.__enter__()
         except BaseException:
@@ -610,7 +616,7 @@ class Problem:
                             value = value[0]
                         point[key] = value
                     if point:
-                        kernel.write_point(root, point)
+                        root._write_point(point)
                         settle._propagate_settled(root, root._changes)
                 except BaseException as error:
                     root.__exit__(type(error), error, error.__traceback__)
@@ -823,7 +829,7 @@ class Problem:
                 except BaseException as error:
                     if not root.__exit__(type(error), error, error.__traceback__):
                         raise
-                    if self._stepped and self._points_ran:  # the root went on (exit_on_failure)
+                    if self._stepped and self._points_ran:  # the root went on (on_fail)
                         self._outcome = "ran"
                     ran = True
                     return False
@@ -900,6 +906,69 @@ def _several_steps(problem) -> bool:
         return True
     sizes = [len(v) for v in problem._inputs_of(problem._given).values() if isinstance(v, (list, tuple, np.ndarray))]
     return any(n > 1 for n in sizes) or len(problem._sequence or ()) > 1
+
+
+def _points_of(problem) -> int:
+    """how many points `problem` runs: its input matrix crossed with its rows of inputs, and each
+    member of a collection its system goes through one at a time"""
+    from engforge.inputs import count_points, is_group_key, split_group_key
+
+    parsed = problem.system.parse_run_kwargs(**problem._inputs_of(problem._given))
+    singles = {k: v for k, v in parsed.items() if not is_group_key(k)}
+    groups = [(split_group_key(k), v) for k, v in parsed.items() if is_group_key(k)]
+    total = count_points(singles, groups, problem._sequence)
+    for comp in problem.system.iterable_components.values():
+        total *= len(list(comp._item_gen()))
+    return total
+
+
+def _check_after(problem, after):
+    """``after=``: a problem on the same system, not laid out on another, of one point (one end)"""
+    if not isinstance(after, Problem):
+        raise IllegalArgument(
+            f"after={after!r}: the problem whose end state this one starts from, as a verb built it "
+            f"(p1 = system.simulate(...); system.simulate(..., after=p1))"
+        )
+    if after.system is not problem.system:
+        raise IllegalArgument(
+            f"after={after!r}: it is a problem of {after.system.identity}; a problem starts from the "
+            f"end state of a problem of its own system, {problem.system.identity}"
+        )
+    if after._parent is not None:
+        raise IllegalArgument(
+            f"after={after!r}: it is laid out on {after._parent!r}, which runs it at each of its "
+            f"steps: it has no end of its own"
+        )
+    n = _points_of(after)
+    if n > 1:
+        raise IllegalArgument(
+            f"after={after!r}: it runs {n} points, each with an end of its own: a problem starts "
+            f"from the end of a problem of one point"
+        )
+    return after
+
+
+def _start_of(problem) -> tuple:
+    """``(end state, end time)`` of the problem `problem` starts after: it is run first when it has
+    not run (a chain of them runs in order)"""
+    after = problem._after
+    if after.result is None and after._outcome is None:
+        after()
+    result = after.result
+    if result is None or after._outcome not in ("ran", "stopped"):
+        raise IllegalArgument(
+            f"after={after!r}: its run did not end ({after._outcome}): it has no end state to start from"
+        )
+    if len(result.cases) != 1:
+        raise IllegalArgument(
+            f"after={after!r}: it ran {len(result.cases)} points, each with an end of its own: a "
+            f"problem starts from the end of a problem of one point"
+        )
+    if result.end_state is None:
+        raise IllegalArgument(
+            f"after={after!r}: its point failed, so it has no end state to start from"
+        )
+    return result.end_state, result.end_time
 
 
 def _bracket(position, keys) -> str:

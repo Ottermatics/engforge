@@ -14,7 +14,6 @@ import networkx as nx
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, access
 from engforge.access import mapping
-from engforge.problem import IllegalArgument
 from engforge.problem.graph import graph
 from engforge.properties import system_property
 
@@ -480,16 +479,6 @@ class Opaque(System):
         self.y = triple()
 
 
-@forge
-class HandsItOn(Opaque):
-    """the same, handing the object to a call: it may run a child problem, so its tally orders
-    nothing"""
-
-    @Solver.procedure
-    def make_y(self):
-        self.y = 3.0 * getattr(self, "x")
-
-
 def blocks_of(m) -> dict:
     """{context: (block, loop)} of a problem map's pre-pass contexts"""
     return {n: (d["block"], d["loop"]) for n, d in m.nodes(data=True) if "block" in d}
@@ -532,45 +521,6 @@ class TestTheProblemMap(unittest.TestCase):
         m = Opaque().eval().map
         self.assertEqual(m.nodes["make_y"]["refused"], "closure")
         self.assertEqual(blocks_of(m), {})  # (a row not known: the pass runs in the declared order)
-
-
-class TestTheTallyOrdersTheBlocks(unittest.TestCase):
-    """a problem's ``tally="blocks"``: a function the rule refuses, whose tally has accesses
-    (hits > 0), lays the pre pass out by its tallied row; the check in the declared order still
-    runs"""
-
-    def setUp(self):
-        warnings.simplefilter("ignore")
-        self.addCleanup(warnings.resetwarnings)
-        access.tally.clear()
-
-    def test_a_refused_procedures_tally_lays_the_pass_out(self):
-        with mapping():
-            Opaque().eval()()
-        laid = blocks_of(Opaque().eval(tally="blocks").map)
-        self.assertEqual(laid, {"make_y": (0, False), "to_z": (1, False)})
-        self.assertEqual(blocks_of(Opaque().eval().map), {})  # without the option, the declared order
-
-    def test_the_answer_is_the_same(self):
-        with mapping():
-            Opaque().eval()()
-        plain, tallied = Opaque(), Opaque()
-        plain.eval(revert=False)()
-        tallied.eval(tally="blocks", revert=False)()
-        self.assertEqual((tallied.y, tallied.z), (plain.y, plain.z))
-
-    def test_a_function_that_may_run_a_child_problem_keeps_the_declared_order(self):
-        with mapping():
-            HandsItOn().eval()()
-        self.assertEqual(blocks_of(HandsItOn().eval(tally="blocks").map), {})
-
-    def test_nothing_tallied_keeps_the_declared_order(self):
-        self.assertEqual(blocks_of(Opaque().eval(tally="blocks").map), {})
-
-    def test_another_use_is_refused(self):
-        with self.assertRaises(IllegalArgument) as caught:
-            Opaque().eval(tally="cache")()
-        self.assertIn('tally="blocks"', str(caught.exception))
 
 
 def expected_blocks(rows):

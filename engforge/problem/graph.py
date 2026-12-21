@@ -180,9 +180,15 @@ def _names(value) -> tuple:
 
 
 def _selection_key(selection) -> tuple:
-    """(combos, ign_combos, only_combos) of a problem's options: what its combos take"""
-    groups = _names(selection["combos"]) if "combos" in selection else ()
-    return (groups or (), _names(selection.get("ign_combos")), _names(selection.get("only_combos")))
+    """``(take, leave)`` of a problem's ``combos=``: the entries that take what they match, and those
+    written ``!x`` that leave out what ``x`` matches. Exclusions alone leave them out of the default
+    selection (``default``)"""
+    groups = (_names(selection["combos"]) if "combos" in selection else ()) or ()
+    take = tuple(g for g in groups if not (isinstance(g, str) and g.startswith("!")))
+    leave = tuple(g[1:].strip() for g in groups if isinstance(g, str) and g.startswith("!"))
+    if leave and not take:
+        take = ("default",)
+    return take, leave
 
 
 def _matches(name, pattern) -> bool:
@@ -445,7 +451,7 @@ class ProblemGraph:
         self._verified_at = {}  # root uid -> (generation, structure) its objects were last checked at
         self._tokens = itertools.count(1)  # each problem's token, in the order problems open
         self._log_order = itertools.count(1)  # each change log's number, in the order logs open
-        # the combo index: a selection's (combos, ign_combos, only_combos) -> {combo: taken}
+        # the combo index: a selection's (take, leave) -> {combo: taken}
         self._selections = {}
         # uid -> the time a transient that kept what it marched left the object at (keep_time)
         self.times = {}
@@ -455,7 +461,6 @@ class ProblemGraph:
         self.observing = False
         self._marks = []  # the marks of the code running, innermost last (Mark)
         self._tally = None  # the tally while mapping
-        self.tally_generation = 0  # moves when the tally draws an edge, or is cleared
 
     # --- instances -----------------------------------------------------------
     def add(self, obj) -> int:
@@ -1121,10 +1126,10 @@ class ProblemGraph:
 
     # --- selection: what a problem's combos take ---------------------------------
     def combo_taken(self, selection, combo) -> bool:
-        """whether a problem with the options `selection` takes what is tagged `combo`: its
-        ``combos=`` names it (a name, or a pattern with ``*``), ``only_combos=`` (when given) names
-        it too, and ``ign_combos=`` does not. Each combo is matched once per selection (the combo
-        index); a selection without ``combos`` takes none."""
+        """whether a problem with the options `selection` takes what is tagged `combo`: an entry of
+        its ``combos=`` matches it (a name, or a pattern with ``*``) and no exclusion (``!x``) does.
+        Each combo is matched once per selection (the combo index); a selection without ``combos``
+        takes none."""
         key = _selection_key(selection)
         taken = self._selections.get(key)
         if taken is None:
@@ -1133,12 +1138,26 @@ class ProblemGraph:
             taken = self._selections[key] = {}
         hit = taken.get(combo)
         if hit is None:
-            groups, ign, only = key
-            hit = taken[combo] = (
-                any(_matches(combo, g) for g in groups)
-                and not (only and not any(_matches(combo, g) for g in only))
-                and not (ign and any(_matches(combo, g) for g in ign))
+            take, leave = key
+            hit = taken[combo] = any(_matches(combo, g) for g in take) and not self.combo_left_out(
+                selection, combo
             )
+        return hit
+
+    def combo_left_out(self, selection, combo) -> bool:
+        """an exclusion of the selection (``!x``) matches the combo `combo`: what is tagged with it is
+        left out, whatever else takes it (matched once per selection, in the combo index)"""
+        key = _selection_key(selection)
+        if not key[1]:
+            return False
+        taken = self._selections.get(key)
+        if taken is None:
+            if len(self._selections) > 256:
+                self._selections.clear()
+            taken = self._selections[key] = {}
+        hit = taken.get(("!", combo))
+        if hit is None:
+            hit = taken[("!", combo)] = any(_matches(combo, g) for g in key[1])
         return hit
 
     def takes(self, selection, cls, name):
@@ -1146,15 +1165,18 @@ class ProblemGraph:
         unknown, an equation, a signal, an integrator, a procedure ...): one of the combos it is
         tagged with in the map is taken (`combo_taken`), and "*" (an untagged signal or procedure)
         is in every problem. ``combos=None`` takes every declaration. None when the map does not
-        have the declaration (a class taken out of the registry): ask the declaration itself."""
+        have the declaration (a class taken out of the registry): ask the declaration itself. What
+        a declaration's name selects or leaves out is `solver_utils.combo_filter`'s."""
         node = ("decl", cls, name)
         if node not in self.G:
             return None
         tags = [v[1] for v in self.G.successors(node) if isinstance(v, tuple) and v[0] == "combo"]
+        if any(self.combo_left_out(selection, t) for t in tags):
+            return False  # (tagged with what an exclusion names, whatever else takes it)
         if "*" in tags:
             return True
         if selection.get("combos", ()) is None:
-            return selection.get("both_match", True) is True
+            return True
         return any(self.combo_taken(selection, tag) for tag in tags)
 
     def schema(self, cls) -> ClassSchema:
@@ -1489,24 +1511,17 @@ class ProblemGraph:
                         node, target, key=(key, path), path=path, rest=rest, fan=fan, kind=kind, source=source
                     )
 
-    def access_rows(self, cls, tally=False) -> dict:
+    def access_rows(self, cls) -> dict:
         """``{name: (reads, writes, opens)}`` of each getter, procedure and declaration of `cls` as the
         graph holds it: the paths of its node's edges of the static map (its access edges, or a
         declaration's names edges), and whether it runs a child problem; its `Refusal` where the rule
-        cannot follow it, or, with `tally`, its tallied row where the tally saw it access something
-        and can see all it reads (`_tallied_row`). The class is verified first where it is pending
+        cannot follow it. The class is verified first where it is pending
         or its declarations have no nodes (a class defined again is not pending, and its nodes may be
         gone), and its access edges drawn; a function the class layer has no node for gives the
         rule's row (`row_of`). Kept on the class node (`rows`) until the class is verified again."""
         from engforge.access import Refusal, contexts_of, may_open, row_of
 
         G, sch = self.G, self.schema(cls)
-        if tally:
-            out = dict(self.access_rows(cls))
-            for name, row in out.items():
-                if not isinstance(row, tuple):
-                    out[name] = self._tallied_row(cls, name, row)
-            return out
         if cls in G and cls not in self.pending:
             kept = G.nodes[cls].get("rows")
             if kept is not None:
@@ -1537,31 +1552,6 @@ class ProblemGraph:
             out[name] = (frozenset(reads), frozenset(writes), bool(data.get("opens")))
         G.nodes[cls]["rows"] = out
         return out
-
-    def _tallied_row(self, cls, name, refusal):
-        """the tallied row ``(reads, writes, False)`` of the function `name` of `cls` the rule refuses
-        (`refusal`): the paths of its node's edges with hits; the refusal where there are none, where
-        the tally cannot see all it reads (a module's value, a name kept outside the fields, its
-        storage: as `Tally.suggest` says), or where its source may run a child problem"""
-        from engforge.access import _UNSEEN, _scan_opens, _subject
-
-        sch = self.schema(cls)
-        node = ("decl" if name in sch.procedures else "attr", cls, name)
-        if refusal.reason in _UNSEEN or node not in self.G:
-            return refusal
-        reads, writes = set(), set()
-        for _, _, edge in self.G.out_edges(node, data=True):
-            if edge.get("hits") and edge.get("kind") in ("read", "write"):
-                (reads if edge["kind"] == "read" else writes).add(edge["path"])
-        if not reads | writes or any(p.rpartition(".")[2].startswith("_") for p in reads):
-            return refusal
-        try:
-            fn = _subject(cls, name)[1]
-        except KeyError:
-            return refusal
-        if _scan_opens(cls, fn, set()):
-            return refusal
-        return (frozenset(reads), frozenset(writes), False)
 
     def _access_target(self, cls, kind, path):
         """``(target, rest, fan)`` of an access edge of `path` on `cls`: what the classes decide it
@@ -1600,7 +1590,6 @@ class ProblemGraph:
         self.G.add_edge(
             node, target, key=(key, path), path=path, rest=rest, fan=fan, kind=kind, source="tallied"
         )
-        self.tally_generation += 1
         return self.G.edges[node, target, (key, path)]
 
     # --- a problem's root ----------------------------------------------------

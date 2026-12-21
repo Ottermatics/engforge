@@ -195,9 +195,9 @@ def spool(**kw):
 def solve(system, mode, **matrix):
     """Run one partition and hand back (Result, first scipy OptimizeResult).
 
-    solve keeps the answer ON the object and warm-starts each sweep point
-    from the last (revert=False, carry=True are its defaults)."""
-    res = system.solve(combos=mode, slv_vars="*", **matrix)()
+    solve keeps the answer ON the object (revert=False, its default) and
+    starts each sweep point's unknowns from the last answer."""
+    res = system.solve(combos=mode, **matrix)()
     return res, res["output"][0]["ans"]
 
 

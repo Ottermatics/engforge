@@ -116,7 +116,7 @@ pip install git+https://github.com/Ottermatics/engforge.git
 
   | file | shows |
   |---|---|
-  | [`examples/verbs.py`](examples/verbs.py) | `eval` / `solve` / `search` / `simulate`, `revert` and `carry`, a solve inside a procedure |
+  | [`examples/verbs.py`](examples/verbs.py) | `eval` / `solve` / `search` / `simulate`, `revert`, where each point starts, a solve inside a procedure |
   | [`examples/air_filter.py`](examples/air_filter.py) | throttle sweep, signals, a solver balance |
   | [`examples/spring_mass.py`](examples/spring_mass.py) | dynamics via `Time.integrate`; one `simulate` per swept input |
   | [`examples/field_area.py`](examples/field_area.py) | constrained optimization with objectives |

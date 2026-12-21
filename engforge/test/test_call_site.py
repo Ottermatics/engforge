@@ -174,7 +174,7 @@ class TestNamedAtTheCall(unittest.TestCase):
     def test_an_integrated_state_is_not_an_unknown_by_name(self):
         with self.assertRaises(IllegalArgument) as raised:
             Plain().solve(vars="h", zeros="rate")()
-        self.assertIn("dxdt", str(raised.exception))
+        self.assertIn("steady=True", str(raised.exception))
 
     def test_several_names_as_a_list_or_with_spaces(self):
         for names in (["x", "w"], "x, w"):

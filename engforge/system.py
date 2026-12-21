@@ -64,7 +64,7 @@ class System(SolverMixin, SolveableInterface):
         return copy.deepcopy(self)
 
     def xdsm(self, path=None, **selection) -> dict:
-        """the XDSM of this system's problem for `selection` (``combos=``, ``slv_vars=``, ... and
+        """the XDSM of this system's problem for `selection` (``combos=``, ``vars=``, ... and
         inputs, where a list draws the sweep), as an XDSMjs JSON document written to `path` when
         given. Read from the declarations: nothing runs. See `engforge.xdsm`."""
         from engforge.xdsm import xdsm

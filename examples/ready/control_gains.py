@@ -140,7 +140,7 @@ def global_gains(SYS: Loop, config=None) -> tuple:
         vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])", config=config
     ) as pb1:
         for condition in SYS.env.conditions:
-            pb1.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="runs")
+            pb1.simulate(site=condition, duration=10.0, dt=0.2, combos="sine_input", name="runs")
     return SYS.control.kp, SYS.control.ki
 
 
@@ -149,7 +149,7 @@ def schedule(SYS: Loop) -> dict:
     out = {}
     for condition in SYS.env.conditions:
         with SYS.solve(vars="control.kp,control.ki", obj="run.control_quality[-1]") as pb:
-            pb.simulate(site=condition, endtime=10.0, dt=0.2, combos="sine_input", name="run")
+            pb.simulate(site=condition, duration=10.0, dt=0.2, combos="sine_input", name="run")
         out[condition.name] = (SYS.control.kp, SYS.control.ki)
     return out
 
@@ -164,7 +164,7 @@ def kp_global_ki_scheduled(SYS: Loop, config=None) -> tuple:
     with SYS.search(vars="control.kp", obj="SUM(runs.control_quality[-1])", config=config) as pb1:
         runs = [
             pb1.simulate(
-                site=c, endtime=10.0, dt=0.2, combos="sine_input", name="runs", lift="control.ki"
+                site=c, duration=10.0, dt=0.2, combos="sine_input", name="runs", lift="control.ki"
             )
             for c in conds
         ]

@@ -503,7 +503,7 @@ class TestNoFalseStop(unittest.TestCase):
 
     def test_a_child_given_the_problems_own_sequence_input_runs(self):
         m = Declared()
-        with m.solve(combos="opt", sequence=[{"c": 3.0}]) as pb:
+        with m.solve(combos="opt", inputs=[{"c": 3.0}]) as pb:
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 12.0, places=4)
 
@@ -645,22 +645,16 @@ class TestWhichInputs(unittest.TestCase):
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 20.0, places=4)
 
-    def test_a_sequence_input_a_row_leaves_out_is_not_the_problems_own(self):
+    def test_an_input_a_row_leaves_out_is_not_the_problems_own(self):
         m = Followed()
         with self.assertRaises(IllegalArgument):  # (at the second point c is the put-back value)
-            with m.solve(vars="d", obj="q", combos="opt", sequence=[{"c": 2.0}, {"e": 0.7}], carry=False) as pb:
+            with m.solve(vars="d", obj="q", combos="opt", inputs=[{"c": 2.0}, {"e": 0.7}]) as pb:
                 pb.eval(c=3.0, name="sub")
         self.assertFalse(bool(graph.active))
 
-    def test_a_sequence_input_the_first_row_sets_carries_as_the_problems_own(self):
+    def test_an_input_every_row_sets_is_the_problems_own(self):
         m = Followed()
-        with m.solve(vars="d", obj="q", combos="opt", sequence=[{"c": 2.0}, {"e": 0.7}], carry=True) as pb:
-            pb.eval(c=3.0, name="sub")
-        self.assertAlmostEqual(m.d, 8.0, places=4)  # (c = 2 carries to the second point)
-
-    def test_a_sequence_input_every_row_sets_is_the_problems_own(self):
-        m = Followed()
-        with m.solve(vars="d", obj="q", combos="opt", sequence=[{"c": 2.0}, {"c": 2.5, "e": 0.7}]) as pb:
+        with m.solve(vars="d", obj="q", combos="opt", inputs=[{"c": 2.0}, {"c": 2.5, "e": 0.7}]) as pb:
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 10.0, places=4)
 
@@ -775,7 +769,7 @@ class TestThroughAnIntegrator(unittest.TestCase):
         m = Pot()
         with self.assertRaises(IllegalArgument) as caught:
             with m.solve(vars="d", obj="qh", combos="opt") as pb:
-                pb.simulate(dt=0.25, endtime=1.0, name="sim", k=2.0)
+                pb.simulate(dt=0.25, duration=1.0, name="sim", k=2.0)
         # (the answer reads h, which sim marches and puts back: the transient rule refuses it first)
         self.assertIn("sim.qh", str(caught.exception))
         self.assertFalse(bool(graph.active))

@@ -9,8 +9,8 @@ import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.properties import system_property
-from engforge.problem import Scope, IllegalArgument
 from engforge.problem.graph import graph
+from engforge.problem import IllegalArgument
 from engforge.test.test_verbs import Plant, Sizer
 
 import engforge.logging as _elog
@@ -152,15 +152,13 @@ class TestXDSM(unittest.TestCase):
         self.assertEqual(RAN, [])
 
     def test_the_selection_is_what_solve_selects(self):
-        # round 3 of the P4 review: the selection was split by type, so combos=[...] drew a sweep
-        # and no unknowns, scope= was dropped, and an array sweep drew no DOE
+        # combos=[...] draws the unknowns, an array sweep draws a DOE, and so do rows of inputs
         p = lambda: Plant(sizer=Sizer())
         by_text = p().xdsm(combos="outer")
         self.assertEqual(p().xdsm(combos=["outer"]), by_text)
-        self.assertEqual(p().xdsm(scope={"combos": "outer"}), by_text)
         swept = p().xdsm(combos="outer", d=np.array([2.0, 3.0]))
         self.assertEqual(swept["nodes"][0]["id"], "doe")
-        sequenced = p().xdsm(combos="outer", sequence=[{"d": 2.0}, {"d": 3.0}])
+        sequenced = p().xdsm(combos="outer", inputs=[{"d": 2.0}, {"d": 3.0}])
         self.assertEqual(edges(sequenced)[("doe", "solver")], "d")
 
     def test_node_ids_are_unique(self):
@@ -173,8 +171,6 @@ class TestXDSM(unittest.TestCase):
 
     def test_what_a_verb_refuses_the_diagram_refuses(self):
         with self.assertRaises(IllegalArgument):
-            Field().xdsm(persist=True)  # an option removed in 1.0
-        with self.assertRaises(AssertionError):
             Field().xdsm(zzz=[1.0, 2.0])  # no such input
 
     def test_the_document_is_written_as_json(self):
@@ -292,10 +288,6 @@ class TestTheRows(unittest.TestCase):
         self.assertIn(("c_t", "system"), names)  # total reads t.odd
         self.assertIn(("c_t", "p_p"), names)  # p reads t.x and t.odd
         self.assertIn(("p_p", "c_t"), names)  # p writes t.y
-
-    def test_a_verb_option_removed_is_refused_by_the_diagram_too(self):
-        with self.assertRaises(IllegalArgument):
-            Trunk(twig=Twig()).xdsm(observe=True)
 
 
 if __name__ == "__main__":

@@ -53,15 +53,13 @@ class TestComboIndex(unittest.TestCase):
         # a tagged signal is also in the default problem ("default" and "signals" are its combos)
         self.assertEqual(taken({"combos": "default"}), {"free", "every_proc", "only_c"})
 
-    def test_patterns_only_and_ignore(self):
+    def test_patterns_and_exclusions(self):
         everything = {"free", "every_proc", "only_c", "va", "vb", "f_ab", "tagged_proc"}
         self.assertEqual(taken({"combos": "*"}), everything)
-        # f_ab stays: one of its combos (a) is still taken
-        self.assertEqual(taken({"combos": "*", "ign_combos": "b"}), everything - {"vb"})
-        self.assertEqual(
-            taken({"combos": "*", "ign_combos": "a,b"}), everything - {"va", "vb", "f_ab"}
-        )
-        self.assertEqual(taken({"combos": "*", "only_combos": "b"}), {"free", "every_proc", "vb", "f_ab"})
+        # f_ab goes too: it is tagged b, whatever else takes it
+        self.assertEqual(taken({"combos": "*,!b"}), everything - {"vb", "f_ab"})
+        self.assertEqual(taken({"combos": "*,!a,!b"}), everything - {"va", "vb", "f_ab"})
+        self.assertEqual(taken({"combos": "b"}), {"free", "every_proc", "vb", "f_ab"})
         self.assertEqual(taken({"combos": "?"}), {"free", "every_proc"})  # only * makes a pattern
         self.assertEqual(taken({"combos": "si*"}), {"free", "every_proc", "only_c"})
 
@@ -72,14 +70,14 @@ class TestComboIndex(unittest.TestCase):
     def test_combos_given_as_a_set_are_read_as_a_list(self):
         # the S4 review: a set raised TypeError (unhashable) in the combo index
         self.assertEqual(taken({"combos": {"b", "p"}}), taken({"combos": "b,p"}))
-        ignored = {"combos": "*", "ign_combos": {"a", "b"}}
-        self.assertEqual(taken(ignored), taken({"combos": "*", "ign_combos": "a,b"}))
+        ignored = {"combos": {"*", "!a", "!b"}}
+        self.assertEqual(taken(ignored), taken({"combos": "*,!a,!b"}))
         with Scope(Tagged(), {"combos": {"a", "p"}}, root=True) as pb:
             self.assertEqual(sorted(pb.root.plan._procedures), ["every_proc", "tagged_proc"])
 
     def test_the_graph_agrees_with_each_declaration_s_own_combos(self):
         t = Tagged()
-        for sel in ({"combos": "a"}, {"combos": "*", "ign_combos": "a"}, {"combos": "c,p"}):
+        for sel in ({"combos": "a"}, {"combos": "*,!a"}, {"combos": "c,p"}):
             for name in ("only_c", "va", "vb", "f_ab"):
                 inst = getattr(t, name)
                 own = bool(filter_combos(name, inst, sel))
@@ -97,7 +95,7 @@ class TestComboIndex(unittest.TestCase):
                 self.assertEqual(sorted(pb.plan.Xref), ["x"], type(combos))
 
     def test_each_combo_is_matched_once_per_selection(self):
-        sel = {"combos": "a*,b", "ign_combos": "zz"}
+        sel = {"combos": "a*,b,!zz"}
         with mock.patch.object(problem_graph, "_matches", wraps=problem_graph._matches) as m:
             first = taken(sel)
             calls = m.call_count

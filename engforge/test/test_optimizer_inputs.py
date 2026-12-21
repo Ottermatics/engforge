@@ -97,7 +97,7 @@ class TestTheOptimizersSettings(unittest.TestCase):
     def test_a_setting_given_elsewhere_is_refused_naming_config(self):
         b = Bowl()
         self.refused(lambda: b.solve(vars="x", obj="f", config={"seed": 0}), "config={'options': {'seed': 0}}")
-        self.refused(lambda: b.solve(vars="x", obj="f", min_kw={"method": "Nelder-Mead"}), "config=")
+        self.refused(lambda: b.solve(vars="x", obj="f", min_kw={"method": "Nelder-Mead"}), "min_kw")
         self.refused(lambda: b.search(vars="x", obj="f", config={"method": "SLSQP"}), "solve(", "differential evolution")
 
     def test_a_population_is_given_by_the_unknowns_paths(self):

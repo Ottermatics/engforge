@@ -1,6 +1,6 @@
 """One pass of a problem's signals and procedures, and the settle rule. A pass brings the system up to
-date with its inputs (`propagate`): the pre signals and the pre procedures in the order the build laid
-out from their rows (`compiled._lay_out_pre_pass`: each after what feeds it, ties as declared), or in the
+date with its inputs (`propagate`): the pre signals and the pre procedures in the order the build laid out
+from their rows (`compiled._lay_out_pre_pass`: each after what feeds it, ties as declared), or in the
 declared order (the signals, then the procedures, parents before children) where a row is not known.
 The settle iterates a loop's members alone until a round of them changes nothing, or (``settle_tol=``)
 until every change is within the tolerance (`_settle_loop`), then checks with one more pass in the
@@ -54,8 +54,9 @@ def _row_at_fault(run, entries, changes) -> str:
         moved.append(f"{_label(entries, key)} ({', '.join(c[0] for c in who) if who else 'no row writes it'})")
         writers += [c for c in who if not any(c is w for w in writers)]
     stated, seen = [], set()
-    for _, obj, name, _ in writers:
-        stated += [s for s in _statements(obj, name, seen) if s not in stated]
+    for _, obj, name, step in writers:
+        if not (step[0] == "signal" and compiled.declared_at_call(step[1])):  # (no class states it)
+            stated += [s for s in _statements(obj, name, seen) if s not in stated]
     for _, obj, name, _ in contexts:  # (a procedure may write what a writer reads)
         if name in graph.schema(type(obj)).procedures:
             stated += [s for s in _statements(obj, name, seen) if "writes=" in s and s not in stated]

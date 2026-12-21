@@ -85,13 +85,10 @@ class Tripping(System):
 
 @forge
 class Named(System):
-    """fields named like options: carry, scope and config (inputs) and kind (an option of the
-    solve, so never an input)"""
+    """fields named like the options of other libraries: carry and scope are inputs"""
 
     carry: float = field(default=1.0)
     scope: float = field(default=1.0)
-    config: float = field(default=1.0)
-    kind: float = field(default=1.0)
 
 
 @forge
@@ -123,7 +120,7 @@ class TestBuilding(unittest.TestCase):
             "eval": b.eval(w=1.0),
             "solve": b.solve(combos="pick"),
             "search": b.search(combos="pick", config=QUICK),
-            "simulate": t.simulate(dt=0.01, endtime=1.0),
+            "simulate": t.simulate(dt=0.01, duration=1.0),
         }
         for verb, pb in built.items():
             with self.subTest(verb=verb):
@@ -158,7 +155,7 @@ class TestBuilding(unittest.TestCase):
             "eval": lambda: b.eval(),
             "solve": lambda: b.solve(combos="pick"),
             "search": lambda: b.search(combos="pick"),
-            "simulate": lambda: t.simulate(dt=0.01, endtime=1.0),
+            "simulate": lambda: t.simulate(dt=0.01, duration=1.0),
         }.items():
             with self.subTest(verb=verb):
                 with self.assertWarns(RuntimeWarning) as caught:
@@ -182,10 +179,10 @@ class TestBuilding(unittest.TestCase):
         b = Bowl()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            with self.assertRaises(AssertionError):
+            with self.assertRaises(IllegalArgument):
                 b.eval(nothing_of_that_name=1.0)  # refused when it was built
             with self.assertRaises(IllegalArgument):
-                b.eval(slv_vars="x")
+                b.eval(vars="x")
             with self.assertRaises(IllegalArgument):
                 b.eval()(combos="other")  # refused at the call
             with self.assertRaises(ZeroDivisionError):
@@ -293,14 +290,14 @@ class TestCalling(unittest.TestCase):
     def test_a_call_takes_no_options(self):
         b, t = Bowl(), Tank()
         pb = b.solve(combos="pick")
-        for option in ("combos", "revert", "carry", "sequence", "config", "run_config"):
+        for option in ("combos", "revert", "after", "on_fail", "config", "inputs"):
             with self.subTest(option=option):
                 with self.assertRaises(IllegalArgument) as caught:
                     pb(**{option: None})  # it belongs to the problem as it was built
                 self.assertIn(f"{option} is an option", str(caught.exception))
                 self.assertIn("solve(", str(caught.exception))
         with self.assertRaises(IllegalArgument):
-            t.simulate(dt=0.01, endtime=1.0)(endtime=2.0)
+            t.simulate(dt=0.01, duration=1.0)(duration=2.0)
         self.assertEqual(b.x, 0.0)
         self.assertFalse(bool(graph.active))
         pb()
@@ -308,22 +305,22 @@ class TestCalling(unittest.TestCase):
 
     def test_an_input_is_checked_when_the_problem_is_built(self):
         b = Bowl()
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             b.eval(lod=3.0)  # no field of that name: refused at the verb, nothing to run
-        with self.assertRaises(AssertionError):
-            b.solve(combos="pick", sequence=[{"lod": 1.0}])
+        with self.assertRaises(IllegalArgument):
+            b.solve(combos="pick", inputs=[{"lod": 1.0}])
         pb = b.eval()
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             pb(lod=3.0)  # and at a call, before the problem opens
         self.assertIsNone(pb.result)
         self.assertFalse(bool(graph.active))
 
-    def test_a_call_cannot_replace_what_a_sequence_row_sets(self):
+    def test_a_call_cannot_replace_what_a_row_of_inputs_sets(self):
         b = Bowl()
-        pb = b.eval(sequence=[{"w": 1.0}, {"w": 2.0}])
+        pb = b.eval(inputs=[{"w": 1.0}, {"w": 2.0}])
         with self.assertRaises(IllegalArgument) as caught:
             pb(w=5.0)
-        self.assertIn("sequence", str(caught.exception))
+        self.assertIn("rows of inputs", str(caught.exception))
         self.assertEqual(pb(x=1.0).dataframe[["w", "x"]].values.tolist(), [[1.0, 1.0], [2.0, 1.0]])
 
     def test_a_run_that_fails_as_it_opens_has_no_result(self):
@@ -339,7 +336,7 @@ class TestCalling(unittest.TestCase):
 
     def test_a_point_that_fails_as_it_starts_is_skipped_when_told_to_go_on(self):
         s = Tripping()
-        res = s.eval(trip=[0.0, 1.0, 0.0], x=[3.0], exit_on_failure=False)()
+        res = s.eval(trip=[0.0, 1.0, 0.0], x=[3.0], on_fail="skip")()
         self.assertEqual(res.dataframe["trip"].tolist(), [0.0, 0.0])
         self.assertEqual(res.dataframe["y"].tolist(), [6.0, 6.0])
         self.assertEqual((s.trip, s.x), (0.0, 1.0))
@@ -350,7 +347,7 @@ class TestCalling(unittest.TestCase):
     def test_a_problem_holds_what_it_was_built_with(self):
         b = Bowl()
         ws, rows, given = [1.0, 2.0], [{"x": 0.5}], {"w": [1.0]}
-        pb = b.eval({"w": ws}, sequence=rows)
+        pb = b.eval(rows, w=ws)
         other = b.eval(given)
         ws.append(3.0)  # the caller's lists, rows and dict change afterwards
         rows[0]["x"] = 9.0
@@ -384,7 +381,7 @@ class TestCalling(unittest.TestCase):
 
     def test_a_transient(self):
         t = Tank()
-        pb = t.simulate(dt=0.01, endtime=1.0)
+        pb = t.simulate(dt=0.01, duration=1.0)
         res = pb()
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], 1 - math.exp(-1.0), places=4)
         self.assertEqual((t.h, t.time), (0.0, 0.0))  # simulate puts back, the clock too
@@ -449,7 +446,7 @@ class TestOpening(unittest.TestCase):
 
     def test_an_error_at_a_point_leaves_nothing_open(self):
         b = Bowl()
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             with b.eval(nothing_of_that_name=1.0):
                 b.w = 9.0
         self.assertEqual(b.w, 5.0)
@@ -492,7 +489,7 @@ class TestOpening(unittest.TestCase):
     def test_a_refused_call_in_the_block_leaves_the_points_to_the_exit(self):
         b = Bowl()
         with b.eval(w=[1.0, 2.0]) as p:
-            with self.assertRaises(AssertionError):
+            with self.assertRaises(IllegalArgument):
                 p(lod=3.0)
             with self.assertRaises(IllegalArgument):
                 p(revert=True)
@@ -559,7 +556,7 @@ class TestOpening(unittest.TestCase):
 
     def test_the_block_sets_where_a_transient_starts(self):
         t = Tank()
-        with t.simulate(dt=0.01, endtime=1.0) as p:
+        with t.simulate(dt=0.01, duration=1.0) as p:
             t.q = 2.0
         self.assertAlmostEqual(p.result.dataframe["h"].iloc[-1], 2 * (1 - math.exp(-1.0)), places=4)
         self.assertEqual((t.h, t.q, t.time), (0.0, 1.0, 0.0))
@@ -568,30 +565,32 @@ class TestOpening(unittest.TestCase):
 class TestRoundTwo(unittest.TestCase):
     """what the second review of P1 found"""
 
-    def test_a_field_named_like_an_option_is_an_input_where_the_engine_lets_it_be(self):
+    def test_a_field_named_like_no_option_is_an_input_and_an_option_is_no_field(self):
         n = Named()
-        res = n.eval({"carry": 7.0, "scope": 2.0, "config": 3.0})()
-        self.assertEqual(res.dataframe[["carry", "scope", "config"]].values.tolist(), [[7.0, 2.0, 3.0]])
+        res = n.eval({"carry": 7.0, "scope": 2.0})()
+        self.assertEqual(res.dataframe[["carry", "scope"]].values.tolist(), [[7.0, 2.0]])
+        self.assertEqual(n.eval(carry=7.0)().dataframe["carry"].tolist(), [7.0])
         self.assertEqual(n.eval()(carry=8.0, scope=9.0).dataframe[["carry", "scope"]].values.tolist(), [[8.0, 9.0]])
         with self.assertRaises(IllegalArgument) as caught:
-            n.eval(carry=7.0)  # the verb's own keyword: a float is not what it takes
-        self.assertIn("inputs=", str(caught.exception))
-        with self.assertRaises(IllegalArgument) as caught:
-            n.eval(kind=3.0)  # an option of the solve: the field cannot be an input at all
-        self.assertIn("cannot be an input", str(caught.exception))
+            n.eval(kind=3.0)  # an option of the solve: eval does not solve
+        self.assertIn("does not solve", str(caught.exception))
         with self.assertRaises(IllegalArgument) as caught:
             n.eval()(kind=3.0)
-        self.assertIn("cannot be an input", str(caught.exception))
+        self.assertIn("kind is an option", str(caught.exception))
+        with self.assertRaises(IllegalArgument) as caught:
+            forge(type("Kinded", (System,), {"__annotations__": {"kind": float}, "kind": field(default=1.0)}))
+        self.assertIn("kind", str(caught.exception))
 
     def test_a_call_hints_only_at_options_its_verb_takes(self):
         b = Bowl()
-        with self.assertRaises(AssertionError):
-            b.eval()(dt=1.0)  # eval has no dt: a bad input, not an option
         with self.assertRaises(IllegalArgument) as caught:
-            b.eval()(run_config={})
-        self.assertIn("eval does not solve", str(caught.exception))
+            b.eval()(dt=1.0)  # an option: a call takes inputs only
+        self.assertIn("dt is an option", str(caught.exception))
         with self.assertRaises(IllegalArgument) as caught:
-            Tank().simulate(dt=0.1, endtime=1.0)(dt=0.2)
+            b.eval()(config={})
+        self.assertIn("config is an option", str(caught.exception))
+        with self.assertRaises(IllegalArgument) as caught:
+            Tank().simulate(dt=0.1, duration=1.0)(dt=0.2)
         self.assertIn("Tank.simulate(dt=", str(caught.exception))
 
     def test_a_misspelt_path_through_a_slot_is_refused(self):
@@ -614,7 +613,7 @@ class TestRoundTwo(unittest.TestCase):
         self.assertEqual(res.dataframe[["a", "b", "c"]].values.tolist(), [[5.0, 6.0, 7.0]])
         plain = h.eval(a=1.0)
         self.assertEqual(plain(**{"a,b": [(8.0, 9.0)]}).dataframe[["a", "b"]].values.tolist(), [[8.0, 9.0]])
-        rows = h.eval(sequence=[{"a": 1.0}, {"a": 2.0}])
+        rows = h.eval(inputs=[{"a": 1.0}, {"a": 2.0}])
         with self.assertRaises(IllegalArgument):
             rows(**{"a,b": [(5.0, 6.0)]})  # through a group too
 
@@ -630,17 +629,18 @@ class TestRoundTwo(unittest.TestCase):
         self.assertEqual(pb().dataframe["x"].tolist(), alone.dataframe["x"].tolist())
         row = UserDict({"a": 1.0})
         h = Holder(part=Part())
-        built = h.eval(sequence=[row])
+        built = h.eval(inputs=[row])
         row["a"] = 99.0
         self.assertEqual(built().dataframe["a"].tolist(), [1.0])
-        kw = {"maxiter": 5}
-        sim = Tank().simulate(dt=0.1, endtime=0.5, min_kw=kw)
-        self.assertIsNot(sim._root["min_kw"], kw)
+        kw = {"options": {"maxiter": 5}}
+        sim = Tank().simulate(dt=0.1, duration=0.5, config=kw)
+        kw["options"]["maxiter"] = 7
+        self.assertEqual(sim._given["config"].options, {"maxiter": 5})
         sim()
 
     def test_a_failed_point_keeps_its_own_case(self):
         s = Tripping()
-        res = s.eval(sequence=[{"trip": 0.0}, {"trip": 1.0}, {"trip": 0.0}], x=[2.0], exit_on_failure=False)()
+        res = s.eval(inputs=[{"trip": 0.0}, {"trip": 1.0}, {"trip": 0.0}], x=[2.0], on_fail="skip")()
         self.assertEqual([c.inputs.get("trip") for c in res.cases], [0.0, 1.0, 0.0])
         self.assertEqual([len(c.rows) for c in res.cases], [1, 0, 1])
 

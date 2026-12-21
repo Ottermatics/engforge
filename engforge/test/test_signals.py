@@ -277,9 +277,9 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(on.dataframe["shaft.x"].tolist(), [5.0])
         self.assertEqual(off.dataframe["shaft.x"].tolist(), [0.0])
 
-    def test_deactivate_drops_an_untagged_signal_by_name(self):
+    def test_an_exclusion_drops_an_untagged_signal_by_name(self):
         o = Owner(shaft=Shaft())
-        o.solve(combos="design", deactivate="s_x")()
+        o.solve(combos="design,!s_x")()
         self.assertEqual(o.shaft.x, 0.0)  # the owner's x never reached the shaft
 
 
@@ -351,7 +351,7 @@ class TestOneSource(unittest.TestCase):
             p.solve()()
         self.assertIn("after the answer", str(ctx.exception))
         self.assertEqual(p.eval()().dataframe["x"].tolist(), [7.0])  # nothing solves in eval
-        p.solve(deactivate="s")()
+        p.solve(combos="!s")()
         self.assertAlmostEqual(p.x, 2.0, places=6)
 
     def test_a_bind_writing_an_unknown_raises_when_solving(self):
@@ -361,12 +361,12 @@ class TestOneSource(unittest.TestCase):
 
     def test_a_signal_writing_an_integrated_state_raises_when_integrating(self):
         with self.assertRaises(IllegalArgument) as ctx:  # the state stayed frozen at h0
-            FillTank(tank=Tank()).simulate(dt=0.1, endtime=1.0)()
+            FillTank(tank=Tank()).simulate(dt=0.1, duration=1.0)()
         self.assertIn("integrated state", str(ctx.exception))
 
     def test_a_steady_state_reached_through_an_identity_signal(self):
         s = SteadyLevel()
-        res = s.solve(dxdt=0, combos="time")()
+        res = s.solve(steady=True, combos="time")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(s.H, 4.0, places=5)  # q / k
         self.assertEqual(s.src, s.H)
@@ -424,21 +424,21 @@ class TestOneSourceRound2(unittest.TestCase):
         with self.assertRaises(IllegalArgument):  # the row recorded 0.5 for w = 7
             Alias(part=Part()).eval(w=7.0)()
 
-    def test_both_match_false_does_not_pull_in_an_unselected_tagged_signal(self):
+    def test_an_unselected_tagged_signal_is_not_pulled_in(self):
         t = TaggedOwner(shaft=Shaft())
-        t.solve(combos="other", slv_vars="*", both_match=False, x=5.0)()
+        t.solve(combos="other", x=5.0)()
         self.assertEqual(t.shaft.x, 0.0)  # s_x is tagged design
 
 
 class TestSelectionOptions(unittest.TestCase):
-    def test_eval_takes_deactivate(self):
+    def test_eval_takes_an_exclusion(self):
         o = Owner(shaft=Shaft())
-        res = o.eval(x=5.0, deactivate="s_x")()  # refused as a solver option before
+        res = o.eval(x=5.0, combos="!s_x")()
         self.assertEqual(res.dataframe["shaft.x"].tolist(), [0.0])
 
-    def test_slv_vars_keeps_the_signals(self):
+    def test_vars_keeps_the_signals(self):
         o = Owner(shaft=Shaft())
-        res = o.solve(combos="design", slv_vars="x,fit")()  # the signal was dropped: success False
+        res = o.solve(combos="design", vars="x")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.shaft.x, 2.0, places=6)
 
@@ -560,11 +560,11 @@ class TestObjectiveSolverH2(unittest.TestCase):
     def test_unbounded_objective_does_not_report_success(self):
         # the override no longer force-flips a budget-exhausted (non-converged) run to success
         with self.assertRaises(Exception):
-            Unbounded().solve(opt_fail=True)()
+            Unbounded().solve(on_fail="raise")()
 
     def test_bounded_objective_still_converges(self):
         s = Bounded1D()
-        s.solve(opt_fail=True)()
+        s.solve(on_fail="raise")()
         self.assertAlmostEqual(s.x, 3.0, places=6)
 
 

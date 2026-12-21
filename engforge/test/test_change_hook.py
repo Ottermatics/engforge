@@ -320,9 +320,9 @@ class TestChangeLog(unittest.TestCase):
         LeakyPoint.LEFT.clear()
 
     def test_an_interrupt_is_not_a_failure_to_go_on_past(self):
-        # the verification round: exit_on_failure=False went on past a KeyboardInterrupt
+        # the verification round: on_fail="skip" went on past a KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
-            Interrupted().eval(go=[0.0, 1.0], exit_on_failure=False)()
+            Interrupted().eval(go=[0.0, 1.0], on_fail="skip")()
         self.assertFalse(bool(graph.active))
 
     def test_a_problem_left_open_in_the_opening_pass_is_not_the_session_after(self):
@@ -412,13 +412,13 @@ class TestOwnership(unittest.TestCase):
 class TestTransientBookkeeping(unittest.TestCase):
 
     def test_a_transient_at_rest_records_every_step(self):
-        res = Still().simulate(dt=0.01, endtime=0.1)()
+        res = Still().simulate(dt=0.01, duration=0.1)()
         self.assertGreater(len(res.dataframe), 10)
 
     def test_a_nan_rate_puts_the_state_back(self):
         b = Blows()
         with self.assertRaises(ValueError):
-            b.simulate(dt=0.01, endtime=1.0, fail_revert=False)()
+            b.simulate(dt=0.01, duration=1.0)()
         self.assertEqual((b.x, b.time), (0.0, 0))
         self.assertEqual(graph.open_problems, [])
 
@@ -575,7 +575,7 @@ class TestStructure(unittest.TestCase):
 
     def test_a_transient_integrates_the_component_a_sweep_put_in(self):
         f = Fill(tank=Tank())
-        res = f.simulate(dt=0.01, endtime=1.0, tank=[Tank(rate=1.0), Tank(rate=3.0)])()
+        res = f.simulate(dt=0.01, duration=1.0, tank=[Tank(rate=1.0), Tank(rate=3.0)])()
         ends = [float(case.dataframe["tank.h"].iloc[-1]) for case in res.cases]
         self.assertAlmostEqual(ends[0], 1.0, places=6)
         self.assertAlmostEqual(ends[1], 3.0, places=6)

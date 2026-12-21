@@ -650,7 +650,7 @@ class TestSettling(unittest.TestCase):
 class TestTransientSolves(unittest.TestCase):
     def test_every_step_is_solved_for_its_own_state(self):
         f = Follower()
-        df = f.simulate(dt=0.05, endtime=1.0, run_solver=True)().dataframe
+        df = f.simulate(dt=0.05, duration=1.0, run_solver=True)().dataframe
         # q is solved from q = 2 + h at every rate evaluation, before its rate is read and its
         # row recorded: every row holds its own answer, and h' = h / 2 gives h(t) = e^(t/2)
         q, h, t = (df[c].to_numpy() for c in ("q", "h", "time"))
@@ -659,7 +659,7 @@ class TestTransientSolves(unittest.TestCase):
 
     def test_a_failed_step_does_not_stop_the_transient_when_asked_to_go_on(self):
         s = Stuck()
-        res = s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=False)()
+        res = s.simulate(dt=0.01, duration=0.02, run_solver=True, on_fail="skip")()
         # every output time has its row (since S4 the rows are at the output times only)
         self.assertEqual(res.dataframe["time"].tolist(), [0.0, 0.01, 0.02])
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], np.exp(-0.02), places=6)
@@ -669,17 +669,17 @@ class TestTransientSolves(unittest.TestCase):
         # round 2 of the P4 review (older than 1.0): the transient's state named an integrated
         # field by its name alone, so the second tank's h took the first's place: t1 stayed at 0
         s = TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0))
-        df = s.simulate(dt=0.01, endtime=1.0)().dataframe
+        df = s.simulate(dt=0.01, duration=1.0)().dataframe
         self.assertAlmostEqual(df["t1.h"].iloc[-1], 1 - math.exp(-1.0), places=4)
         self.assertAlmostEqual(df["t2.h"].iloc[-1], 2 * (1 - math.exp(-1.0)), places=4)
 
     def test_a_failed_step_goes_on_by_default_like_every_verb(self):
-        # until the P4 review simulate raised here: it did not default opt_fail=False
+        # a failed step solve goes on by default (on_fail=None)
         s = Stuck()
-        res = s.simulate(dt=0.01, endtime=0.02, run_solver=True)()
+        res = s.simulate(dt=0.01, duration=0.02, run_solver=True)()
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], np.exp(-0.02), places=6)
         with self.assertRaises(Exception):
-            s.simulate(dt=0.01, endtime=0.02, run_solver=True, opt_fail=True)()
+            s.simulate(dt=0.01, duration=0.02, run_solver=True, on_fail="raise")()
         self.assertEqual((s.h, s.q), (1.0, 0.5))
         self.assertFalse(bool(graph.active))
 
@@ -691,7 +691,7 @@ class TestTransientSolves(unittest.TestCase):
         POSTED.clear()
         with Said():
             s = StuckChain(stage=Stage())
-            df = s.simulate(dt=0.01, endtime=0.02, run_solver=True)().dataframe
+            df = s.simulate(dt=0.01, duration=0.02, run_solver=True)().dataframe
         self.assertEqual(len(POSTED), len(df) + 1)
         self.assertEqual(set(POSTED), {0.5})  # never at a rejected answer
         np.testing.assert_allclose(df["total"], 2.0 * df["q"] + 1.0)
@@ -722,7 +722,7 @@ class TestBringTo(unittest.TestCase):
 
     def test_a_march_brings_the_system_to_each_state_and_back_after_a_failed_step(self):
         with Said(), Brought() as rec:
-            StuckChain(stage=Stage()).simulate(dt=0.01, endtime=0.02, run_solver=True)()
+            StuckChain(stage=Stage()).simulate(dt=0.01, duration=0.02, run_solver=True)()
         self.assertOnlyBroughtTo(rec)
         # (its step solve has no root: the rows settle its read-ahead in one pass, so a failed
         # attempt made with one pass trusted is checked at its last x)

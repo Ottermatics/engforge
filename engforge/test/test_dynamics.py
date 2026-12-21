@@ -34,7 +34,7 @@ class TestDynamics(unittest.TestCase):
 
         dt = 0.001
 
-        df = sm.simulate(dt=dt, endtime=10)().dataframe
+        df = sm.simulate(dt=dt, duration=10)().dataframe
         # self.assertTrue(sm.solved)
         # self.assertTrue(sm.converged)
 
@@ -64,8 +64,8 @@ class TestDynamics(unittest.TestCase):
         """test that the ss answer is equal to the result with damping"""
         sm = SpringMass(Fa=0, u=5)
         # (time captures the integral through its combos)
-        dfss = sm.solve(dxdt=0, combos="time", revert=True)().dataframe
-        df = sm.simulate(dt=0.001, endtime=10)().dataframe
+        dfss = sm.solve(steady=True, combos="time", revert=True)().dataframe
+        df = sm.simulate(dt=0.001, duration=10)().dataframe
 
         self.assertAlmostEqual(df.iloc[-1].x, dfss.iloc[0].x, delta=0.01)
 
@@ -74,11 +74,11 @@ class TestDynamics(unittest.TestCase):
         sm = SpringMass(Fa=10, u=0, wo_f=1)
         sm.wo_f = w_ans = np.sqrt(sm.k / sm.m) * 0.1  # very different frequency
 
-        dfss = sm.solve(dxdt=0, combos="time", revert=True)().dataframe
+        dfss = sm.solve(steady=True, combos="time", revert=True)().dataframe
         sm.x = dfss.iloc[0].x  # no residual input
 
         df = sm.simulate(
-            dt=0.001, endtime=10, run_solver=False, combos="*"
+            dt=0.001, duration=10, run_solver=False, combos="*"
         )().dataframe
 
         X = df.x

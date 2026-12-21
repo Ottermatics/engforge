@@ -209,7 +209,7 @@ _NO_FUNCTION = {
 
 
 # --- what an expression's values are ---------------------------------------------------------------
-class Trace:
+class Column:
     """a column of runs: for each run (one case of one call of a verb), its rows in the order they
     were recorded, the times they were recorded at (None for a run that records no time), once a
     selection kept some of them, the positions of the kept rows among the run's rows (None: every
@@ -236,9 +236,9 @@ class Trace:
         points of its input matrix)``, ``3 cases of 2 runs of run_*``"""
         return _counted(len(self.cases), len(set(self.of)), self.name)
 
-    def _like(self, cases, times=None, kept=None, at=None) -> "Trace":
+    def _like(self, cases, times=None, kept=None, at=None) -> "Column":
         """a column of the same runs with other rows"""
-        return Trace(
+        return Column(
             cases, self.times if times is None else times, self.name, self.kept if kept is None else kept,
             self.whose, self.of, self.ids, self.blocks, self.at if at is None else at,
         )
@@ -248,7 +248,7 @@ class Trace:
         at = self.at[i]
         return np.arange(len(self.cases[i])) if at is None else np.asarray(at)
 
-    def each(self, f) -> "Trace":
+    def each(self, f) -> "Column":
         return self._like([f(c) for c in self.cases])
 
     def _matches(self, other) -> bool:
@@ -266,11 +266,11 @@ class Trace:
                 return False
         return True
 
-    def with_cases(self, other, f) -> "Trace":
+    def with_cases(self, other, f) -> "Column":
         """`f` of this column's rows and `other`, run by run: another column of the same rows (as
         many, at the same times), a segmented value (each row with the value of its segment), or a
         number"""
-        if isinstance(other, Trace):
+        if isinstance(other, Column):
             if not other._matches(self):
                 raise ExpressionError(
                     f"{self.name} and {other.name} have rows that do not match (runs of "
@@ -290,13 +290,13 @@ class Trace:
             )
         return self._like([f(a, b) for a, b in zip(self.cases, other)])
 
-    def select(self, mask) -> "Trace":
+    def select(self, mask) -> "Column":
         """the rows a mask over the same rows keeps, run by run (where they are among the run's rows
         kept too), or a segmented mask (each row by the value of its segment); a run a mask keeps no
         row of is left with none, and drops out of what reduces it"""
         if isinstance(mask, Segmented):
             mask = self._like(mask.on_rows(self))
-        if not isinstance(mask, Trace):
+        if not isinstance(mask, Column):
             raise ExpressionError(
                 f"the rows of {self.name} are selected by a mask over its rows ({self.name}.time >= 2), "
                 f"not by one value"
@@ -312,7 +312,7 @@ class Trace:
             at.append(self._positions(i)[m])
         return self._like(cases, times, kept, at)
 
-    def position(self, at, text) -> "Trace":
+    def position(self, at, text) -> "Column":
         """the rows of each run at the positions `at` (an int: that row; a slice: those rows), as
         Python counts them (``-1`` the last). A run where none is selected is refused (`text`). The
         rows a slice with a step selects are next to each other where the rows between them were
@@ -341,7 +341,7 @@ class Trace:
             rows_at.append(self._positions(i)[pick])
         return self._like(cases, times, kept, rows_at)
 
-    def window(self, lo, hi, text) -> "Trace":
+    def window(self, lo, hi, text) -> "Column":
         """the rows of each run recorded at lo <= t <= hi (None: no bound), within round-off of
         either end (an output time 3 * 0.1 is 0.30000000000000004). A run that records no time, or
         has no row in the window, is refused (`text`), naming its times"""
@@ -370,7 +370,7 @@ class Trace:
             at.append(self._positions(i)[keep])
         return self._like(cases, times, kept, at)
 
-    def at_time(self, when, text) -> "Trace":
+    def at_time(self, when, text) -> "Column":
         """the row of each run recorded at `when` (within round-off)"""
         out = self.window(when, when, text)
         return out
@@ -694,9 +694,9 @@ def _stepped(where, picked) -> np.ndarray:
 def _with(f, a, b):
     """`f` of two values: numbers and arrays as numpy combines them, a column run by run, segmented
     values value by value"""
-    if isinstance(a, Trace):
+    if isinstance(a, Column):
         return a.with_cases(b, f)
-    if isinstance(b, Trace):
+    if isinstance(b, Column):
         return b.with_cases(a, lambda x, y: f(y, x))
     if isinstance(a, Segmented):
         return a.with_values(b, f)
@@ -709,7 +709,7 @@ def _with(f, a, b):
 
 
 def _each(f, a):
-    return a.each(f) if isinstance(a, (Trace, Segmented)) else f(a)
+    return a.each(f) if isinstance(a, (Column, Segmented)) else f(a)
 
 
 # --- the grammar ------------------------------------------------------------------------------------
@@ -956,7 +956,7 @@ def _flat(values) -> np.ndarray:
 class Expression:
     """a parsed expression: `paths` are what it reads (dotted names, in the order they appear),
     `functions` the functions it calls. `evaluate(read)` computes it, `read(path)` giving a number
-    for a path of the system and a `Trace` for a label's column (``read(path, keys)`` where a bracket
+    for a path of the system and a `Column` for a label's column (``read(path, keys)`` where a bracket
     gives the column keys that select its runs: a loop's step, ``case``, ``nth``)."""
 
     __slots__ = ("text", "paths", "functions", "_run", "_keys")
@@ -1007,7 +1007,7 @@ class Expression:
 
         def reading(path, *keys):
             value = read(path, *keys)
-            if isinstance(value, Trace):
+            if isinstance(value, Column):
                 columns.add(path)
             return value
 
@@ -1016,7 +1016,7 @@ class Expression:
         reading.place = place
         with np.errstate(all="ignore"):
             out = self._run(reading)
-        if isinstance(out, Trace):
+        if isinstance(out, Column):
             rows = [len(c) for c in out.cases]
             if len(rows) == 1 and rows[0] == 1:
                 return np.float64(out.cases[0][0])
@@ -1138,7 +1138,7 @@ class Expression:
 
             def base(read):
                 value = _as_number(read(path, run_keys))
-                if not isinstance(value, Trace):
+                if not isinstance(value, Column):
                     raise ExpressionError(
                         f"{text}: {path} is a value of the system: keys select the runs of a label "
                         f"(runs.q[outer=-1])"
@@ -1153,11 +1153,11 @@ class Expression:
         def select(read):
             value = base(read)
             if when is not None:
-                if not isinstance(value, Trace):
+                if not isinstance(value, Column):
                     raise ExpressionError(f"{text}: time= selects the rows of a label's column (runs.q[time=2:])")
                 value = value.window(when[1], when[2], text) if when[0] == "range" else value.at_time(when[1], text)
             if at is not None:
-                if not isinstance(value, Trace):
+                if not isinstance(value, Column):
                     raise ExpressionError(
                         f"{text}: brackets with numbers select rows of a label's column (runs.q[-1], "
                         f"runs.q[-10:])"
@@ -1165,10 +1165,10 @@ class Expression:
                 value = value.position(at, text)
             elif mask is not None:
                 m = mask(read)
-                if isinstance(value, (Trace, Segmented)):
+                if isinstance(value, (Column, Segmented)):
                     value = value.select(m)
                 else:
-                    if isinstance(m, (Trace, Segmented)) or np.ndim(value) == 0:
+                    if isinstance(m, (Column, Segmented)) or np.ndim(value) == 0:
                         raise ExpressionError(
                             f"{text}: a mask selects the rows of a label's column (runs.q[runs.q > 2])"
                         )
@@ -1253,7 +1253,7 @@ class Written:
 
     def ends(self, values) -> str:
         """the call with each column it is given (`values`: what each argument gave) at its end value"""
-        args = [_row(a, "-1") if isinstance(v, Trace) else a for a, v in zip(self.args, values)]
+        args = [_row(a, "-1") if isinstance(v, Column) else a for a, v in zip(self.args, values)]
         return f"{self.name}({', '.join(args + self.options)})"
 
 
@@ -1273,7 +1273,7 @@ def _pooled(columns) -> tuple:
 
 
 def _labels(values) -> str:
-    return ", ".join(dict.fromkeys(v.name for v in values if isinstance(v, (Trace, Segmented))))
+    return ", ".join(dict.fromkeys(v.name for v in values if isinstance(v, (Column, Segmented))))
 
 
 def _put(groups, key, carried, part):
@@ -1308,7 +1308,7 @@ def _reducer(fn, args, options, by, text, written):
             raise ExpressionError(f"{name}: {error}") from None
 
     def pooled(read, values):
-        columns = [v for v in values if isinstance(v, Trace)]
+        columns = [v for v in values if isinstance(v, Column)]
         if columns:
             said, runs, rows, most = _pooled(columns)
             if runs > 1 and most > 1:
@@ -1320,7 +1320,7 @@ def _reducer(fn, args, options, by, text, written):
                     f"one value per run is {each} (an enclosing reducer reduces those: MEAN({each}))",
                 )
         return reduce(_flat([
-            v.rows() if isinstance(v, Trace) else v.values if isinstance(v, Segmented) else v for v in values
+            v.rows() if isinstance(v, Column) else v.values if isinstance(v, Segmented) else v for v in values
         ]))
 
     def run(read):
@@ -1329,7 +1329,7 @@ def _reducer(fn, args, options, by, text, written):
             return pooled(read, values)
         groups, numbers = {}, []
         for v in values:
-            if isinstance(v, Trace):
+            if isinstance(v, Column):
                 for i, keys in enumerate(_grouped(v, by, text, read)):
                     if keys is None:
                         continue
@@ -1351,7 +1351,7 @@ def _reducer(fn, args, options, by, text, written):
                     _put(groups, k, lambda: dict(v.keys[j]) if "run" in by else dict(zip(by, k)), np.atleast_1d(x))
             else:
                 numbers.append(v)
-        if not any(isinstance(v, (Trace, Segmented)) for v in values):
+        if not any(isinstance(v, (Column, Segmented)) for v in values):
             raise ExpressionError(
                 f"{text}: {BY}= segments the rows of a label's column or the values of a segmented value, "
                 f"and it is given numbers only"
@@ -1385,7 +1385,7 @@ def _run_reducer(fn, args, options, by, text, written):
 
     def run(read):
         trace = arg(read)
-        if not isinstance(trace, Trace):
+        if not isinstance(trace, Column):
             what = f"one value for each of {trace.counted()}" if isinstance(trace, Segmented) else "a number"
             raise ExpressionError(
                 f"{text}: {name} reduces the rows of a label's column within each run ({name}(runs.q)), "

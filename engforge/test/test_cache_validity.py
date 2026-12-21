@@ -209,7 +209,7 @@ class TestWhatMakesAValueStale(unittest.TestCase):
 
     def test_the_clock_is_kept_with_the_value(self):
         t = Tank()
-        res = t.simulate(dt=0.1, endtime=1.0)()
+        res = t.simulate(dt=0.1, duration=1.0)()
         df = res.dataframe
         self.assertEqual(df["clocked"].tolist(), (2.0 * df["time"]).tolist())
 

@@ -30,7 +30,7 @@ from engforge.test.test_repeat_scope import Lg, Site, Basin, Trap, clean, sites
 
 def body(s, proc, **kw):
     while proc.next():
-        s.simulate(endtime=0.5, dt=0.1, name="runs", **kw)()
+        s.simulate(duration=0.5, dt=0.1, name="runs", **kw)()
 
 
 @forge
@@ -100,8 +100,8 @@ class Legs(Basin):
 
     @Solver.procedure(mode="each", combos="legs")
     def legs(self):
-        one = yield self.simulate(time=0.5, dt=0.25, revert=False, name="leg1")
-        two = yield self.simulate(time=0.5, dt=0.25, revert=False, name="leg2")
+        one = yield self.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")
+        two = yield self.simulate(duration=0.5, dt=0.25, revert=False, name="leg2")
         LEGS.append((one.dataframe, two.dataframe))
 
 
@@ -112,8 +112,8 @@ class NamedLegs(Basin):
 
     @Solver.procedure(mode="each", combos="named")
     def legs(self):
-        yield self.simulate(time=0.5, dt=0.25, revert=False, name="leg1")
-        yield self.simulate(time=0.5, dt=0.25, name="leg2")
+        yield self.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")
+        yield self.simulate(duration=0.5, dt=0.25, name="leg2")
 
 
 TABLE = [0.0]
@@ -153,7 +153,7 @@ class TestTransientReadsAreRefused(unittest.TestCase):
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
             with s.search(vars="kp", obj="quality", config={"options": {"maxiter": 1, "popsize": 3, "seed": 0}}) as pb:
-                pb.simulate(endtime=0.5, dt=0.1, name="runs")
+                pb.simulate(duration=0.5, dt=0.1, name="runs")
         self.assertIn("runs.quality", str(said.exception))
         self.assertEqual(s.kp, 1.0)
         self.assertTrue(clean())
@@ -165,10 +165,10 @@ class TestTransientReadsAreRefused(unittest.TestCase):
             with self.assertRaises(IllegalArgument, msg=laid) as said:
                 with c.solve(combos="cap", obj="(q - 2.0)**2") as p:
                     if laid:
-                        p.simulate(endtime=1.0, dt=0.1, name="runs")
+                        p.simulate(duration=1.0, dt=0.1, name="runs")
                     while p.next():
                         if not laid:
-                            c.simulate(endtime=1.0, dt=0.1, name="runs")()
+                            c.simulate(duration=1.0, dt=0.1, name="runs")()
             text = str(said.exception)
             self.assertTrue(text.startswith("the limit 'lim': h is evaluated over time"), (laid, text[:60]))
             self.assertIn("runs.h[-1]", text, laid)
@@ -190,7 +190,7 @@ class TestTransientReadsAreRefused(unittest.TestCase):
             with self.assertRaises(IllegalArgument, msg=value) as said:
                 with s.solve(vars="kp", obj=f"SUM(inner.{value})") as pb:
                     with pb.solve(vars="kf", obj="SUM(runs.quality[-1])", name="inner") as inner:
-                        inner.simulate(endtime=0.5, dt=0.1, name="runs")
+                        inner.simulate(duration=0.5, dt=0.1, name="runs")
             self.assertIn(f"runs.{value}[-1, inner=-1]", str(said.exception))
             self.assertEqual((s.kp, s.kf), (1.0, 0.0))
             self.assertTrue(clean())
@@ -211,7 +211,7 @@ class TestTransientReadsAreRefused(unittest.TestCase):
             body(s, proc)
         laid = Lg(site=Site())
         with laid.solve(vars="kp", obj="SUM(runs.quality[-1])") as pb:
-            pb.simulate(endtime=0.5, dt=0.1, name="runs")
+            pb.simulate(duration=0.5, dt=0.1, name="runs")
         self.assertEqual(s.kp, laid.kp)
         self.assertNotEqual(s.kp, 1.0)
 
@@ -219,18 +219,18 @@ class TestTransientReadsAreRefused(unittest.TestCase):
 class TestWhatTheProblemSetsIsItsOwn(unittest.TestCase):
     def test_a_steady_solve_of_its_own_state_runs(self):
         b = Basin(q=2.0)
-        b.solve(dxdt=0)()  # (every state an unknown, its rate an equation: h = q)
+        b.solve(steady=True)()  # (every state an unknown, its rate an equation: h = q)
         self.assertAlmostEqual(b.h, 2.0, places=6)
-        with b.solve(dxdt=0, q=3.0) as proc:
+        with b.solve(steady=True, q=3.0) as proc:
             while proc.next():
-                b.simulate(dt=0.5, endtime=1.0, name="runs")()  # (a run of its steps marches h)
+                b.simulate(dt=0.5, duration=1.0, name="runs")()  # (a run of its steps marches h)
         self.assertAlmostEqual(b.h, 3.0, places=6)
 
-    def test_a_rate_other_than_zero_is_refused(self):
-        for given in ({"dh": 0.5}, {"h": 0.5}, 0.5):
+    def test_a_steady_rate_names_a_state_and_is_a_number(self):
+        for given in ({"dh": 0.5}, {"h": "fast"}, 0.5):
             with self.assertRaises(IllegalArgument) as said:
-                Basin(q=1.0).solve(dxdt=given)()
-            self.assertIn("dxdt", str(said.exception))
+                Basin(q=1.0).solve(steady=given)()
+            self.assertIn("steady", str(said.exception))
 
     def test_a_state_given_as_an_input_is_the_problems_own(self):
         s = Lg(site=Site())
@@ -246,7 +246,7 @@ class TestWhatTheProblemSetsIsItsOwn(unittest.TestCase):
     def test_a_solve_inside_a_march_reads_the_state_at_the_marchs_time(self):
         s = Lg(site=Site())
         seen = []
-        with s.simulate(endtime=0.3, dt=0.1) as proc:
+        with s.simulate(duration=0.3, dt=0.1) as proc:
             while proc.next():
                 out = s.solve(vars="kf", obj="(u - 1.0)**2")()
                 seen.append(out["output"][0]["Xans"]["kf"])
@@ -262,7 +262,7 @@ class TestInsideAMarch(unittest.TestCase):
     def test_the_loop_in_the_body_of_another_systems_march_is_refused(self):
         s, b = Lg(site=Site()), Basin(q=1.0)
         with self.assertRaises(IllegalArgument) as said:
-            with b.simulate(endtime=0.2, dt=0.1) as march:
+            with b.simulate(duration=0.2, dt=0.1) as march:
                 while march.next():
                     with s.solve(vars="kp", obj="quality") as proc:
                         body(s, proc)
@@ -274,7 +274,7 @@ class TestInsideAMarch(unittest.TestCase):
         # (it would read the march's quality at each output time, 0.0, 0.100, 0.184, not the runs')
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
-            with s.simulate(endtime=0.2, dt=0.1) as march:
+            with s.simulate(duration=0.2, dt=0.1) as march:
                 while march.next():
                     with s.solve(vars="kp", obj="quality") as proc:
                         body(s, proc)
@@ -284,10 +284,10 @@ class TestInsideAMarch(unittest.TestCase):
     def test_the_laid_out_form_in_a_march_is_refused_when_its_points_start(self):
         s, b = Lg(site=Site()), Basin(q=1.0)
         with self.assertRaises(IllegalArgument) as said:
-            with b.simulate(endtime=0.1, dt=0.1) as march:
+            with b.simulate(duration=0.1, dt=0.1) as march:
                 while march.next():
                     with s.solve(vars="kp", obj="quality") as pb:
-                        pb.simulate(endtime=0.5, dt=0.1, name="runs")
+                        pb.simulate(duration=0.5, dt=0.1, name="runs")
         self.assertIn("runs.quality", str(said.exception))
         self.assertTrue(clean())
 
@@ -295,11 +295,11 @@ class TestInsideAMarch(unittest.TestCase):
         # (its runs march another system: what it reads of its own system is the march's state)
         s, b = Lg(site=Site()), Basin(q=1.0)
         seen = []
-        with s.simulate(endtime=0.2, dt=0.1) as march:
+        with s.simulate(duration=0.2, dt=0.1) as march:
             while march.next():
                 with s.solve(vars="kf", obj="(u - 1.0)**2") as proc:
                     while proc.next():
-                        b.simulate(endtime=0.25, dt=0.25, name="runs")()
+                        b.simulate(duration=0.25, dt=0.25, name="runs")()
                 seen.append(proc.result.cases[-1].output["Xans"]["kf"])
         self.assertEqual(len(seen), 3)
         self.assertGreater(seen[-1], seen[0])  # u = kp (r - x) + kf r, x grows: kf grows
@@ -316,7 +316,7 @@ class TestWhatAnyPhaseWritesFromAState(unittest.TestCase):
             with self.assertRaises(IllegalArgument, msg=obj) as said:
                 with t.solve(vars="q", obj=obj) as proc:
                     while proc.next():
-                        t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                        t.simulate(duration=1.0, dt=0.25, name="runs")()
             self.assertIn("over time", str(said.exception), obj)
             self.assertEqual((t.q, t.copy_post, t.peak), (1.0, 0.0, 0.0))
             self.assertTrue(clean())
@@ -326,7 +326,7 @@ class TestWhatAnyPhaseWritesFromAState(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             with t.solve(vars="q", obj="(seen - 0.5)**2") as proc:
                 while proc.next():
-                    t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                    t.simulate(duration=1.0, dt=0.25, name="runs")()
         self.assertIn("over time", str(said.exception))
         self.assertTrue(clean())
 
@@ -334,7 +334,7 @@ class TestWhatAnyPhaseWritesFromAState(unittest.TestCase):
         t = Tank()
         with t.solve(vars="q", obj="(runs.copy_post[-1] - 0.5)**2") as proc:
             while proc.next():
-                t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                t.simulate(duration=1.0, dt=0.25, name="runs")()
         self.assertAlmostEqual(proc.result.cases[-1].output["Xans"]["q"], 0.5 / (1 - math.exp(-1.0)), places=5)
         self.assertTrue(clean())
 
@@ -375,11 +375,11 @@ class TestWarmStartBothWays(unittest.TestCase):
         b = Basin()
         starts = []
         with b.solve(vars="q", obj="(SUM(runs.h[-1]) - 1.5)**2") as proc:
-            b.simulate(time=1.0, dt=0.5, revert=False)()  # the warm start, kept
+            b.simulate(duration=1.0, dt=0.5, revert=False)()  # the warm start, kept
             warm = (b.time, b.h)
             while proc.next():
                 for _ in range(2):  # two transients from the same start
-                    run = b.simulate(time=0.5, dt=0.25, name="runs")()
+                    run = b.simulate(duration=0.5, dt=0.25, name="runs")()
                     starts.append(first_row(run) + (b.time, b.h))  # (and back there after it)
         self.assertEqual(warm[0], 1.0)
         self.assertAlmostEqual(warm[1], H0, places=6)
@@ -395,8 +395,8 @@ class TestWarmStartBothWays(unittest.TestCase):
         legs = []
         with b.solve(vars="q", obj="(h - 0.6)**2") as proc:
             while proc.next():
-                one = b.simulate(time=0.5, dt=0.25, revert=False, name="leg1")()
-                two = b.simulate(time=0.5, dt=0.25, revert=False, name="leg2")()
+                one = b.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")()
+                two = b.simulate(duration=0.5, dt=0.25, revert=False, name="leg2")()
                 legs.append((one, two))
         for one, two in legs:
             self.assertEqual(first_row(one)[0], 0.0)  # (each step starts from the solve's start)
@@ -420,11 +420,11 @@ class TestWarmStartBothWays(unittest.TestCase):
         b = Basin()
         starts = []
         with b.solve(vars="q", obj="(SUM(runs.h[-1]) - 1.5)**2") as proc:
-            one = b.simulate(time=0.5, dt=0.25, revert=False)()
-            two = b.simulate(time=0.5, dt=0.25, revert=False)()
+            one = b.simulate(duration=0.5, dt=0.25, revert=False)()
+            two = b.simulate(duration=0.5, dt=0.25, revert=False)()
             while proc.next():
                 for _ in range(2):
-                    starts.append(first_row(b.simulate(time=0.5, dt=0.25, name="runs")()))
+                    starts.append(first_row(b.simulate(duration=0.5, dt=0.25, name="runs")()))
         self.assertEqual(first_row(two), last_row(one))  # time and state go on
         for start in starts:
             self.assertEqual(start, last_row(two))  # the steps begin where the chain ended
@@ -475,61 +475,54 @@ class TestTheFixesTheRefusalsNameRun(unittest.TestCase):
                 if body:
                     body(b)
                 for _ in range(2):
-                    b.simulate(time=0.5, dt=0.25, name="runs")()
+                    b.simulate(duration=0.5, dt=0.25, name="runs")()
         self.assertTrue(clean())
         return b.q
 
     def test_each_fix_the_refusal_of_a_reverting_run_before_the_steps_names(self):
         with self.assertRaises(IllegalArgument) as said:
-            self.solve(block=lambda b, p: b.simulate(time=1.0, dt=0.5)())
+            self.solve(block=lambda b, p: b.simulate(duration=1.0, dt=0.5)())
         text = str(said.exception)
         for fix in ("while proc.next(): system.simulate(", "without the call", "revert=False", "before the with block"):
             self.assertIn(fix, text)
         # in the loop: it runs at every step and puts back, so the runs start cold
-        self.assertAlmostEqual(self.solve(body=lambda b: b.simulate(time=1.0, dt=0.5, name="warm")()), COLD, places=4)
+        self.assertAlmostEqual(self.solve(body=lambda b: b.simulate(duration=1.0, dt=0.5, name="warm")()), COLD, places=4)
         # laid out, without the call: a child at every step, and it puts back
-        self.assertAlmostEqual(self.solve(block=lambda b, p: p.simulate(time=1.0, dt=0.5, name="warm")), COLD, places=4)
+        self.assertAlmostEqual(self.solve(block=lambda b, p: p.simulate(duration=1.0, dt=0.5, name="warm")), COLD, places=4)
         # kept: a warm start, the steps begin where it ends
-        self.assertAlmostEqual(self.solve(block=lambda b, p: b.simulate(time=1.0, dt=0.5, revert=False)()), WARM, places=4)
+        self.assertAlmostEqual(self.solve(block=lambda b, p: b.simulate(duration=1.0, dt=0.5, revert=False)()), WARM, places=4)
         # before the with block: on its own, it puts back
         b = Basin()
-        b.simulate(time=1.0, dt=0.5)()
+        b.simulate(duration=1.0, dt=0.5)()
         self.assertEqual((b.time, b.h), (0.0, 0.0))
         self.assertAlmostEqual(self.solve(), COLD, places=4)
 
     def test_each_fix_the_refusal_of_a_laid_out_child_called_in_the_block_names(self):
         with self.assertRaises(IllegalArgument) as said:
-            self.solve(block=lambda b, p: p.simulate(time=1.0, dt=0.5, name="warm")())
+            self.solve(block=lambda b, p: p.simulate(duration=1.0, dt=0.5, name="warm")())
         text = str(said.exception)
         self.assertIn("without the call", text)
         self.assertIn("revert=False", text)  # (the expressions do not read warm: a warm start applies)
-        self.assertAlmostEqual(self.solve(block=lambda b, p: p.simulate(time=1.0, dt=0.5, name="warm")), COLD, places=4)
-        self.assertAlmostEqual(self.solve(block=lambda b, p: b.simulate(time=1.0, dt=0.5, revert=False)()), WARM, places=4)
+        self.assertAlmostEqual(self.solve(block=lambda b, p: p.simulate(duration=1.0, dt=0.5, name="warm")), COLD, places=4)
+        self.assertAlmostEqual(self.solve(block=lambda b, p: b.simulate(duration=1.0, dt=0.5, revert=False)()), WARM, places=4)
         # (where the expressions read it by name, only the spelling without the call applies)
         b = Basin()
         with self.assertRaises(IllegalArgument) as said:
             with b.solve(vars="q", obj="(SUM(runs.h[-1]) - 1.5)**2") as proc:
-                proc.simulate(time=0.5, dt=0.25, name="runs")()
+                proc.simulate(duration=0.5, dt=0.25, name="runs")()
         self.assertIn("without the call", str(said.exception))
         self.assertNotIn("revert=False", str(said.exception))
         with b.solve(vars="q", obj="(SUM(runs.h[-1]) - 0.75)**2") as proc:
-            proc.simulate(time=0.5, dt=0.25, name="runs")
+            proc.simulate(duration=0.5, dt=0.25, name="runs")
         self.assertAlmostEqual(b.q, COLD, places=4)
         self.assertTrue(clean())
 
     def test_the_refusal_of_a_second_kept_run_names_time_and_followed_the_runs_chain(self):
         b = Basin()
-        with self.assertRaises(IllegalArgument) as said:
-            with b.solve(vars="q", obj="(h - 0.6)**2") as proc:
-                while proc.next():
-                    b.simulate(endtime=0.5, dt=0.25, revert=False, name="leg1")()
-                    b.simulate(endtime=0.5, dt=0.25, revert=False, name="leg2")()
-        self.assertIn("time=", str(said.exception))
-        self.assertEqual((b.time, b.h, b.q), (0.0, 0.0, 1.0))
         with b.solve(vars="q", obj="(h - 0.6)**2") as proc:
             while proc.next():
-                b.simulate(time=0.5, dt=0.25, revert=False, name="leg1")()
-                b.simulate(time=0.5, dt=0.25, revert=False, name="leg2")()
+                b.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")()
+                b.simulate(duration=0.5, dt=0.25, revert=False, name="leg2")()
         self.assertAlmostEqual(b.q, 0.6 / H0, places=4)
         self.assertTrue(clean())
 
@@ -579,14 +572,14 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
         s = Lg(site=Site())
         with s.solve(vars="kp", obj=obj) as pb:
             for site in sites():
-                pb.simulate(site=site, endtime=0.5, dt=0.1, name="runs")
+                pb.simulate(site=site, duration=0.5, dt=0.1, name="runs")
         self.assertTrue(clean())
         return s.kp
 
     def test_runs_of_several_names_are_named_by_their_pattern(self):
         def body(s):
             for name, site in zip(("run_cold", "run_hot"), sites()):
-                s.simulate(site=site, endtime=0.5, dt=0.1, name=name)()
+                s.simulate(site=site, duration=0.5, dt=0.1, name=name)()
 
         text = self.refused(body)
         self.assertIn("MEAN(MEAN(run_*.quality[-10:], by=run))", text)
@@ -604,7 +597,7 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
     def test_several_runs_of_one_name_are_named_with_sum_and_mean_and_no_own_clause(self):
         def body(s):
             for site in sites():
-                s.simulate(site=site, endtime=0.5, dt=0.1, name="runs")()
+                s.simulate(site=site, duration=0.5, dt=0.1, name="runs")()
 
         text = self.refused(body)
         self.assertIn("SUM(runs.quality[-1])", text)
@@ -622,7 +615,7 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
         def body(s):
             with s.eval(name="wrap") as wrap:
                 while wrap.next():
-                    s.simulate(endtime=0.5, dt=0.1, revert=False, name="runs")()
+                    s.simulate(duration=0.5, dt=0.1, revert=False, name="runs")()
 
         text = self.refused(body)
         self.assertIn("runs.quality[-1]", text)
@@ -630,15 +623,15 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
         self.assertNotIn("a run is labelled on its verb", text)
 
         def plain(s):
-            s.simulate(endtime=0.5, dt=0.1, name="runs")()
+            s.simulate(duration=0.5, dt=0.1, name="runs")()
 
         self.assertEqual(self.kp(body, "SUM(runs.quality[-1])"), self.kp(plain, "SUM(runs.quality[-1])"))
         self.assertEqual(self.kp(body, "runs.quality[-1]"), self.kp(plain, "runs.quality[-1]"))
 
     def test_the_runs_that_put_back_are_named_apart_from_one_that_kept(self):
         def body(s):
-            s.simulate(site=Site(g=1.5), endtime=0.5, dt=0.1, name="look")()
-            s.simulate(endtime=0.5, dt=0.1, revert=False, name="runs")()
+            s.simulate(site=Site(g=1.5), duration=0.5, dt=0.1, name="look")()
+            s.simulate(duration=0.5, dt=0.1, revert=False, name="runs")()
 
         text = self.refused(body)
         self.assertIn("its runs (look) marched J and put it back", text)
@@ -648,10 +641,10 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
         # (followed: each run's own value, as each alone gives it; look puts back, so runs starts
         # where the step started)
         def look(s):
-            s.simulate(site=Site(g=1.5), endtime=0.5, dt=0.1, name="look")()
+            s.simulate(site=Site(g=1.5), duration=0.5, dt=0.1, name="look")()
 
         def kept(s):
-            s.simulate(endtime=0.5, dt=0.1, revert=False, name="runs")()
+            s.simulate(duration=0.5, dt=0.1, revert=False, name="runs")()
 
         self.assertEqual(self.kp(body, "look.quality[-1]"), self.kp(look, "look.quality[-1]"))
         self.assertEqual(self.kp(body, "runs.quality[-1]"), self.kp(kept, "runs.quality[-1]"))
@@ -663,7 +656,7 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
             with self.assertRaises(IllegalArgument, msg=value) as said:
                 with t.solve(vars="q", obj=f"({value} - 0.5)**2") as proc:
                     while proc.next():
-                        t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                        t.simulate(duration=1.0, dt=0.25, name="runs")()
             self.assertIn(f"runs.{value}", str(said.exception), value)
             self.assertTrue(clean())
 
@@ -673,7 +666,7 @@ class TestTheTransientRefusalNamesWhatWorks(unittest.TestCase):
             with s.eval(name="inner") as inner:
                 while inner.next():
                     for name, site in zip(("run_a", "run_b"), sites()):
-                        s.simulate(site=site, endtime=0.5, dt=0.1, name=name)()
+                        s.simulate(site=site, duration=0.5, dt=0.1, name=name)()
 
         text = self.refused(body, obj="SUM(inner.quality)")
         self.assertIn("SUM(run_*.quality[-1])", text)
@@ -695,7 +688,7 @@ class TestThroughANestedName(unittest.TestCase):
                     while proc.next():
                         with t.eval(name="inner") as inner:
                             while inner.next():
-                                t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                                t.simulate(duration=1.0, dt=0.25, name="runs")()
             self.assertIn(f"runs.{value}[-1]", str(said.exception), value)
             self.assertEqual(t.q, 1.0)
             self.assertTrue(clean())
@@ -705,7 +698,7 @@ class TestThroughANestedName(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             with t.solve(vars="q", obj="(SUM(inner.copy_post) - 0.5)**2") as pb:
                 with pb.eval(name="inner") as inner:
-                    inner.simulate(endtime=1.0, dt=0.25, name="runs")
+                    inner.simulate(duration=1.0, dt=0.25, name="runs")
         self.assertIn("runs.copy_post[-1]", str(said.exception))
         self.assertTrue(clean())
 
@@ -715,7 +708,7 @@ class TestThroughANestedName(unittest.TestCase):
             while proc.next():
                 with t.eval(name="inner") as inner:
                     while inner.next():
-                        t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                        t.simulate(duration=1.0, dt=0.25, name="runs")()
         self.assertAlmostEqual(t.q, 0.5 / H0, places=4)
         self.assertTrue(clean())
 
@@ -780,7 +773,7 @@ def solve_plant(p, obj, depth, runs):
         with p.eval(name="inner") as e:
             while e.next():
                 for slot in runs:
-                    getattr(p, slot).simulate(endtime=1.0, dt=0.1, name="runs" if runs == ("a",) else f"runs_{slot}")()
+                    getattr(p, slot).simulate(duration=1.0, dt=0.1, name="runs" if runs == ("a",) else f"runs_{slot}")()
 
     with p.solve(vars="k", obj=obj) as proc:
         while proc.next():
@@ -798,7 +791,7 @@ class Stepper(Basin):
 
     @Solver.procedure(mode="each", combos="leg")
     def leg(self):
-        return self.simulate(time=0.1, dt=0.05, revert=False, name="leg")
+        return self.simulate(duration=0.1, dt=0.05, revert=False, name="leg")
 
 
 @forge
@@ -822,21 +815,21 @@ class TestAKeptRunInsideAMarch(unittest.TestCase):
     def test_a_kept_simulate_of_the_marchs_own_system_is_refused_in_every_form(self):
         def body(b, sim):
             while sim.next():
-                b.simulate(time=0.1, dt=0.05, revert=False, name="leg")()
+                b.simulate(duration=0.1, dt=0.05, revert=False, name="leg")()
 
         def laid(b, sim):
-            sim.simulate(time=0.1, dt=0.05, revert=False, name="leg")
+            sim.simulate(duration=0.1, dt=0.05, revert=False, name="leg")
 
         def stopped(b, sim):
             while sim.next():
-                with b.simulate(time=0.1, dt=0.05, name="leg") as leg:
+                with b.simulate(duration=0.1, dt=0.05, name="leg") as leg:
                     while leg.next():
                         leg.stop(revert=False)
 
         for form in (body, laid, stopped):
             b = Basin()
             with self.assertRaises(IllegalArgument, msg=form.__name__) as said:
-                with b.simulate(endtime=1.0, dt=0.25) as sim:
+                with b.simulate(duration=1.0, dt=0.25) as sim:
                     form(b, sim)
             text = str(said.exception)
             for what in ("two clocks", "write it in the loop body (system.", "revert=False)()", "after the with block"):
@@ -845,38 +838,35 @@ class TestAKeptRunInsideAMarch(unittest.TestCase):
             self.assertTrue(clean())
         b = Stepper()
         with self.assertRaises(IllegalArgument) as said:
-            b.simulate(endtime=1.0, dt=0.25, combos="leg")()
+            b.simulate(duration=1.0, dt=0.25, combos="leg")()
         self.assertIn("two clocks", str(said.exception))
         self.assertTrue(clean())
 
     def test_a_run_that_puts_back_or_of_another_system_runs_in_a_march(self):
         b, other = Basin(), Basin()
-        with b.simulate(endtime=1.0, dt=0.25) as sim:
+        with b.simulate(duration=1.0, dt=0.25) as sim:
             while sim.next():
-                b.simulate(time=0.1, dt=0.05, name="look")()  # (a look ahead: put back)
-                other.simulate(time=0.1, dt=0.05, revert=False, name="leg")()  # (its own clock)
+                b.simulate(duration=0.1, dt=0.05, name="look")()  # (a look ahead: put back)
+                other.simulate(duration=0.1, dt=0.05, revert=False, name="leg")()  # (its own clock)
         self.assertAlmostEqual(sim.result.dataframe["h"].iloc[-1], 1 - math.exp(-1.0), places=5)
         self.assertAlmostEqual(other.time, 0.5, places=12)  # (five output times, 0.1 s each)
         self.assertTrue(clean())
 
-    def test_a_carried_sweep_in_a_march_chains_its_legs_from_where_each_ended(self):
-        # (carry=True: each leg starts at the time and the state the one before ended at, as outside a
-        # march; the sweep puts its run back, so the march's rows are its own: h = sin t)
+    def test_a_sweep_in_a_march_starts_each_leg_where_the_march_is(self):
+        # (each leg starts at the time and the state the march is at, as outside a march; the sweep
+        # puts its run back, so the march's rows are its own: h = sin t)
         def legs(r):
             return [(c.dataframe["time"].iloc[0], c.dataframe["time"].iloc[-1], c.dataframe["h"].iloc[-1]) for c in r.cases]
 
         c = Swing()
-        alone = legs(c.simulate(time=0.1, dt=0.05, w=[1.0, 1.0], carry=True, name="look")())
-        np.testing.assert_allclose(alone, [(0.0, 0.1, math.sin(0.1)), (0.1, 0.2, math.sin(0.2))], atol=1e-6)
+        alone = legs(c.simulate(duration=0.1, dt=0.05, w=[1.0, 1.0], name="look")())
+        np.testing.assert_allclose(alone, [(0.0, 0.1, math.sin(0.1)), (0.0, 0.1, math.sin(0.1))], atol=1e-6)
         seen = []
-        with c.simulate(endtime=0.5, dt=0.25, name="sim") as sim:
+        with c.simulate(duration=0.5, dt=0.25, name="sim") as sim:
             while sim.next():
                 t, h = c.time, c.h
-                r = c.simulate(time=0.1, dt=0.05, w=[1.0, 1.0], carry=True, name="look")()
-                want = [
-                    (t, t + 0.1, h + math.sin(t + 0.1) - math.sin(t)),
-                    (t + 0.1, t + 0.2, h + math.sin(t + 0.2) - math.sin(t)),
-                ]
+                r = c.simulate(duration=0.1, dt=0.05, w=[1.0, 1.0], name="look")()
+                want = [(t, t + 0.1, h + math.sin(t + 0.1) - math.sin(t))] * 2
                 seen.append((legs(r), want))
                 self.assertEqual((c.time, c.h), (t, h))  # (put back: the march's state and clock)
         for got, want in seen:
@@ -890,10 +880,10 @@ class TestAKeptRunInsideAMarch(unittest.TestCase):
         # write in the loop body or by an eval that keeps it)
         b = Basin()
         looks = []
-        with b.simulate(endtime=1.0, dt=0.25) as sim:
+        with b.simulate(duration=1.0, dt=0.25) as sim:
             while sim.next():
                 h = b.h
-                look = b.simulate(time=0.1, dt=0.05, q=2.0, name="look")()
+                look = b.simulate(duration=0.1, dt=0.05, q=2.0, name="look")()
                 looks.append((look.dataframe["h"].iloc[-1], 2.0 + (h - 2.0) * math.exp(-0.1)))
                 self.assertEqual((b.q, b.h), (1.0, h))
         np.testing.assert_allclose(*zip(*looks), atol=1e-6)
@@ -904,7 +894,7 @@ class TestAKeptRunInsideAMarch(unittest.TestCase):
         want = [2.0 * (1 - math.exp(-t)) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
         for write in (lambda b: setattr(b, "q", 2.0), lambda b: b.eval(q=2.0, revert=False)()):
             b = Basin()
-            with b.simulate(endtime=1.0, dt=0.25) as sim:
+            with b.simulate(duration=1.0, dt=0.25) as sim:
                 while sim.next():
                     write(b)
             np.testing.assert_allclose(sim.result.dataframe["h"].to_numpy(), want, atol=1e-6)
@@ -932,7 +922,7 @@ def mid_inner_runs(t, mid_verb="eval"):
         while mid.next():
             with t.eval(name="inner") as inner:
                 while inner.next():
-                    t.simulate(endtime=1.0, dt=0.25, name="runs")()
+                    t.simulate(duration=1.0, dt=0.25, name="runs")()
 
 
 class TestAtEveryDepth(unittest.TestCase):
@@ -982,7 +972,7 @@ class TestAtEveryDepth(unittest.TestCase):
         def laid(t, proc):
             with proc.eval(name="mid") as mid:
                 with mid.eval(name="inner") as inner:
-                    inner.simulate(endtime=1.0, dt=0.25, name="runs")
+                    inner.simulate(duration=1.0, dt=0.25, name="runs")
 
         for obj in ("(SUM(inner.h) - 0.5)**2", "(SUM(inner.copy_post) - 0.5)**2"):
             self.assertIn("SUM(runs.", self.refused(obj, laid), obj)
@@ -997,7 +987,7 @@ class TestAtEveryDepth(unittest.TestCase):
         def laid(t, proc):
             with proc.eval(name="mid") as mid:
                 with mid.eval(name="inner") as inner:
-                    inner.simulate(endtime=1.0, dt=0.25, name="runs")
+                    inner.simulate(duration=1.0, dt=0.25, name="runs")
 
         for body in (loop, laid):
             text = self.refused("(SUM(mid.h) - 0.5)**2", body)
@@ -1015,7 +1005,7 @@ class TestAtEveryDepth(unittest.TestCase):
         with laid.solve(**kw) as proc:
             with proc.eval(name="mid") as mid:
                 with mid.eval(name="inner") as inner:
-                    inner.simulate(endtime=1.0, dt=0.25, name="runs")
+                    inner.simulate(duration=1.0, dt=0.25, name="runs")
         self.assertAlmostEqual(t.q, 0.5 / H0, places=5)
         self.assertEqual(laid.q, t.q)
         self.assertTrue(clean())
@@ -1029,7 +1019,7 @@ class TestAnUnfollowableFeeder(unittest.TestCase):
         s = system(site=Site())
         with s.solve(vars="kp", obj=obj, config={"options": {"maxiter": 2}}) as proc:
             while proc.next():
-                s.simulate(endtime=0.5, dt=0.1, name="runs")()
+                s.simulate(duration=0.5, dt=0.1, name="runs")()
         self.assertTrue(clean())
         return proc.result.cases[-1].output
 

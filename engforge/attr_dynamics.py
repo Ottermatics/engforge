@@ -102,10 +102,16 @@ class Integrator(ATTR_BASE):
 
     @classmethod
     def add_var_constraint(cls, value, kind="min", **kwargs):
-        """adds a `type` constraint to the solver. If value is numeric it is used as a bound with `scipy` optimize.
+        """a limit of the integrated state: a march holds the state within its limits. Its rate is 0
+        where the state is at or past its min and the rate is negative, or at or past its max and the
+        rate is positive, and the state is written into its field within them
+        (`problem.drivers.integral_rate`). A problem takes a limit by its combos and `active` as it
+        takes an unknown's bounds (`problem.compiled._taken_bound`).
 
-        :param type: str, must be either min or max with var value comparison, or with a function additionally eq,ineq (same as max(0)) can be used
-        :value: either a numeric (int,float), or a function, f(system)
+        :param value: a number, or a function of the integrator's system, f(system)
+        :param kind: "min" or "max"
+        :param combos: the limit's combos (with "default" and "lim"); ``active=False``: taken only
+            where ``combos=`` names it
         """
         assert cls is not Integrator, f"must set constraint on an integrator declaration"
         # assert not cls.constraint_exists(type=kind,var=var), f"constraint already exists!"

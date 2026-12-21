@@ -366,8 +366,9 @@ class TestProcedureModes(unittest.TestCase):
 
     def test_a_post_procedure_in_a_sweep(self):
         s = Staged()
-        s.eval(x=[1.0, 2.0, 3.0], revert=False)()
-        self.assertEqual(s.post_runs, 3)
+        res = s.eval(x=[1.0, 2.0, 3.0], revert=False)()
+        self.assertEqual(res.dataframe["post_runs"].tolist(), [1, 1, 1])  # (each point from the start)
+        self.assertEqual(s.post_runs, 1)
 
     def test_both_runs_in_both_phases(self):
         CALLS.clear()
@@ -378,7 +379,7 @@ class TestProcedureModes(unittest.TestCase):
 
     def test_a_post_procedure_ends_every_rate_evaluation_of_a_transient(self):
         s = Leaky()
-        res = s.simulate(dt=0.1, endtime=0.5, revert=False)()
+        res = s.simulate(dt=0.1, duration=0.5, revert=False)()
         df = res.dataframe
         # a row is the state at the end of its rate evaluation: the post procedure saw it
         self.assertEqual(df["mark"].tolist(), df["h"].tolist())

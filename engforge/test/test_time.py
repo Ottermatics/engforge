@@ -50,8 +50,8 @@ class TestKeptLegsInACandidate(unittest.TestCase):
                 entries = configuration.scope_open(pb)
                 try:
                     b.q = q
-                    b.simulate(dt=0.1, endtime=0.5, revert=False)()
-                    b.simulate(dt=0.1, endtime=1.0, revert=False)()
+                    b.simulate(dt=0.1, duration=0.5, revert=False)()
+                    b.simulate(dt=0.1, duration=0.5, revert=False)()
                     ends.append((b.time, b.h))
                 finally:
                     configuration.scope_close(entries, revert=True)
@@ -63,14 +63,14 @@ class TestKeptLegsInACandidate(unittest.TestCase):
 
 class TestOutputTimes(unittest.TestCase):
     def test_one_row_per_output_time(self):
-        res = Basin().simulate(dt=0.1, endtime=1.0)()
+        res = Basin().simulate(dt=0.1, duration=1.0)()
         times = res.dataframe["time"].tolist()
         expected = np.minimum(0.1 * np.arange(11), 1.0).tolist()
         self.assertEqual(times, expected)  # 11 rows, at exactly those times (today 512 rows)
 
     def test_the_states_at_the_output_times_are_scipy_s(self):
         b = Basin(q=2.0, k=3.0)
-        h = b.simulate(dt=0.1, endtime=1.0)().dataframe["h"].to_numpy()
+        h = b.simulate(dt=0.1, duration=1.0)().dataframe["h"].to_numpy()
         t_eval = np.minimum(0.1 * np.arange(11), 1.0)
         ref = solve_ivp(lambda t, y: 2.0 - 3.0 * y, [0.0, 1.0], [0.0], t_eval=t_eval, max_step=0.01)
         np.testing.assert_array_equal(h, ref.y[0])  # bit for bit
@@ -78,12 +78,12 @@ class TestOutputTimes(unittest.TestCase):
     def test_an_output_spacing_above_the_step_bound_is_kept(self):
         # dt is the output spacing; max_step_dt bounds the integrator's step (today dt was clamped
         # to it, so dt=0.2 recorded every 0.01)
-        res = Basin().simulate(dt=0.2, endtime=1.0)()
+        res = Basin().simulate(dt=0.2, duration=1.0)()
         self.assertEqual(len(res.dataframe), 6)
 
     def test_the_system_is_left_at_the_end_time(self):
         b = Basin()
-        b.simulate(dt=0.1, endtime=1.0, revert=False)()
+        b.simulate(dt=0.1, duration=1.0, revert=False)()
         self.assertEqual(b.time, 1.0)
         self.assertAlmostEqual(b.h, 1 - math.exp(-1.0), places=6)
 
@@ -91,32 +91,30 @@ class TestOutputTimes(unittest.TestCase):
 class TestKeptTime(unittest.TestCase):
     def test_a_duration_marches_from_the_clock(self):
         b = Basin()
-        b.simulate(dt=0.1, time=0.5, revert=False)()
-        b.simulate(dt=0.1, time=0.5, revert=False)()
+        b.simulate(dt=0.1, duration=0.5, revert=False)()
+        b.simulate(dt=0.1, duration=0.5, revert=False)()
         self.assertEqual(b.time, 1.0)
         self.assertAlmostEqual(b.h, 1 - math.exp(-1.0), places=6)
-        with self.assertRaises(IllegalArgument):
-            b.simulate(dt=0.1, time=0.5, endtime=2.0)()  # one or the other
 
     def test_a_held_system_reads_the_time_its_holder_left_it_at(self):
         # today a held system read 0 after its holder's kept transient
         s = Shelf(basin=Basin())
-        s.simulate(dt=0.1, endtime=1.0, revert=False)()
+        s.simulate(dt=0.1, duration=1.0, revert=False)()
         self.assertEqual((s.time, s.basin.time), (1.0, 1.0))
-        res = s.basin.simulate(dt=0.1, endtime=2.0)()  # it goes on from there
+        res = s.basin.simulate(dt=0.1, duration=1.0)()  # it goes on from there
         self.assertEqual(res.dataframe["time"].iloc[0], 1.0)
 
-    def test_a_carrying_sweep_goes_on_from_the_time_each_point_ended(self):
+    def test_a_sweep_starts_each_point_at_the_time_the_problem_started(self):
         b = Basin()
-        res = b.simulate(dt=0.1, time=1.0, q=[1.0, 1.0], carry=True)()
-        self.assertEqual([c.dataframe["time"].iloc[0] for c in res.cases], [0.0, 1.0])
-        self.assertAlmostEqual(res.cases[1].dataframe["h"].iloc[-1], 1 - math.exp(-2.0), places=6)
+        res = b.simulate(dt=0.1, duration=1.0, q=[1.0, 1.0])()
+        self.assertEqual([c.dataframe["time"].iloc[0] for c in res.cases], [0.0, 0.0])
+        self.assertAlmostEqual(res.cases[1].dataframe["h"].iloc[-1], 1 - math.exp(-1.0), places=6)
         self.assertEqual((b.h, b.time), (0.0, 0))  # the sweep put everything back
 
     def test_a_block_that_puts_back_puts_the_time_back(self):
         s = Shelf(basin=Basin())
         with Scope(s, {}):
-            s.simulate(dt=0.1, endtime=1.0, revert=False)()
+            s.simulate(dt=0.1, duration=1.0, revert=False)()
             self.assertEqual(s.basin.time, 1.0)
         self.assertEqual((s.time, s.basin.time, s.basin.h), (0, 0, 0.0))
 
@@ -124,7 +122,7 @@ class TestKeptTime(unittest.TestCase):
         s = Shelf(basin=Basin())
         with Scope(s, {}, revert=False):
             with Scope(s, {}, revert=False):
-                s.simulate(dt=0.1, endtime=1.0, revert=False)()
+                s.simulate(dt=0.1, duration=1.0, revert=False)()
         self.assertEqual((s.time, s.basin.time), (1.0, 1.0))
 
 
@@ -138,7 +136,7 @@ class PreRig(System):
 
     @Solver.procedure
     def leg(self):
-        self.basin.simulate(dt=0.1, time=0.5, revert=False)()
+        self.basin.simulate(dt=0.1, duration=0.5, revert=False)()
         self.seen = self.basin.h
 
 
@@ -165,8 +163,8 @@ class Decay(System):
     @Solver.procedure(combos="fit")
     def two_legs(self):
         self.h = self.h0
-        self.simulate(dt=0.1, time=0.5, revert=False)()
-        self.simulate(dt=0.1, time=0.5, revert=False)()
+        self.simulate(dt=0.1, duration=0.5, revert=False)()
+        self.simulate(dt=0.1, duration=0.5, revert=False)()
         self.h_end = self.h
 
 
@@ -216,9 +214,9 @@ class TestSetTime(unittest.TestCase):
         b = Basin()
         with Scope(b, {}) as pb:
             pb.set_time(5.0, 0.1)
-            first = b.simulate(dt=0.1, endtime=5.5, revert=False)().dataframe["time"].iloc[0]
+            first = b.simulate(dt=0.1, duration=0.5, revert=False)().dataframe["time"].iloc[0]
             self.assertEqual((first, b.time), (5.0, 5.5))
-            second = b.simulate(dt=0.1, endtime=6.0, revert=False)().dataframe["time"].iloc[0]
+            second = b.simulate(dt=0.1, duration=0.5, revert=False)().dataframe["time"].iloc[0]
             self.assertEqual((second, b.time), (5.5, 6.0))
             self.assertAlmostEqual(b.h, 1 - math.exp(-1.0), places=6)
         self.assertEqual((b.h, b.time), (0.0, 0))
@@ -233,7 +231,7 @@ class TestSetTime(unittest.TestCase):
             with Scope(b, {}, revert=False):
                 pass
             self.assertEqual(b.time, 5.0)
-            res = b.simulate(dt=0.1, time=0.5)()
+            res = b.simulate(dt=0.1, duration=0.5)()
             self.assertEqual(res.dataframe["time"].iloc[0], 5.0)
 
 
@@ -241,28 +239,22 @@ class TestFailedMarch(unittest.TestCase):
     def test_a_failed_march_that_keeps_its_state_keeps_its_time(self):
         # the second review: the state of the failure was kept and the time stayed at the start
         b = Breaks()
-        b.simulate(dt=0.1, time=1.0, revert=False, exit_on_failure=False, fail_revert=False)()
+        b.simulate(dt=0.1, duration=1.0, revert=False, on_fail="keep")()
         self.assertGreater(b.time, 0.45)
         self.assertLess(b.time, 0.6)
         self.assertAlmostEqual(b.h, 1 - math.exp(-b.time), places=3)
 
     def test_a_failed_march_that_puts_back_puts_the_time_back(self):
         b = Breaks()
-        b.simulate(dt=0.1, time=1.0, revert=False, exit_on_failure=False)()
+        b.simulate(dt=0.1, duration=1.0, revert=False, on_fail="skip")()
         self.assertEqual((b.h, b.time), (0.0, 0))
 
 
 class TestMarchMessages(unittest.TestCase):
-    def test_a_carried_sweep_with_an_end_time_is_told_to_give_a_duration(self):
-        with self.assertRaises(IllegalArgument) as ctx:
-            Basin().simulate(dt=0.1, endtime=1.0, q=[1.0, 1.0], carry=True)()
-        self.assertIn("time=", str(ctx.exception))
-        self.assertIn("carr", str(ctx.exception))
-
     def test_a_duration_that_is_not_positive_is_named(self):
         for span in (0.0, -0.5):
             with self.assertRaises(IllegalArgument) as ctx:
-                Basin().simulate(dt=0.1, time=span)()
+                Basin().simulate(dt=0.1, duration=span)()
             self.assertIn("duration", str(ctx.exception))
 
 
@@ -272,7 +264,7 @@ class TestTimeAsAField(unittest.TestCase):
     def test_a_block_open_when_an_outer_log_is_put_back_learns_the_time_too(self):
         b = Basin()
         with Scope(b, {}, revert=False):
-            b.simulate(dt=0.1, time=0.5, revert=False)()
+            b.simulate(dt=0.1, duration=0.5, revert=False)()
             kept = (b.time, b.h)
             with Scope(b, {}) as px:
                 px.revert_to_start()  # the outer's log put back while the inner's is open
@@ -287,7 +279,7 @@ class TestTimeAsAField(unittest.TestCase):
 
     def test_a_row_outside_a_march_records_the_time_the_system_reads(self):
         b = Basin()
-        with Scope(b, {"dxdt": True}) as pb:
+        with Scope(b, {}, integrate=True) as pb:
             pb.set_time(5.0, 0.1)
             with Scope(b, {}) as sub:
                 sub.set_time(7.0, 0.1)
@@ -297,11 +289,11 @@ class TestTimeAsAField(unittest.TestCase):
 
     def test_a_step_or_a_duration_that_cannot_march_is_named(self):
         for kw, word in (
-            (dict(dt=0.0, time=1.0), "dt"),
-            (dict(dt=-0.1, time=1.0), "dt"),
-            (dict(dt=float("nan"), time=1.0), "dt"),
-            (dict(dt=0.1, time=float("inf")), "duration"),
-            (dict(dt=0.1, endtime=float("inf")), "endtime"),
+            (dict(dt=0.0, duration=1.0), "dt"),
+            (dict(dt=-0.1, duration=1.0), "dt"),
+            (dict(dt=float("nan"), duration=1.0), "dt"),
+            (dict(dt=0.1, duration=float("inf")), "duration"),
+            (dict(dt=0.1, duration=0.0), "duration"),
         ):
             with self.assertRaises(IllegalArgument, msg=str(kw)) as ctx:
                 Basin().simulate(**kw)()

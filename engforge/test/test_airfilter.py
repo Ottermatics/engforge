@@ -25,7 +25,7 @@ class TestFilterSystem(unittest.TestCase):
 
     def test_a_throttle_sweep_records_a_row_per_point(self):
         N = 10
-        df = self.af.solve(throttle=np.linspace(0, 1, N), combos="*", slv_vars="*", revert=True)().dataframe
+        df = self.af.solve(throttle=np.linspace(0, 1, N), combos="*", revert=True)().dataframe
 
         self.assertEqual(df.shape[0], N)
         self.assertEqual(df["throttle"].tolist(), np.linspace(0, 1, N).tolist())

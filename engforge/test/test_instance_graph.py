@@ -363,7 +363,7 @@ class TestProblems(unittest.TestCase):
         s = Solved()
         s.eval()()
         s.solve()()
-        s.simulate(dt=0.1, endtime=0.3)()
+        s.simulate(dt=0.1, duration=0.3)()
         with self.assertRaises(Exception):
             s.eval(nonsense=1.0)()
         self.assertEqual(graph.open_problems, [])

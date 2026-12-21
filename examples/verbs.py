@@ -3,13 +3,13 @@
 A cup of coffee cools toward the room: dtemp/dt = -k (temp - room), so
 temp(t) = room + (temp0 - room) exp(-k t). Every number below is checked against that closed form.
 
-    verb       at each point                              between points   after the verb
-    eval       inputs, signals, procedures, a row         carries          put back
-    solve      inputs, solve the unknowns, a row          carries          the answer stays
-    search     as solve, global over the unknowns' bounds carries          the answer stays
-    simulate   one transient                              same start       put back (and the clock)
+    verb       at each point                              each point starts      after the verb
+    eval       inputs, signals, procedures, a row         from the start         put back
+    solve      inputs, solve the unknowns, a row          its guess: last answer the answer stays
+    search     as solve, global over the unknowns' bounds its guess: last answer the answer stays
+    simulate   one transient                              from the start         put back (and the clock)
 
-`revert=` changes what stays after the verb and `carry=` where each point starts. A verb called from
+`revert=` changes what stays after the verb; `after=` starts a problem from the end of another. A verb called from
 a procedure is a nested problem: the kitchen below finds the room temperature from two thermometer
 readings, fitting the cup's k to the first reading at every room temperature it tries.
 """
@@ -116,7 +116,7 @@ if __name__ == "__main__":
     res = other.solve(combos="fit", revert=True)()
     assert close(res.dataframe["k"].iloc[-1], k_fit, 1e-6) and other.k == 0.3
 
-    print("a sweep: each point warm-starts from the last answer (carry=True)")
+    print("a sweep: each point's solve starts from the last answer")
     sweep = Cup()
     res = sweep.solve(combos="fit", temp_read=[70.0, 60.0, 50.0])()
     for read, k in zip(res.dataframe["temp_read"], res.dataframe["k"]):
@@ -131,14 +131,14 @@ if __name__ == "__main__":
     assert close(far.k, k_fit, 1e-4)
 
     print("simulate: march 10 minutes; the cup is put back, fields and clock")
-    res = cup.simulate(dt=0.01, endtime=10.0)()
+    res = cup.simulate(dt=0.01, duration=10.0)()
     temp10 = 20.0 + 70.0 * math.exp(-10.0 * k_fit)
     print(f"  temp(10) = {res.dataframe['temp'].iloc[-1]:.4f} C   closed form {temp10:.4f}")
     assert close(res.dataframe["temp"].iloc[-1], temp10, 1e-4)
     assert cup.temp == 90.0 and cup.time == 0
 
-    print("simulate over two rooms: each transient starts from the same cup (carry=False)")
-    res = cup.simulate(dt=0.01, endtime=10.0, room=[15.0, 25.0])()
+    print("simulate over two rooms: each transient starts from the same cup")
+    res = cup.simulate(dt=0.01, duration=10.0, room=[15.0, 25.0])()
     for case in res.cases:
         room, df = case.inputs["room"], case.dataframe
         assert df["temp"].iloc[0] == 90.0
@@ -146,9 +146,9 @@ if __name__ == "__main__":
         print(f"  room {room:.0f} C: 90.0 -> {df['temp'].iloc[-1]:.4f} C")
 
     print("simulate(revert=False): keep the state and the clock, then continue")
-    cup.simulate(dt=0.01, endtime=5.0, revert=False)()
+    cup.simulate(dt=0.01, duration=5.0, revert=False)()
     assert close(cup.temp, 70.0, 1e-4) and cup.time == 5.0
-    cup.simulate(dt=0.01, endtime=10.0, revert=False)()
+    cup.simulate(dt=0.01, duration=5.0, revert=False)()
     print(f"  t = {cup.time:.0f} min, temp = {cup.temp:.4f} C")
     assert close(cup.temp, temp10, 1e-4) and cup.time == 10.0
 

@@ -8,6 +8,7 @@ the points of the problem."""
 
 import collections
 import math
+import numbers
 from collections.abc import Mapping
 import threading
 
@@ -59,15 +60,21 @@ _STEPPER_OPTS = frozenset(
 )
 
 
+#: ``integrator="adaptive"``: RK45 stepping by its tolerances, each step at most 0.1
+ADAPTIVE = {"max_step": 0.1, "rtol": 1e-6, "atol": 1e-9}
+
+
 def resolve_integrator(integrator=None):
     """the scipy stepper class and the extra stepper options for a march. `integrator` is None
-    (RK45, the default), a method name, or a dict ``{"method": ..., "rtol": ..., "atol": ...,
-    "max_step": ...}``. Raises `IllegalArgument` on an unknown method, so `simulate` can reject it
+    (RK45, each step at most `MAX_STEP_DT`), ``"adaptive"`` (`ADAPTIVE`), a method name, or a dict
+    ``{"method": ..., "rtol": ..., "atol": ..., "max_step": ...}``. Raises `IllegalArgument` on an unknown method, so `simulate` can reject it
     when the problem is built rather than at the first step of the march."""
     opts = {}
     method = "RK45"
     if integrator is None:
         method = "RK45"
+    elif integrator == "adaptive":
+        opts = dict(ADAPTIVE)
     elif isinstance(integrator, str):
         method = integrator
     elif isinstance(integrator, Mapping):
@@ -96,7 +103,9 @@ def resolve_integrator(integrator=None):
 min_opt = {"finite_diff_rel_step": 0.25, "maxiter": 10000}
 
 
-min_kw_dflt = {
+#: the optimizer's settings of the solves a transient makes at its rates (``run_solver=True``),
+#: before the problem's ``config=``
+STEP_SOLVE_DEFAULTS = {
     "tol": 1e-10,
     "method": "SLSQP",
     "jac": "cs",
@@ -162,17 +171,45 @@ def is_nested() -> bool:
 MAX_STEP_DT = 0.01
 
 
-def integrate(run, endtime=None, dt=None, time=None, integrator=None):
-    """march the problem's states from the time its system reads (`graph.clock`: the transient
-    marching it, else where the last transient that kept it left it) to `endtime`, or for
-    `time`. The engine steps scipy's RK45 (a step is at most `MAX_STEP_DT`, unless the integrator
-    is given its own ``max_step``) and records one row at each output time: every `dt` from the
-    start, and the end time. An output time is a step of the transient (`_step`); a step that
-    changes a field (its step code, a child, the loop body), and a post phase that changes a field
-    the rates read (`_record_at`), restart the stepper from the state the output time leaves. A rate
-    evaluation records nothing. The system is left at the end time, and the end time is kept for
-    what the transient marched (`graph.keep_time`): the problem around the march keeps it or puts it
-    back with the fields. A carried run's later transient starts where the one before it ended.
+def check_march(args):
+    """a simulate's ``dt``, ``duration`` and ``integrator`` (`args`), refused when the problem is
+    built: the duration is a positive, finite time; dt one positive time or None; the stepper one
+    `resolve_integrator` knows"""
+    dt, duration = args.get("dt"), args.get("duration")
+    if duration is None:
+        raise IllegalArgument(
+            "simulate takes the duration of its march: simulate(dt, duration) or "
+            "simulate(dt=..., duration=...)"
+        )
+    if isinstance(duration, bool) or not isinstance(duration, numbers.Real) or not (duration > 0 and math.isfinite(duration)):
+        raise IllegalArgument(
+            f"duration={duration!r}: the duration is one positive, finite time: a transient runs forward"
+        )
+    if dt is not None and (isinstance(dt, bool) or not isinstance(dt, numbers.Real) or not (dt > 0 and math.isfinite(dt))):
+        raise IllegalArgument(
+            f"dt={dt!r}: dt is one positive time, the spacing of the output times (inputs sweep as "
+            f"lists; a sweep of spacings is one simulate each: for dt in (...): "
+            f"system.simulate(dt, duration)())"
+        )
+    resolve_integrator(args.get("integrator"))
+
+
+def integrate(run, duration=None, dt=None, integrator=None):
+    """march the problem's states for `duration` from the time its system reads (`graph.clock`: the
+    transient marching it, else where the last transient that kept it left it, else where the
+    problem it starts after ended). The engine steps scipy's RK45 (a step is at most `MAX_STEP_DT`,
+    unless the integrator is given its own ``max_step``) and records one row at each output time:
+    every `dt` from the start, and the end time. An output time is a step of the transient
+    (`_step`); a step that changes a field (its step code, a child, the loop body), and a post phase
+    that changes a field the rates read (`_record_at`), restart the stepper from the state the
+    output time leaves. A rate evaluation records nothing. The system is left at the end time, and
+    the end time is kept for what the transient marched (`graph.keep_time`): the problem around the
+    march keeps it or puts it back with the fields.
+
+    The stepper stops at each time of a table the problem's signals and integrators read (`_stops`:
+    a `trace.Trace` a point gives) and goes on from there with a new one (`_bound`), so a step never
+    spans a corner or a jump of a table; `Scope._segment` is the time the stepper started from. A
+    state an integrator limits is held within its limits (`_at_time`, `integral_rate`).
 
     :param dt: the output spacing, handed to the rate hooks too; None: the duration over
         `OUTPUT_INTERVALS` (100)
@@ -213,31 +250,17 @@ def integrate(run, endtime=None, dt=None, time=None, integrator=None):
     X0 = np.array([v.value(v.comp, sesh) for v in intl_refs.values()], dtype=float)
     sesh.plan._state_layout = Layout(intl_refs)  # the integrator's state vector
 
-    # the clock: that of a transient marching the system, else the time it was left at. A carried
-    # sweep's later transient goes on from the time the one before it ended at (`graph.keep_time`),
-    # inside a march too, where the system otherwise reads the march's clock at its output time
+    # the clock: that of a transient marching the system, else the time it was left at
     start = float(graph.time(system))
-    legs = sesh.__dict__.get("_legs", 0)
-    if legs and sesh._problem is not None and sesh._problem._carry:
-        start = float(graph.times.get(graph.uid(system), start))
     if dt is not None and not (dt > 0 and math.isfinite(dt)):
         raise IllegalArgument(f"dt={dt}: the output spacing is a positive, finite time")
-    if endtime is None and not (float(time) > 0 and math.isfinite(float(time))):
+    if not (float(duration) > 0 and math.isfinite(float(duration))):
         raise IllegalArgument(
-            f"the duration time={time} is not a positive, finite time: a transient runs forward"
+            f"the duration duration={duration} is not a positive, finite time: a transient runs forward"
         )
-    if endtime is not None and not math.isfinite(float(endtime)):
-        raise IllegalArgument(f"endtime {endtime} is not finite")
-    end = float(endtime) if endtime is not None else start + float(time)
-    if not end > start:
-        raise IllegalArgument(
-            f"endtime {end} is not after the time the system reads, {start}: a transient runs "
-            f"forward from there, and a simulate that keeps (revert=False) or the next transient "
-            f"of a carried sweep (carry=True) starts where the last one ended; give a duration "
-            f"(time=) to march on from there"
-        )
+    end = start + float(duration)
     if dt is None:  # no output spacing given: the duration in equal intervals
-        dt = (end - start if endtime is not None else float(time)) / OUTPUT_INTERVALS
+        dt = float(duration) / OUTPUT_INTERVALS
     outputs = output_times(start, end, dt)
     sesh._time = sesh._last_time = sesh._march_start = start
     sesh._dt = 0
@@ -246,6 +269,7 @@ def integrate(run, endtime=None, dt=None, time=None, integrator=None):
     # get the probelem variables
     Xss = sesh.plan.problem_opt_vars
     Yobj = sesh.final_objectives
+    stops = _stops(sesh, start, end)  # (each a stepper's end)
 
     sesh._tr_changes = configuration.scope_open(sesh)
     reached, done = start, 0
@@ -253,7 +277,9 @@ def integrate(run, endtime=None, dt=None, time=None, integrator=None):
     built = sesh.plan._structure_seen  # the structure its states and rates were read from
     try:
         rate = lambda t, x: integral_rate(sesh, t, x, dt, Xss, Yobj)
-        stepper = stepper_cls(rate, start, X0, end, **{"max_step": MAX_STEP_DT, **step_opts})
+        sesh._segment = start
+        opts = {"max_step": MAX_STEP_DT, **step_opts}
+        stepper = stepper_cls(rate, start, X0, _bound(stops, start, end), **opts)
         last = None
         while stepper.status == "running":
             message = stepper.step()
@@ -288,10 +314,15 @@ def integrate(run, endtime=None, dt=None, time=None, integrator=None):
                             sesh.plan._state_layout = Layout(intl_refs)
                             Xss, Yobj = sesh.plan.problem_opt_vars, sesh.final_objectives
                         last = np.array(sesh.plan._state_layout.gather(), dtype=float)
-                        stepper = stepper_cls(rate, reached, last, end, **{"max_step": MAX_STEP_DT, **step_opts})
+                        sesh._segment = reached
+                        stepper = stepper_cls(rate, reached, last, _bound(stops, reached, end), **opts)
                         break
             if sesh._stop is not None:
                 break
+            if stepper.status == "finished" and stepper.t < end:
+                # a table's time: the march goes on from there with a new stepper
+                sesh._segment = stepper.t
+                stepper = stepper_cls(rate, stepper.t, stepper.y, _bound(stops, stepper.t, end), **opts)
     except BaseException:
         # the state a failure leaves (kept, or put back by the point) is at the march's clock
         reached = sesh._time
@@ -301,8 +332,8 @@ def integrate(run, endtime=None, dt=None, time=None, integrator=None):
         sesh._tr_changes = None  # closed: what it logged goes with it
         # what it marched is at `reached` now: kept with the state, or put back with it
         sesh._clocked = False
+        sesh._segment = None
         graph.keep_time(sesh, reached)
-        sesh._legs = legs + 1  # (the transients of this run so far: a carried one goes on from the last)
     if run.log_level < 15:
         run.info(f"transient done at t={reached} ({done} output times)")
     return reached
@@ -311,7 +342,8 @@ def integrate(run, endtime=None, dt=None, time=None, integrator=None):
 def _at_time(run, t, x, dt, Xss=None, Yobj=None):
     """the system at time `t` and state `x`: the clock set, the system brought to the state
     (`bring_to`: a second pass checks that the first left nothing to move; kept, in the march's
-    log), then the unknowns of this state solved (`run_solver`)."""
+    log), each state an integrator limits written within its limits (`_held`), then the unknowns of
+    this state solved (`run_solver`). Returns the limits it held them within."""
     sesh = run.root
     intl_refs = sesh.plan.prv_ingtegral_refs  # (kept by `integrate`)
     layout = getattr(sesh.plan, "_state_layout", None)
@@ -320,6 +352,11 @@ def _at_time(run, t, x, dt, Xss=None, Yobj=None):
 
     seen = sesh.plan._structure_seen
     run.set_time(t, dt)
+    held = _held(sesh, intl_refs)
+    if held:
+        x = np.array(x, dtype=float)
+        for i, lo, hi in held:
+            x[i] = _within(x[i], lo, hi)
     with kernel.bring_to(sesh, x, layout, "integrator"):
         pass  # kept: handed to the march's log
     compiled.compile(sesh)
@@ -349,22 +386,46 @@ def _at_time(run, t, x, dt, Xss=None, Yobj=None):
                 # go on integrating from the unknowns this step started with (kept)
                 with kernel.bring_to(sesh, ss_out["Xstart"].values(), Layout(Xss), "solver"):
                     pass
+    return held
+
+
+def _laid_rates(run, intl_refs) -> tuple:
+    """the march's rates laid out for the build and the states `intl_refs` (`compiled._rate_plan`),
+    kept on the plan until either changes"""
+    sesh = run.root
+    plan = sesh.plan._rate_plan
+    if plan is None or plan[0] is not intl_refs or plan[1] is not sesh.plan._sys_refs:
+        plan = sesh.plan._rate_plan = _rate_plan(sesh, intl_refs)
+    return plan
+
+
+def _held(run, intl_refs) -> list:
+    """``[(position, min, max)]`` of each state an integrator limits: its limits the problem takes
+    (`compiled._limits`) read now, the greatest min and the least max (None: none), a function
+    called with its integrator's system"""
+    limited = _laid_rates(run, intl_refs)[5]
+    if not limited:
+        return ()
+    out = []
+    for i, inst, lows, highs in limited:
+        read = lambda v: v(inst.system) if callable(v) else v
+        out.append((i, max((read(v) for v in lows), default=None), min((read(v) for v in highs), default=None)))
+    return out
 
 
 def integral_rate(run, t, x, dt, Xss=None, Yobj=None):
     """the rates of the integrated states at time `t` and state `x`, as the stepper asks for
     them: the system brought there (`_at_time`), then each integrator's rate and each dynamic
-    component's derivative. Records nothing: rows are recorded at the output times."""
+    component's derivative. A state at or past its min whose rate is negative, or at or past its max
+    whose rate is positive, has rate 0 (its integrator's limits: `_held`). Records nothing: rows are
+    recorded at the output times."""
     sesh = run.root
     intl_refs = sesh.plan.prv_ingtegral_refs
     if run.log_level < 10:
         run.info(f"sim_iter {t} {x}")
 
-    _at_time(run, t, x, dt, Xss, Yobj)
-    plan = sesh.plan._rate_plan
-    if plan is None or plan[0] is not intl_refs or plan[1] is not sesh.plan._sys_refs:
-        plan = sesh.plan._rate_plan = _rate_plan(sesh, intl_refs)
-    _, _, index, integrators, dynamic = plan
+    held = _at_time(run, t, x, dt, Xss, Yobj)
+    _, _, index, integrators, dynamic, _ = _laid_rates(sesh, intl_refs)
     rates = [np.nan] * len(index)
 
     # (mapping: the rates read and the outputs written here are the integrator's)
@@ -394,6 +455,11 @@ def integral_rate(run, t, x, dt, Xss=None, Yobj=None):
                 j = index.get((f"{compnm}." if compnm else "") + p)
                 if j is not None:
                     rates[j] = dxdt[i]
+
+        # a state at or past a limit does not go further
+        for i, lo, hi in held:
+            if (lo is not None and x[i] <= lo and rates[i] < 0) or (hi is not None and x[i] >= hi and rates[i] > 0):
+                rates[i] = 0.0
     finally:
         if mark is not None:
             graph.pop_mark(mark)
@@ -409,6 +475,26 @@ def integral_rate(run, t, x, dt, Xss=None, Yobj=None):
     elif run.log_level <= 5:
         run.debug(f"rate {run._dt} {t:5.3f}| {x}<-{V_dxdt}")
     return V_dxdt
+
+
+def _stops(run, start, end) -> list:
+    """the times inside ``(start, end)`` where the march's stepper ends: the times of the tables the
+    problem's signals and integrators read (a source that keeps its `trace.Trace`: `Trace.source`)"""
+    plan = run.root.plan
+    refs = [s.source for s in plan.signals.values()] + [i.rate_ref for i in plan.integrators.values()]
+    found = set()
+    for ref in refs:
+        given = getattr(getattr(ref, "key", None), "trace", None)
+        if given is not None:
+            found.update(given.stops(start, end))
+    return sorted(found)
+
+
+def _bound(stops, t, end) -> float:
+    """the end of the stepper that starts at `t`: the first table time after it (`stops`), else the
+    march's end"""
+    gap = 1e-12 * max(1.0, abs(t))
+    return next((at for at in stops if at > t + gap), end)
 
 
 def _record_at(run, t, x, dt, Xss=None, Yobj=None) -> bool:
@@ -461,6 +547,8 @@ def _rates_read(run, changed) -> bool:
     owner = sesh._problem
     if owner is None or sesh.plan.dynamic_comps:
         return True
+    if any(compiled.declared_at_call(sig) for sig in sesh.plan.signals.values()):
+        return True  # (a signal declared at the call is no class's row: not followed here)
     for inst in (sesh.plan.integrators or {}).values():
         rate = getattr(getattr(inst, "class_attr", None), "rate", None)
         if not isinstance(rate, str) or "." in rate:
@@ -487,7 +575,8 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
         code and children run there, and the loop body of a problem being iterated (not in the
         solve of a transient's rate evaluation). The answer's step runs once, at the answer
         that is kept.
-    :param kw: optimizer arguments (method, tol, options, Xo, ...)
+    :param kw: optimizer arguments (method, tol, options, Xo, ...); ``guess``: a start for the
+        unknowns it names (the previous point's answer), the others start where they are
     :return: a dictionary: Xstart, Ystart, Xans, Yobj, Ycon, success, ans
     """
     sesh = run.root
@@ -512,7 +601,6 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
         "Yobj": None,
         "Ycon": None,
         "ans": None,
-        "weights": sesh._weights,
         "constraints": sesh.plan.constraints,
     }
 
@@ -545,16 +633,16 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
     if run.log_level < 10:
         run.debug(f"minimize {Xref} {Yref} {kw}")
 
-    if sesh._weights is not None:
-        kw["weights"] = sesh._weights
-
     layout = Layout(Xref)
     constraints = kw.pop("constraints")
-    weights = handle_normalize(kw.pop("weights", None), Xref, Yref)
+    weights = handle_normalize(None, Xref, Yref)
 
+    guess = kw.pop("guess", None)
     Xo = kw.pop("Xo", None)
     if Xo is None:
         Xo = layout.gather()
+        if guess:  # (an unknown the previous point answered starts from that answer)
+            Xo = [guess.get(name, x) for name, x in zip(layout.names, Xo)]
     elif isinstance(Xo, dict):
         Xo = [Xo[p] for p in layout.names]
     # the start is within the unknowns' bounds, as the optimizer puts it: its first step (the
@@ -783,10 +871,10 @@ def _use_root_solver(run, Xref, constraints, kw) -> bool:
         return False  # minimizer options (maxiter, ftol, …) were asked for: honor the minimizer
     if sesh.plan.problem_objs:
         return False  # a declared objective is minimized, not rooted
-    # a dynamic steady-state (dxdt augments the system with rate=target equations) keeps the
+    # a dynamic steady-state (steady= augments the system with rate=target equations) keeps the
     # minimizer — a double-integrator with no steady state must report failure, not root to a
-    # spurious point. Gate on whether rate equations are actually present, NOT on how dxdt is
-    # spelled: a purely algebraic system has none even for dxdt=0, so solve() and solve(dxdt=0)
+    # spurious point. Gate on whether rate equations are actually present, NOT on how the steady solve is
+    # spelled: a purely algebraic system has none even for steady=True, so solve() and solve(steady=True)
     # root the same system identically (they otherwise diverged on a multi-root system).
     if sesh.dynamic_rate_eq:
         return False
@@ -913,13 +1001,12 @@ def _run_objective_solver(evaluate, Xo, kw):
 
 def _step_minimizer_kw(run) -> dict:
     """the optimizer settings of a transient's step solves: the engine's defaults, then the
-    problem's run_config, then min_kw as given"""
+    problem's ``config=``"""
     sesh = run.root
-    kw = dict(min_kw_dflt)
+    kw = dict(STEP_SOLVE_DEFAULTS)
     rc = getattr(sesh, "_run_config", None)
     if rc is not None:
         kw.update(rc.minimizer_kwargs())
-    kw.update(getattr(sesh, "_min_kw_given", None) or {})
     return kw
 
 
@@ -1038,7 +1125,8 @@ def _evaluator(run, layout, Yref, weights, constraints, steps=True, combined=Tru
 def handle_solution(run, answer, Xref, Yref, output):
     """report the answer the optimizer returned, which `solve_min` wrote (`kernel.bring_to` at its
     x): the objective and constraint values are read off the system as it is. A failed answer is
-    reported the same way before `opt_fail` is followed."""
+    reported the same way before ``on_fail`` is followed (a solve that does not converge stops
+    the run where it says "raise")."""
     sesh = run.root
     if run.log_level < 10:
         run.info(f"handiling solution: {answer}")
@@ -1096,9 +1184,9 @@ def handle_solution(run, answer, Xref, Yref, output):
 def _points(problem, matrix=None) -> "Result":
     """run the verb's point once per point of the input matrix, inside the open problem. Each
     point is its own context: it writes the point's inputs when it is entered and, when it
-    exits, keeps what changed (`carry`) or puts it back so the next point starts from the
-    state the run started with. The last point of a problem that keeps (``revert=False``)
-    always keeps; `final` tells the point method that it is that one.
+    exits, puts back what changed, so the next point starts from the state the run started with
+    (a solve's unknowns start from the previous point's answer). The last point of a problem that
+    keeps (``revert=False``) keeps; its block keeps the run's end state on the Result.
 
     The inputs: ``field: value | [values]``, comma-group keys whose rows vary jointly, dotted
     slot paths.
@@ -1132,7 +1220,7 @@ def _points(problem, matrix=None) -> "Result":
     checks._prepare_watch(problem, root, inputs)  # what a reverting child wrote, the answer reads: watched
     # a value over time its laid-out children (or a run in its block) march: refused before a step
     checks._check_transient(problem, root, laid_out=set(_marching_children(problem)))
-    revert, carry, sequence = problem._revert, problem._carry, problem._sequence
+    revert, sequence = problem._revert, problem._sequence
     point = _POINTS[problem.verb]
     system.debug(f"running {problem.verb} of {system.identity} with input {inputs}")
 
@@ -1152,7 +1240,7 @@ def _points(problem, matrix=None) -> "Result":
     problem._points_ran = False  # until the last point of this pass is done
     root._at_points = True
     try:
-        _run_points(problem, root, point, points, total, revert, carry)
+        _run_points(problem, root, point, points, total, revert)
     finally:
         root._at_points = False
     if revert:  # (all it wrote is put back: watched by the problem around; a field only an input
@@ -1164,7 +1252,7 @@ def _points(problem, matrix=None) -> "Result":
     return root.result
 
 
-def _run_points(problem, root, point, points, total, revert, carry):
+def _run_points(problem, root, point, points, total, revert):
     """each point of the pass in its own context (see `_points`)"""
 
     system = problem.system
@@ -1177,7 +1265,10 @@ def _run_points(problem, root, point, points, total, revert, carry):
             final = done == total and (not revert or root._stepping is not None)
             # each point gets its own Case on the run's Result
             case = root.begin_case(icur)
-            block = Scope(system, {}, point=icur, revert=not (carry or final))
+            block = Scope(system, {}, point=icur, revert=not final)
+            if done == total:
+                block._end_of = root  # (the run's end: kept on its Result as the block closes)
+            root._point_keys = set(icur)  # (what this point writes: its own start, not a guess)
             stepped = problem.verb == "eval"  # (an eval's point is its step, from its write to its row)
             if stepped:
                 kernel._begin_step(root)
@@ -1186,9 +1277,10 @@ def _run_points(problem, root, point, points, total, revert, carry):
                     case.output = point(problem, run)
                     if root._stop is not None:
                         block.revert = False  # (stopped here: its end, kept or put back by the root)
+                        block._end_of = root
             except Exception as error:
                 # a point that fails as it starts (its inputs, its first pass) put back what
-                # its start wrote; a problem told to go on (exit_on_failure=False) goes on
+                # its start wrote; a problem told to go on (on_fail "skip" or "keep") goes on
                 # to the next point, as it does past a point that fails once started
                 if root.exit_on_failure:
                     raise
@@ -1211,19 +1303,24 @@ def _eval_point(problem, run):
 
 def _solve_point(problem, run):
     """a point of `solve` and `search`: a block of the point solves the problem from the state
-    the point left (`solve_min`: the answer applied, settled and stepped), runs the post phase
-    there and records the row, then closes. An answer, or a point with nothing to solve, is kept; a
-    failed one is put back (`fail_revert`; a search out of its budget keeps its best point) or kept.
-    Where `opt_fail` says, a failed solve stops the run (`handle_solution`); where the run goes on
-    past a failure (`exit_on_failure=False`), the block puts back and goes on, and the point records
-    the row of the state the block left and fails with the solve's error."""
+    the point left (`solve_min`: the answer applied, settled and stepped), its unknowns from the
+    previous point's answer, runs the post phase there and records the row, then closes. An
+    answer, or a point with nothing to solve, is kept; a failed one is put back (a search out of
+    its budget keeps its best point) or kept (``on_fail="keep"``). Where ``on_fail="raise"``, a
+    failed solve stops the run (`handle_solution`); where the run goes on past an error
+    (``on_fail`` "skip" or "keep"), the block puts back and goes on, and the point records the row
+    of the state the block left and fails with the solve's error."""
 
     block = Scope(problem.system, {})
     failed = None
+    sesh = run.root
+    answered = sesh.__dict__.get("_answer")
+    written = sesh.__dict__.get("_point_keys") or ()
+    guess = {k: v for k, v in answered.items() if k not in written} if answered else None
     try:
         with block:
             try:
-                out = solve_min(run)
+                out = solve_min(run, guess=guess)
             except Exception as error:
                 failed = error  # (the block puts back, and sends it on or goes on past it)
                 raise
@@ -1235,6 +1332,8 @@ def _solve_point(problem, run):
                 block.revert = bool(stop[0])  # (stop(revert=...) says what the stopped answer leaves)
             else:
                 block.revert = bool(run.fail_revert and not _out_of_budget(run, answer))
+            if out.get("Xans"):
+                sesh._answer = dict(out["Xans"])  # (the next point's start)
             # the post phase of the state the solve left, and its row: before a failed one is put back
             settle.post_execute(block)
             block.save_data()
@@ -1251,8 +1350,8 @@ def _solve_point(problem, run):
 def _march(problem, run) -> pd.DataFrame:
     """a point of `simulate`: one transient, from the state the point left and the time its
     system reads. The time it ends at goes with the state: kept when the point keeps what it
-    did (the problem carries it, or it is the last point of a run that keeps), put back when
-    it puts it back. Rows go to the active Case; returns them as a dataframe."""
+    did (the last point of a run that keeps), put back when it puts it back. Rows go to the
+    active Case; returns them as a dataframe."""
     case = run.root.active_case
     integrate(run, **problem._args)
     return case.dataframe

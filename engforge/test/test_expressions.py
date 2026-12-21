@@ -14,7 +14,7 @@ from engforge.expressions import (
     FUNCTIONS,
     STRATEGIES,
     ExpressionError,
-    Trace,
+    Column,
     function,
     parse,
     split_top,
@@ -103,7 +103,7 @@ class Lag(System):
 
     @Solver.procedure(mode="each", combos="embedded")
     def runs(self):
-        return [self.simulate(spot=s, endtime=1.0, dt=0.1) for s in SPOTS]
+        return [self.simulate(spot=s, duration=1.0, dt=0.1) for s in SPOTS]
 
 
 @forge
@@ -131,7 +131,7 @@ class Builder(System):
 
     @Solver.procedure(mode="each", combos="b")
     def runs(self):
-        return Lag(spot=Spot(), kp=self.k).simulate(endtime=1.0, dt=0.1)
+        return Lag(spot=Spot(), kp=self.k).simulate(duration=1.0, dt=0.1)
 
 
 @forge
@@ -274,7 +274,7 @@ class TestPathsOfTheSystem(unittest.TestCase):
 def with_block(s, where, obj="SUM(runs.quality[-1])"):
     with s.solve(vars="kp", obj=obj) as pb:
         for spot in where:
-            pb.simulate(spot=spot, endtime=1.0, dt=0.1, name="runs")
+            pb.simulate(spot=spot, duration=1.0, dt=0.1, name="runs")
     return pb
 
 
@@ -289,7 +289,7 @@ class TestChildValues(unittest.TestCase):
         with by_hand.solve(vars="kp", obj="total") as proc:
             while proc.next():
                 by_hand.total = sum(
-                    by_hand.simulate(spot=spot, endtime=1.0, dt=0.1)().dataframe["quality"].iloc[-1]
+                    by_hand.simulate(spot=spot, duration=1.0, dt=0.1)().dataframe["quality"].iloc[-1]
                     for spot in where
                 )
         self.assertEqual(laid_out.kp, by_hand.kp)
@@ -355,7 +355,7 @@ class TestChildValues(unittest.TestCase):
         s = Lag(spot=Spot())
         with self.assertRaises(IllegalArgument):
             with s.solve(vars="kp", obj="SUM(runs.quality[-1])") as pb:
-                pb.simulate(endtime=1.0, dt=0.1, name="kp")
+                pb.simulate(duration=1.0, dt=0.1, name="kp")
         self.assertTrue(clean())
 
     def test_time_is_for_a_transient(self):
@@ -370,7 +370,7 @@ class TestChildValues(unittest.TestCase):
 def trace(cases, times, name="r"):
     import numpy
 
-    return Trace(
+    return Column(
         [numpy.asarray(c, dtype=float) for c in cases],
         [None if t is None else numpy.asarray(t, dtype=float) for t in times],
         name,
@@ -407,7 +407,7 @@ class TestReviewOfI3(unittest.TestCase):
         expr = "MEAN(MEAN(mix.x, by=run)) + (kp - 2) ** 2"
         s = Lag(spot=Spot())
         with s.solve(vars="kp", obj=expr) as pb:
-            pb.simulate(endtime=1.0, dt=0.1, name="mix")
+            pb.simulate(duration=1.0, dt=0.1, name="mix")
             pb.eval(name="mix")
         out = pb.result["output"][0]
         sim, ev = pb.result.cases[0].children
@@ -416,7 +416,7 @@ class TestReviewOfI3(unittest.TestCase):
         expr = "INT(mix_t.x) + mix_e.x + (kp - 2) ** 2"
         s = Lag(spot=Spot())
         with s.solve(vars="kp", obj=expr) as pb:
-            pb.simulate(endtime=1.0, dt=0.1, name="mix_t")
+            pb.simulate(duration=1.0, dt=0.1, name="mix_t")
             pb.eval(name="mix_e")
         out = pb.result["output"][0]
         sim, ev = pb.result.cases[0].children
@@ -483,7 +483,7 @@ class TestReviewOfI3(unittest.TestCase):
         self.assertTrue(out["success"])
         held = Lag(spot=Spot())  # the same problem, its Lag held and laid out
         with held.solve(vars="kp", obj="SUM(sim.quality[-1])") as pb:
-            pb.simulate(endtime=1.0, dt=0.1, name="sim")
+            pb.simulate(duration=1.0, dt=0.1, name="sim")
         self.assertEqual(b.k, held.kp)
 
     def test_a_component_s_step_code_names_its_problems_by_its_path(self):

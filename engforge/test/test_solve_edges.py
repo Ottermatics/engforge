@@ -75,7 +75,7 @@ def converged(res) -> bool:
 def solved(success_thresh=..., **kw):
     """Cost(**kw) solved for x: the system, and whether its answer converged"""
     s = Cost(**kw)
-    options = {} if success_thresh is ... else {"success_thresh": success_thresh}
+    options = {} if success_thresh is ... else {"config": {"success_thresh": success_thresh}}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         res = s.solve(vars="x", obj="f", combos="b", **options)()
@@ -104,7 +104,7 @@ class TestOneUnknown(unittest.TestCase):
                 s = Free()
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    res = s.solve(vars="x", obj="f", combos="b", success_thresh=thresh, opt_fail=False)()
+                    res = s.solve(vars="x", obj="f", combos="b", config={"success_thresh": thresh})()
                 self.assertFalse(converged(res))  # (no finite optimum: Nelder-Mead runs out of budget)
 
     def test_a_systems_own_threshold_as_a_numpy_number_holds(self):
@@ -119,7 +119,7 @@ class TestOneUnknown(unittest.TestCase):
         s = Cost(case="offset")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res = s.solve(vars="x", obj="f", combos="b", success_thresh=1e3)()
+            res = s.solve(vars="x", obj="f", combos="b", config={"success_thresh": 1e3})()
         self.assertAlmostEqual(s.x, 3.0, places=6)
         self.assertFalse(converged(res))  # (2e6 at its optimum: above the threshold given)
 

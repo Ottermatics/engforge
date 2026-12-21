@@ -13,7 +13,6 @@ from unittest import mock
 from engforge import System, Component, forge, field, Slot, Solver
 from engforge.problem import compiled
 from engforge.problem.compiled import CompileCacheError
-from engforge.problem import Scope
 from engforge.problem.graph import graph
 from engforge.properties import system_property
 from engforge.test.test_lift import Mini
@@ -160,7 +159,7 @@ class TestKeptBinding(unittest.TestCase):
         b = Box(part=Part())
         fit(b)
         with Binds() as binds:
-            b.solve(combos="fit", slv_vars="x")()
+            b.solve(combos="fit,other")()
         self.assertEqual(binds.n, 1)
 
     def test_a_declaration_made_inactive_binds_again(self):
@@ -215,23 +214,12 @@ class TestKeptBinding(unittest.TestCase):
             h.solve()()  # the kept binding is the one the tree gives
         self.assertEqual({k: p.dP for k, p in h.pipes.data.items()}, {"a": 5.0, "b": 5.0, "c": 5.0})
 
-    def test_unknowns_added_by_name_bind_each_time(self):
+    def test_unknowns_named_with_bounds_take_the_kept_binding(self):
         b = Box(part=Part())
         with mock.patch.object(compiled, "VERIFY_JIT", True), Binds() as binds:
-            for _ in range(2):  # (bind declares the added unknowns anew: nothing is kept)
-                b.solve(combos="fit", add_vars={"part.k": {"min": 0.1, "max": 5.0}})()
-        self.assertEqual(binds.n, 2)
-
-    def test_an_option_of_another_type_is_another_selection(self):
-        """`both_match` 1 and True compare equal, but the selection tests for True itself"""
-
-        def unknowns(box, both):
-            with Scope(box, {"combos": None, "both_match": both}, root=True) as pb:
-                return sorted(pb.root.plan._sys_refs["attrs"].get("solver.var") or {})
-
-        b = Box(part=Part())
-        unknowns(b, 1)
-        self.assertEqual(unknowns(b, True), unknowns(Box(part=Part()), True))
+            for _ in range(2):  # (vars= is applied to the problem's own copy of the binding)
+                b.solve(combos="fit", vars={"part.k": {"min": 0.1, "max": 5.0}})()
+        self.assertEqual(binds.n, 1)
 
     def test_a_declaration_family_made_since_is_no_difference(self):
         """a new kind of declaration (each Signal.define is one) is an empty table to a model that

@@ -1,5 +1,5 @@
-"""The System verbs: eval, solve, search, simulate, what `revert` and `carry` leave on the system,
-and nesting them through procedures.
+"""The System verbs: eval, solve, search, simulate, what `revert` leaves on the system and where
+each point starts, and nesting them through procedures.
 
 Each verb is its own problem. Called inside another problem (from a procedure) it gets its own
 selection and Result, and the enclosing problem resumes when it returns.
@@ -15,7 +15,6 @@ from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
 from engforge.problem import Scope, IllegalArgument
 from engforge.problem.graph import graph
-from engforge.problem.options import REMOVED_OPTIONS
 from engforge.results import Result
 
 
@@ -84,7 +83,7 @@ class Tank(System):
 
     @Solver.procedure(combos="design")
     def march(self):
-        res = self.simulate(dt=0.01, endtime=1.0)()
+        res = self.simulate(dt=0.01, duration=1.0)()
         self.h_end = float(res.dataframe["h"].iloc[-1])
 
     @system_property
@@ -138,7 +137,7 @@ class Recursive(System):
 
     @Solver.procedure
     def march(self):
-        self.simulate(dt=0.01, endtime=0.1)()
+        self.simulate(dt=0.01, duration=0.1)()
 
 
 @forge
@@ -285,7 +284,7 @@ class Guard(System):
 
 @forge
 class Undeclared(System):
-    """an equation and no declared unknown: the unknown comes from add_vars"""
+    """an equation and no declared unknown: the unknown is named with vars="x" """
 
     x: float = field(default=1.0)
     eq = Solver.con_eq("err")
@@ -319,36 +318,37 @@ class TestSolveAndEval(unittest.TestCase):
 
     def test_eval_refuses_a_solver_option(self):
         with self.assertRaises(IllegalArgument):
-            Root().eval(slv_vars="x")()
+            Root().eval(vars="x")()
 
     def test_run_is_gone(self):
         self.assertFalse(hasattr(Root(), "run"))
 
-    def test_add_vars_on_a_class_that_declares_no_unknown(self):
+    def test_a_field_named_as_the_unknown_of_a_class_that_declares_none(self):
         u = Undeclared()
-        u.solve(add_vars="x")()  # raised KeyError: 'solver.var'
+        u.solve(vars="x", combos="default")()
         self.assertAlmostEqual(u.x, 3.0, places=6)
 
 
-class TestRevertAndCarry(unittest.TestCase):
-    """the table of the verbs: revert says what stays after the verb, carry where each point starts"""
+class TestRevertAndWhereAPointStarts(unittest.TestCase):
+    """the table of the verbs: revert says what stays after the verb; each point starts from the state
+    the problem started at, a solve's unknowns from the previous point's answer"""
 
     def solve(self, **kw):
         s = Root()
         res = s.solve(a=[4.0, 9.0], **kw)()
         return s, [round(v, 6) for v in res.dataframe["x"]]
 
-    def test_solve_carries_and_keeps_by_default(self):
+    def test_solve_starts_from_the_last_answer_and_keeps_by_default(self):
         s, rows = self.solve()
-        self.assertEqual(rows, [-2.0, -3.0])  # the second point started from -2
+        self.assertEqual(rows, [-2.0, -3.0])  # the second point's unknown started from -2
         self.assertAlmostEqual(s.x, -3.0, places=6)
         self.assertEqual(s.a, 9.0)
 
-    def test_solve_without_carry(self):
+    def test_solve_from_a_start_of_its_own(self):
         s = Root(x=1.0)
-        res = s.solve(a=[4.0, 9.0], carry=False)()
+        res = s.solve(a=[4.0, 9.0])()
         self.assertEqual([round(v, 6) for v in res.dataframe["x"]], [2.0, 3.0])
-        # the verb keeps: the last point stays, started from the verb's start (x = 1)
+        # the verb keeps: the last point stays
         self.assertAlmostEqual(s.x, 3.0, places=6)
         self.assertEqual(s.a, 9.0)
 
@@ -357,46 +357,41 @@ class TestRevertAndCarry(unittest.TestCase):
         self.assertEqual(rows, [-2.0, -3.0])
         self.assertEqual((s.a, s.x), (4.0, -1.0))
 
-    def test_solve_without_carry_that_reverts(self):
-        s, rows = self.solve(revert=True, carry=False)
-        self.assertEqual(rows, [-2.0, -3.0])
-        self.assertEqual((s.a, s.x), (4.0, -1.0))
-
-    def test_where_a_point_starts_with_and_without_carry(self):
-        # the second point of the sequence sets nothing: it starts from the first, or from the start
-        for carry, want in ((True, [5.0, 5.0]), (False, [5.0, 0.0])):
-            s = Root()
-            res = s.eval(a=[1.0], sequence=[{"b": 5.0}, {}], carry=carry, revert=False)()
-            self.assertEqual(res.dataframe["b"].tolist(), want, f"carry={carry}")
-            self.assertEqual(s.b, want[-1])
+    def test_each_point_starts_from_the_start(self):
+        # the second row sets nothing: it starts from the state the problem started at
+        s = Root()
+        res = s.eval(a=[1.0], inputs=[{"b": 5.0}, {}], revert=False)()
+        self.assertEqual(res.dataframe["b"].tolist(), [5.0, 0.0])
+        self.assertEqual(s.b, 0.0)
 
     def test_eval_that_keeps(self):
         s = Root()
         s.eval(a=[9.0, 16.0], revert=False)()
         self.assertEqual((s.a, s.x), (16.0, -1.0))
 
-    def test_simulate_with_carry(self):
-        # S4 (option B): a carrying sweep carries the time with the state, so each transient
-        # starts where and when the previous one ended (given a duration, time=). Until S4 the
-        # clock went back to 0 for each, with the state of t = 1.
+    def test_a_sweep_starts_each_transient_from_the_start(self):
         tk = Tank()
-        res = tk.simulate(dt=0.01, time=1.0, q=[1.0, 1.0], carry=True)()
+        res = tk.simulate(dt=0.01, duration=1.0, q=[1.0, 1.0])()
         starts = [(c.dataframe["time"].iloc[0], c.dataframe["h"].iloc[0]) for c in res.cases]
-        self.assertEqual(starts[0], (0.0, 0.0))
-        self.assertEqual(starts[1][0], 1.0)
-        self.assertAlmostEqual(starts[1][1], 1 - math.exp(-1.0), places=3)  # where the first ended
+        self.assertEqual(starts, [(0.0, 0.0), (0.0, 0.0)])
+        self.assertEqual((tk.h, tk.time), (0.0, 0))
+
+    def test_a_transient_after_another_goes_on_from_its_end(self):
+        tk = Tank()
+        first = tk.simulate(dt=0.01, duration=1.0)
+        res = tk.simulate(dt=0.01, duration=1.0, after=first)()
+        self.assertEqual(res.dataframe["time"].iloc[0], 1.0)
+        self.assertAlmostEqual(res.dataframe["h"].iloc[0], 1 - math.exp(-1.0), places=3)
         self.assertEqual((tk.h, tk.time), (0.0, 0))
 
     def test_simulate_that_keeps_continues_from_its_clock(self):
         tk = Tank()
-        tk.simulate(dt=0.01, endtime=1.0, revert=False)()
+        tk.simulate(dt=0.01, duration=1.0, revert=False)()
         self.assertEqual(tk.time, 1.0)
-        res = tk.simulate(dt=0.01, endtime=2.0, revert=False)()
+        res = tk.simulate(dt=0.01, duration=1.0, revert=False)()
         self.assertEqual(res.dataframe["time"].iloc[0], 1.0)
         self.assertAlmostEqual(tk.h, 1 - math.exp(-2.0), places=4)
         self.assertEqual(tk.time, 2.0)
-        with self.assertRaises(IllegalArgument):
-            tk.simulate(dt=0.01, endtime=1.5)()  # the clock is at 2: nothing to march
 
     def test_a_raw_block_follows_the_same_rule(self):
         s = Root()
@@ -441,7 +436,7 @@ class TestFailure(unittest.TestCase):
     def test_a_verb_that_raises_is_put_back(self):
         # until the P4 review the error path put the fields back without running the procedures,
         # so what is kept outside fields stayed at the failed point
-        for kw in (dict(revert=False), dict(revert=True), dict(revert=False, carry=False)):
+        for kw in (dict(revert=False), dict(revert=True)):
             s = self.settled()
             with self.assertRaises(ValueError):
                 s.eval(a=[4.0, -1.0, 9.0], **kw)()
@@ -505,22 +500,21 @@ class TestFailure(unittest.TestCase):
         self.assertFalse(out["success"])
         self.assertEqual(len(runs), 1)
 
-    def test_a_failed_solve_told_to_go_on_fails_its_point_with_its_own_error(self):
-        """a solve whose failure stops it (opt_fail=True) in a problem told to go on past a failure
-        (exit_on_failure=False): its block puts back and goes on, its point records the row of the
-        state the block left and fails with the solve's error (it failed on an unbound local)"""
+    def test_a_failed_solve_told_to_skip_records_its_point_and_goes_on(self):
+        """a solve that does not converge in a problem told to skip a failure (on_fail="skip"): its
+        point records the row of its answer, its block puts it back, and the run goes on"""
         from engforge.problem import options
         from engforge.test.test_pins import NoRoot
 
         s = NoRoot()
         with self.assertLogs(options.log.logger, "WARNING") as said:
-            res = s.solve(opt_fail=True, exit_on_failure=False, revert=False)()
+            res = s.solve(on_fail="skip", revert=False)()
         self.assertEqual(len(res.dataframe), 1)
-        self.assertIsNone(res["output"][0])
+        self.assertFalse(res["output"][0]["success"])
         self.assertEqual(s.x, 0.5)
         said = " ".join(said.output)
         self.assertNotIn("local variable", said)
-        self.assertEqual(said.count("solver didnt converge"), 2)  # the block's, then its point's
+        self.assertIn("solver didnt converge", said)
 
     def test_a_failed_solve_point_leaves_nothing_for_the_collector(self):
         """the point does not keep the solve's error once it raised it (the error's traceback holds
@@ -535,7 +529,7 @@ class TestFailure(unittest.TestCase):
             try:
                 s = NoRoot()
                 try:
-                    s.solve(opt_fail=True, revert=False, **kw)()
+                    s.solve(on_fail="raise", revert=False, **kw)()
                 except Exception:
                     pass
                 del s
@@ -548,30 +542,19 @@ class TestFailure(unittest.TestCase):
                 gc.enable()
 
         self.assertNotIn("_solve_point", frames_left())  # sent on
-        self.assertNotIn("_solve_point", frames_left(exit_on_failure=False))  # gone past
+        self.assertNotIn("_solve_point", frames_left(on_fail="skip"))  # gone past
 
 
-class TestRemovedOptions(unittest.TestCase):
-    def test_a_removed_option_is_refused_by_name(self):
-        # until the P4 review a problem dropped them without a word: old code that asked to keep
-        # (revert_last=False) was put back, old Xnew= code ran at another state
-        for name in REMOVED_OPTIONS:
-            with self.assertRaises(IllegalArgument, msg=name):
-                Scope(Root(), {}, **{name: False})
-            with self.assertRaises(IllegalArgument, msg=name):
-                Scope(Root(), {name: False})
-            with self.assertRaises(IllegalArgument, msg=name):
-                Root().solve(**{name: False})()
-            with self.assertRaises(IllegalArgument, msg=name) as caught:
-                Root().solve()(**{name: False})  # (at a call too, by name)
-            self.assertIn("removed in engforge 1.0", str(caught.exception), name)
+class TestUnknownKeywords(unittest.TestCase):
+    def test_a_keyword_that_is_no_option_field_or_slot_is_refused_naming_it(self):
+        for build in (lambda: Root().solve(revert_last=False)(), lambda: Root().solve()(revert_last=False)):
+            with self.assertRaises(Exception) as caught:
+                build()
+            self.assertIn("revert_last", str(caught.exception))
         self.assertFalse(bool(graph.active))
 
-    def test_a_field_with_a_removed_options_name_is_an_input(self):
-        # round 2 of the P4 review: the refusal took a model's own field `cb` for the option
+    def test_a_field_is_an_input_whatever_its_name(self):
         self.assertEqual(Hull().eval(cb=[0.5, 0.7])().dataframe["disp"].tolist(), [50.0, 70.0])
-        with self.assertRaises(IllegalArgument):
-            Hull().eval(revert_last=False)()
 
 
 class TestClock(unittest.TestCase):
@@ -579,17 +562,17 @@ class TestClock(unittest.TestCase):
         # until the P4 review a system in a slot read time 0, or the clock of the last problem it
         # was the system of, through its parent's transient: x(1) read 1.0
         d = Driven(osc=Osc())
-        x1 = d.simulate(dt=0.01, endtime=1.0)().dataframe["x"].iloc[-1]
+        x1 = d.simulate(dt=0.01, duration=1.0)().dataframe["x"].iloc[-1]
         self.assertAlmostEqual(x1, math.sin(1.0), places=4)
         d.osc.eval()()  # the subsystem now has a problem of its own
-        x1 = d.simulate(dt=0.01, endtime=1.0)().dataframe["x"].iloc[-1]
+        x1 = d.simulate(dt=0.01, duration=1.0)().dataframe["x"].iloc[-1]
         self.assertAlmostEqual(x1, math.sin(1.0), places=4)
 
     def test_what_a_nested_simulate_keeps_goes_back_with_its_block(self):
         # until the P4 review the clock a nested simulate kept survived the enclosing revert
         h = Holder(tank=Tank())
         with Scope(h, {}):
-            h.tank.simulate(dt=0.01, endtime=1.0, revert=False)()
+            h.tank.simulate(dt=0.01, duration=1.0, revert=False)()
             self.assertAlmostEqual(h.tank.h, 1 - math.exp(-1.0), places=3)
         self.assertEqual((h.tank.h, h.tank.time), (0.0, 0))
 
@@ -598,16 +581,16 @@ class TestClock(unittest.TestCase):
         # so "to 1, then on to 2" integrated two more units from h(1): h = 1 - e^-3, not 1 - e^-2
         t = Tank()
         with Scope(t, {}):
-            t.simulate(dt=0.01, endtime=1.0, revert=False)()
+            t.simulate(dt=0.01, duration=1.0, revert=False)()
             self.assertEqual(t.time, 1.0)
-            res = t.simulate(dt=0.01, endtime=2.0, revert=False)()
+            res = t.simulate(dt=0.01, duration=1.0, revert=False)()
             self.assertEqual(res.dataframe["time"].iloc[0], 1.0)
             self.assertAlmostEqual(t.h, 1 - math.exp(-2.0), places=4)
         self.assertEqual((t.h, t.time), (0.0, 0))  # the block puts it all back
         h = Holder(tank=Tank())  # the same for a system in a slot
         with Scope(h, {}):
-            h.tank.simulate(dt=0.01, endtime=1.0, revert=False)()
-            h.tank.simulate(dt=0.01, endtime=2.0, revert=False)()
+            h.tank.simulate(dt=0.01, duration=1.0, revert=False)()
+            h.tank.simulate(dt=0.01, duration=1.0, revert=False)()
             self.assertAlmostEqual(h.tank.h, 1 - math.exp(-2.0), places=4)
 
     def test_a_block_that_reverts_puts_back_the_clock_its_transient_kept(self):
@@ -616,9 +599,9 @@ class TestClock(unittest.TestCase):
         t = Tank()
         with Scope(t, {}, revert=False):
             with Scope(t, {}):
-                t.simulate(dt=0.01, endtime=1.0, revert=False)()
+                t.simulate(dt=0.01, duration=1.0, revert=False)()
             self.assertEqual((t.h, t.time), (0.0, 0))
-            t.simulate(dt=0.01, endtime=1.0, revert=False)()
+            t.simulate(dt=0.01, duration=1.0, revert=False)()
             self.assertAlmostEqual(t.h, 1 - math.exp(-1.0), places=4)
 
 
@@ -656,22 +639,22 @@ class TestSearch(unittest.TestCase):
     def test_a_solve_that_fails_is_still_put_back(self):
         s = Root(a=9.0)
         x = s.x
-        self.assertFalse(s.solve(run_config={"options": {"maxiter": 1}})()["output"][0]["success"])
+        self.assertFalse(s.solve(config={"options": {"maxiter": 1}})()["output"][0]["success"])
         self.assertEqual(s.x, x)
 
     def test_search_takes_its_settings_by_either_name(self):
-        # round 2 of the P4 review: search(run_config=...) ran differential evolution with scipy's
+        # round 2 of the P4 review: search(config=...) ran differential evolution with scipy's
         # defaults; only config= reached it
         rc = {"options": {"maxiter": 0, "popsize": 2, "seed": 3, "polish": False}}
         by_config = Wavy(x=3.0).search(config=rc)()["output"][0]["ans"]
-        by_name = Wavy(x=3.0).search(run_config=rc)()["output"][0]["ans"]
+        by_name = Wavy(x=3.0).search(config=rc)()["output"][0]["ans"]
         self.assertEqual((by_name.nfev, list(by_name.x)), (by_config.nfev, list(by_config.x)))
 
 
 class TestSimulate(unittest.TestCase):
     def test_one_case_per_input_point(self):
         tk = Tank()
-        res = tk.simulate(dt=0.01, endtime=1.0, q=[1.0, 2.0])()
+        res = tk.simulate(dt=0.01, duration=1.0, q=[1.0, 2.0])()
         self.assertEqual(len(res.cases), 2)
         for case in res.cases:
             q = case.inputs["q"]
@@ -680,7 +663,7 @@ class TestSimulate(unittest.TestCase):
 
     def test_the_system_is_put_back(self):
         tk = Tank()
-        tk.simulate(dt=0.01, endtime=1.0, q=2.0)()
+        tk.simulate(dt=0.01, duration=1.0, q=2.0)()
         self.assertEqual(tk.h, 0.0)
         self.assertEqual(tk.q, 1.0)
         self.assertEqual(tk.time, 0)
@@ -714,12 +697,12 @@ class TestNesting(unittest.TestCase):
         self.assertEqual(tk.h, 0.0)  # every transient put the state back
 
     def test_a_nested_solve_keeps_its_run_config(self):
-        # until the P4 review a solve inside a problem replaced run_config= with its own tolerance
+        # until the P4 review a solve inside a problem replaced config= with its own tolerance
         one = {"options": {"maxiter": 1}}
         s = Root(a=9.0)
-        self.assertFalse(s.solve(revert=True, run_config=one)()["output"][0]["success"])
+        self.assertFalse(s.solve(revert=True, config=one)()["output"][0]["success"])
         with Scope(s, {}):
-            res = s.solve(run_config=one)()
+            res = s.solve(config=one)()
         self.assertFalse(res["output"][0]["success"])
 
     def test_a_procedure_that_reruns_itself_is_refused(self):

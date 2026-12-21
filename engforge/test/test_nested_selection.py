@@ -55,7 +55,7 @@ def rig_class(q_combos):
             q = self.q
             self.solve()()  # the default selection, on the same system
             self.moved = self.q - q
-            self.h_end = float(self.simulate(dt=0.1, endtime=1.0)().dataframe["h"].iloc[-1])
+            self.h_end = float(self.simulate(dt=0.1, duration=1.0)().dataframe["h"].iloc[-1])
 
     return Rig
 
@@ -207,7 +207,7 @@ class TestParentProblem(unittest.TestCase):
         r, other = Shared(), Shared()
         with r.eval():
             with other.eval():  # opened inside, on another system
-                r.simulate(dt=0.1, endtime=1.0, revert=False)()
+                r.simulate(dt=0.1, duration=1.0, revert=False)()
             self.assertAlmostEqual(r.time, 1.0)  # r's problem goes on from where its transient ended
         self.assertEqual(r.time, 0.0)  # and puts it back with everything else
 

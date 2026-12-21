@@ -21,15 +21,17 @@ from engforge.problem.options import (
     IllegalArgument,
     log,
     NAME_OPTIONS,
-    refuse_removed_options,
+    on_fail_flags,
+    ROOT_OPTIONS,
     RUN_OPTIONS,
     slv_dflt_options,
 )
 from engforge.problem.graph import graph
 from engforge.system_reference import Ref
+from engforge.trace import split_point
 
 #: what a block takes from its run as it opens: its system, and how it closes on an error (unless
-#: given); every other option of the run is read on the run
+#: given ``on_fail=``); every other option of the run is read on the run
 _BLOCK_TAKES = ("system", "fail_revert", "exit_on_failure")
 
 
@@ -39,7 +41,7 @@ class Scope:
     the records of what it wrote and put back, the pause of a loop that steps it, its options and its
     rows, and what it compiled (`plan`). One opened inside a run is a block of it: a verb's point, the
     solve of a solve point (`drivers._solve_point`), or a block of code. A block holds its change log,
-    on the run, and how it closes (`revert`, `fail_revert`, `exit_on_failure`: the run's
+    on the run, and how it closes (`revert`, and what an error does, ``on_fail``: the run's
     unless given; a block puts back what it changed unless told to keep it); a point's inputs
     (`point`) are written when it opens. Entered, a block gives its run: what runs inside runs on the
     problem. The run's other options are read on the run (on a block they are this class's
@@ -100,6 +102,9 @@ class Scope:
     #: a transient is marching what this problem holds: it reads `_time` (graph.clock). Otherwise
     #: it reads the time it was left at
     _clocked: bool = False
+    #: the time the march's stepper started from (the start, a table's time, an output time it
+    #: restarted at): a step table gives the value held from there (`trace.Trace.source`)
+    _segment = None
     _children = ()  # the problems a problem runs at each of its steps (`pb.<verb>(...)`)
     _problem = None  # the Problem a root context was opened by (None: a context opened directly)
     _stepping = None  # a root a loop steps: a weak reference to the loop (`_Stepping`)
@@ -113,24 +118,34 @@ class Scope:
     _step_no = None
     _at_step = False
     _record = None  # the record of every run of the problem run outermost (`engforge.results.Record`)
-    tally = None  # "blocks": a function the rule refuses orders the pre pass by its tallied row
     _slv_kw: dict
-    _weights: dict
+    # the rates: None (none), 0 (a steady solve: every rate an equation), True (an integration)
     _dxdt: float
+    _steady = None  # a steady solve's rates held at a value: {state path: rate}
+    _start = None  # a root's start, written as it opens: (end state, end time) of `after=`
+    _end_of = None  # the last point's block: the run it ends (its end state is kept on its Result)
     _converged: bool
 
     # the verb of the problem a run runs (None: a scope opened directly, and a block)
     verb: str = None
     # Interior Context Options
     revert: bool = True  # put back what changed when the context exits
+    # what a failure does (``on_fail=``, `options.ON_FAIL`): an error puts back what its block
+    # changed, an error stops the run, a solve that does not converge stops the run. A scope opened
+    # directly without on_fail does all three
     fail_revert: bool = True
     exit_on_failure: bool = True
     opt_fail: bool = True
     success_thresh = (
-        1e6  # if system has `success_thresh` it will be assigned to the context
+        1e6  # the system's own `success_thresh`, then config's, replace it
     )
     # the input point this context writes when it is entered (a verb's point)
     _point = None
+    # the Traces (values over time) a run is given, by key, while the point that gives them is open
+    # (`_write_point`): its build declares them (`compiled._named_at_call`); the block that gave them
+    # takes them back as it exits (`_take_traces`)
+    _point_traces = None
+    _gave_traces = False
     # (write count, clock) when the post phase last ran: it runs once per state
     _posted_at = None
     run_solver: bool = (
@@ -147,7 +162,6 @@ class Scope:
         if kw_dict is None:
             # kw_dict is stateful so you can mix system & context args together, and ensure context args are removed. in the case this is unused, we'll create an empty dict to avoid errors
             kw_dict = {}
-        refuse_removed_options(system, opts, kw_dict)
 
         if self.log_level < 5:
             self.debug(f"context| keywords: {kw_dict} and misc: {opts}")
@@ -158,19 +172,15 @@ class Scope:
         # force a NEW independent root even when another is active (multi-tree);
         # a forced root establishes its own system, so a different system is ok
         force_root = bool(opts.pop("root", False))
-        if kw_dict and "root" in kw_dict:
-            force_root = bool(kw_dict.pop("root")) or force_root
         # the loop that steps a root (`_Stepping`): known before the problem is built (_named_at_call)
         stepping = opts.pop("stepping", None)
-
-        # solver min-args wrt defaults
-        min_kw = None
-        if opts and "min_kw" in opts:
-            min_kw = opts.pop("min_kw")
-        if kw_dict and "min_kw" in kw_dict:
-            min_kw = kw_dict.pop("min_kw")
-
-        self._min_kw_given = dict(min_kw or {})  # as given: it wins over run_config
+        # a simulate's run integrates its rates
+        integrate = bool(opts.pop("integrate", False))
+        unknown = sorted(k for k in opts if k not in ROOT_OPTIONS)
+        if unknown:
+            raise IllegalArgument(
+                f"{unknown}: not options of a scope; it takes {', '.join(sorted(ROOT_OPTIONS | {'root'}))}"
+            )
 
         # Merge kwdict(stateful) and opts (current level)
         # solver vars should be static for a problem and subcontexts, however the default vars can change. Subproblems allow for the solver vars to be changed on its creation.
@@ -190,20 +200,36 @@ class Scope:
         # remove problem options from dict (otherwise passed along to system!)
         for k in kw_in:
             kw_dict.pop(k)
+        if "on_fail" in opt_in:
+            flags = on_fail_flags(opt_in.pop("on_fail"))
+            opt_in.update(zip(("fail_revert", "exit_on_failure", "opt_fail"), flags))
 
-        # the handling of the rates: None/False (none), 0 (a steady solve), True (an integration);
-        # kw_dict wins if both are given
-        dxdt = None  # by default dont consider dynamics
-        if "dxdt" in opts and opts["dxdt"] is not None:
-            dxdt = opts.pop("dxdt")
-        if "dxdt" in kw_dict and kw_dict["dxdt"] is not None:
-            dxdt = kw_dict.pop("dxdt")
-
-        if dxdt is not None and dxdt is not False and dxdt is not True:
-            if isinstance(dxdt, Mapping) or dxdt != 0:
+        # the rates: None (none), 0 (a steady solve), True (an integration); kw_dict wins if both
+        # are given
+        steady = opt_out.pop("steady", None)
+        steady = kw_dict.pop("steady", steady)
+        self._steady = None
+        dxdt = True if integrate else None
+        if steady is not None and steady is not False:
+            if integrate:
+                raise IllegalArgument("steady= is an option of solve: a simulate integrates the rates")
+            if isinstance(steady, Mapping):
+                held = {}
+                for state, rate in steady.items():
+                    if not isinstance(state, str) or isinstance(rate, bool) or not isinstance(rate, (int, float, np.integer, np.floating)):
+                        raise IllegalArgument(
+                            f"steady={steady!r}: a dict holds rates by their state's path at a number: "
+                            f"steady={{'x': 1.0}}"
+                        )
+                    held[state] = float(rate)
+                self._steady = held
+            elif steady is not True:
                 raise IllegalArgument(
-                    f"bad dxdt value {dxdt}: dxdt is None, False, 0 (a steady solve) or True"
+                    f"steady={steady!r}: True (every state an unknown and every rate an equation "
+                    f"equal to 0) or a dict {{state path: rate}} (those rates held at the values given, "
+                    f"the rest at 0)"
                 )
+            dxdt = 0
         return kw_dict, verb, force_root, stepping, opt_in, opt_out, dxdt
 
     def __init__(self, system, kw_dict=None, *, point=None, **opts):
@@ -214,21 +240,18 @@ class Scope:
         :param point: an input point ({key: value}) written onto the system when the context is
             entered, before it is brought up to date (a verb's point)
         :param kw_dict: A keyword argument dictionary to be parsed for solver options, and removed from the outer context. Changes are made to this dictionary, so they are removed automatically from the outer context, and thus no longer passed to interior vars.
-        :param dxdt: The dynamics integration method. Default is None meaning that dynamic vars are not considered for minimization unless otherwise specified. Steady State can be specified by dxdt=0 all dynamic vars are considered as solver variables, with the constraint that their rate of change is zero. dxdt=True integrates.
+        :param steady: a steady solve: True makes every state an unknown and every rate an
+            equation equal to 0; a dict ``{state path: rate}`` holds those rates at the values
+            given (equations) and the rest at 0
 
         #### Solver Selection Options
-        :param combos: The selection of combos. Default is 'default'.
-        :param  ign_combos: The combos to be ignored.
-        :param  only_combos: The combos to be selected.
-        :param  slv_vars: The selection of solvables. Default is '*' (select all).
-        :param  add_vars: The solvables to be added to the solver.
-        :param  only_active: Whether to select only active items. Default is True.
-        :param  activate: The solvables to be activated.
-        :param  deactivate: The solvables to be deactivated.
+        :param combos: the selection: tags and declaration names (patterns with ``*``), ``!x``
+            leaves out what is tagged or named ``x``. Default is 'default'.
+        :param vars: the unknowns, by path (see `compiled._named_at_call`)
         :param  revert: put back every field changed inside the context when it exits. Default
             True, inside another context too.
-        :param  fail_revert: put back what changed when the context exits on an error. Default True.
-        :param  exit_on_failure: Whether to exit on failure, or continue on. Default is True.
+        :param  on_fail: what a failure does (`options.ON_FAIL`); not given, an error puts back
+            what changed and raises, and a solve that does not converge raises.
         """
 
         kw_dict, verb, force_root, stepping, opt_in, opt_out, dxdt = self._take_options(
@@ -351,12 +374,14 @@ class Scope:
         held = getattr(self.system, "success_thresh", None)
         if isinstance(held, (int, float, np.integer, np.floating)) and not isinstance(held, bool):
             self.success_thresh = float(held)  # (the system's own, a numpy number too)
-        # Run configuration (optimizer method/tol/options); default is empty.
-        # run_config is an option of a run (`RUN_OPTIONS`), so it is already stripped from the
+        # the optimizer's settings (method, tol, options, success_thresh); default is empty.
+        # config is an option of a run (`RUN_OPTIONS`), so it is already stripped from the
         # input matrix and set on self.
         from engforge.run_config import RunConfig
 
-        self._run_config = RunConfig.from_dict(getattr(self, "run_config", None))
+        self._run_config = RunConfig.from_dict(getattr(self, "config", None))
+        if self._run_config.success_thresh is not None:
+            self.success_thresh = float(self._run_config.success_thresh)
 
         # a problem named at the call (vars=, obj=, zeros=) takes declarations only from combos given with it
         self._combos_given = "combos" in kw_dict or "combos" in kwargs
@@ -376,9 +401,6 @@ class Scope:
         graph.verify(system)
 
         compiled.compile(self)
-
-        # Get solver weights
-        self._weights = self._slv_kw.get("weights", None)
 
         if log.log_level < 5:
             self.msg(f"established sys context: {self} {self._slv_kw}")
@@ -411,7 +433,7 @@ class Scope:
         """the time differential of the state of the state-space component `comp`, from its state
         and inputs now: kept by this run while nothing is written anywhere and the clock stands (a
         steady solve reads the rates one equation at a time). Where the run solves the steady state
-        (dxdt not True) the matrices are built again from the parameters as they are, first."""
+        (not an integration) the matrices are built again from the parameters as they are, first."""
         sesh = self.root
         uid = graph.uid(comp)
         kept = sesh._dXdt.get(uid) if sesh._dXdt is not None else None
@@ -458,6 +480,7 @@ class Scope:
             return self._enter()
         except BaseException:
             # the block never started: what its entry wrote goes back (its exit will not run)
+            self._take_traces()
             self._release_changes(revert=True)
             self._release_dynamic()
             raise
@@ -489,11 +512,14 @@ class Scope:
         self._dynamic = False
 
     def _enter(self):
-        # the point (if any) goes on, then the system is brought up to date once
+        # a root's start (`after=`) goes on first, then the point (if any), then the system is
+        # brought up to date once
+        if self._start is not None:
+            self._write_start()
         if self._point:
             if self.log_level < 3:
                 self.debug(f"point: {self._point}")
-            kernel.write_point(self, self._point)
+            self._write_point(self._point)
         self.entered = True
         if self._point is not None:
             settle._propagate_settled(self, self._changes)  # a verb's point: its row is a settled state
@@ -524,6 +550,7 @@ class Scope:
     def __exit__(self, exc_type, exc_value, traceback):
         try:
             try:
+                self._take_traces()  # (the point's Traces end with it: nothing after it runs them)
                 if self._changes is not None:
                     # problems abandoned inside this one (opened after it, never closed): what
                     # they changed goes back first, so this one's own revert or keep has the last word
@@ -573,8 +600,55 @@ class Scope:
 
         return ext
 
+    def _write_point(self, point):
+        """write an input point: its values onto the system (`kernel.write_point`), and its values
+        over time (`trace.Trace`) given to the run, which its build declares (a signal, an
+        integrator: `compiled._named_at_call`), built again now"""
+        values, traces = split_point(point)
+        kernel.write_point(self, values)
+        if traces:
+            self._gave_traces = True
+            self.root._point_traces = traces
+            compiled.compile(self.root, force=True)
+
+    def _take_traces(self):
+        """the values over time this block gave its run taken back, the run built again without
+        them"""
+        if self._gave_traces:
+            self._gave_traces = False
+            self.root._point_traces = None
+            compiled.compile(self.root, force=True)
+
+    def _write_start(self):
+        """write the end state of the problem this root starts after (`after=`), in its change log
+        (its revert puts it back), and start its clock at that problem's end time"""
+        state, time = self._start
+        for obj, name, value in state.values():
+            setattr(obj, name, value)
+        if time is not None:
+            graph.keep_time(self, time)
+            self._time = self._last_time = time
+
+    def _keep_end(self):
+        """the run's end state, on its Result: the values of the addresses the run's change log and
+        this block's hold, as they are now (before this block puts them back), and the clock"""
+        from engforge.problem.graph import KeptTime
+
+        sesh = self.root
+        end = {}
+        for entries in (sesh._changes, self._changes):
+            for key, (obj, name, _) in (entries or {}).items():
+                if isinstance(obj, KeptTime):
+                    continue
+                end[key] = (obj, name, getattr(obj, name))
+        sesh.result.end_state = end
+        sesh.result.end_time = graph.time(sesh.system)
+
     def exit_action(self):
-        """a normal exit: put back what changed, or keep it, per `revert`"""
+        """a normal exit: put back what changed, or keep it, per `revert` (the last point's block
+        keeps the run's end state on its Result first)"""
+        if self._end_of is not None:
+            self._keep_end()
         if self.revert:
             if self.log_level <= 8:
                 self.debug(f"revert")
@@ -890,16 +964,36 @@ class Scope:
 
     @property
     def dynamic_rate_eq(self):
-        # Add Dynamics Rate Equalities
+        """a steady solve's equations: every rate equal to 0, or to the value ``steady=`` holds it
+        at (by its state's path)"""
         sesh = self.root  # (the run's: a block answers as its run)
         dxdt = sesh._dxdt
         base_eq = {}
         if dxdt in [True, None] or dxdt is False:  # zero case
             return base_eq
 
-        # a steady solve (dxdt=0): every rate is an equation
-        base_eq.update(sesh.plan.dynamic_rate)
-        base_eq.update(compiled.filter_vars(sesh.plan.integrator_rates))
+        rates = {}  # state path -> (its equation's name, the rate's reference)
+        for name, ref in sesh.plan.dynamic_rate.items():
+            rates[name] = (name, ref)
+        integrators = sesh.plan.integrators
+        for key, ref in sesh.plan.integrator_rates.items():
+            if ref.key_override:
+                continue  # (a rate computed by a function: no field's rate)
+            name = f"{compiled.get_parent_key(key)}{ref.key}"
+            inst = integrators.get(key)
+            rates[compiled._state_name(key, inst) if inst is not None else name] = (name, ref)
+        held = sesh._steady or {}
+        unknown = sorted(set(held) - set(rates))
+        if unknown:
+            raise IllegalArgument(
+                f"steady: {', '.join(map(repr, unknown))} is no state of {sesh.system.identity} "
+                f"(its states: {', '.join(sorted(rates)) or 'none'})"
+            )
+        for state, (name, ref) in rates.items():
+            if state in held:
+                base_eq[name] = _held_rate(ref, held[state])
+            else:
+                base_eq[name] = ref
         return base_eq
 
     @property
@@ -942,3 +1036,12 @@ class Scope:
 
     def __str__(self):
         return f"Scope[{((self.root or self).verb or 'scope'):^12}][{str(self.session_id)[0:8]}-{str(self._problem_id)[0:8]}][{self.system.identity}]"
+
+
+def _held_rate(ref, value):
+    """the equation of a rate held at `value`: the rate less `value`"""
+
+    def f(sys, prob):
+        return ref.value(sys, prob) - value
+
+    return ref.copy(key=f)

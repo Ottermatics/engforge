@@ -18,7 +18,7 @@ import warnings
 import numpy as np
 
 from engforge import System, forge, field, Solver
-from engforge.expressions import ExpressionError, Trace, parse
+from engforge.expressions import ExpressionError, Column, parse
 from engforge.problem import IllegalArgument
 from engforge.properties import system_property
 from engforge.test.test_repeat_scope import Lg, Site, Trap, clean
@@ -52,7 +52,7 @@ _trap = getattr(np, "trapezoid", None) or np.trapz
 
 
 def trace(*cases, dt=0.1):
-    return Trace([np.asarray(c, dtype=float) for c in cases], [dt * np.arange(len(c)) for c in cases], "runs")
+    return Column([np.asarray(c, dtype=float) for c in cases], [dt * np.arange(len(c)) for c in cases], "runs")
 
 
 def value(text, read):
@@ -83,7 +83,7 @@ class TestTheGrammarOnRows(unittest.TestCase):
 
     def test_a_slice_with_a_step_integrates_over_the_rows_it_selected_and_their_times(self):
         # ([::2] keeps the rows it picks next to each other: integrated over their own times)
-        read = lambda path, keys=None: Trace([np.array([0.0, 1.0, 4.0, 9.0, 16.0])], [np.array([0.0, 0.1, 0.2, 0.3, 0.4])], "runs")
+        read = lambda path, keys=None: Column([np.array([0.0, 1.0, 4.0, 9.0, 16.0])], [np.array([0.0, 0.1, 0.2, 0.3, 0.4])], "runs")
         rows, times = [0.0, 4.0, 16.0], [0.0, 0.2, 0.4]
         self.assertAlmostEqual(value("INT(runs.q[::2])", read), _trap(rows, times), places=12)
         self.assertAlmostEqual(value("INT(runs.q[::-2])", read), _trap(rows, times), places=12)
@@ -109,7 +109,7 @@ class TestTheGrammarOnRows(unittest.TestCase):
         self.assertEqual(value("runs.q", one), 2.5)
 
     def test_runs_with_other_output_times_each_give_their_own_mean(self):
-        read = lambda path, keys=None: Trace(
+        read = lambda path, keys=None: Column(
             [np.array([1.0, 1.0, 1.0]), np.array([3.0, 3.0])], [np.array([0.0, 1.0, 2.0]), np.array([0.0, 0.5])], "runs"
         )
         self.assertEqual(value("MEAN(MEAN(runs.q, by=run))", read), (1.0 + 3.0) / 2)
@@ -147,8 +147,8 @@ class TestTheGrammarOnRows(unittest.TestCase):
 
 
 def two_runs(s, a="run_a", b="run_b", endtime=1.0):
-    s.simulate(site=Site(g=0.8), endtime=endtime, dt=0.1, name=a)()
-    s.simulate(site=Site(g=1.5, w=2.0), endtime=endtime, dt=0.1, name=b)()
+    s.simulate(site=Site(g=0.8), duration=endtime, dt=0.1, name=a)()
+    s.simulate(site=Site(g=1.5, w=2.0), duration=endtime, dt=0.1, name=b)()
 
 
 def rows(case, name, column):
@@ -162,8 +162,8 @@ def rows(case, name, column):
 
 def two_runs_apart(s):
     """run_a at dt 0.1 (11 rows), run_b at dt 0.25 (5 rows)"""
-    s.simulate(site=Site(g=0.8), endtime=1.0, dt=0.1, name="run_a")()
-    s.simulate(site=Site(g=1.5, w=2.0), endtime=1.0, dt=0.25, name="run_b")()
+    s.simulate(site=Site(g=0.8), duration=1.0, dt=0.1, name="run_a")()
+    s.simulate(site=Site(g=1.5, w=2.0), duration=1.0, dt=0.25, name="run_b")()
 
 
 def start_of(proc, text):
@@ -227,10 +227,10 @@ class TestTheQueryOverRuns(unittest.TestCase):
             (said,) = [w for w in got if w.category.__name__ == "MultiValuedWarning"]
             return str(said.message)
 
-        text = warned(lambda s: s.simulate(rho=[0.1, 0.3], endtime=0.5, dt=0.1, name="runs")())
+        text = warned(lambda s: s.simulate(rho=[0.1, 0.3], duration=0.5, dt=0.1, name="runs")())
         self.assertIn("2 cases of runs (the points of its input matrix)", text)
         self.assertNotIn("runs of runs", text)
-        text = warned(lambda s: [s.simulate(rho=r, endtime=0.5, dt=0.1, name="runs")() for r in (0.1, 0.3)])
+        text = warned(lambda s: [s.simulate(rho=r, duration=0.5, dt=0.1, name="runs")() for r in (0.1, 0.3)])
         self.assertIn("2 runs of runs", text)
 
     def test_a_floor_beside_the_runs_means_and_a_floor_of_their_mean(self):
@@ -275,19 +275,19 @@ class TestTheQueryOverRuns(unittest.TestCase):
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="SUM(case_*.quality[-1])") as pb:
-                pb.simulate(endtime=0.5, dt=0.1, name="runs")
+                pb.simulate(duration=0.5, dt=0.1, name="runs")
         self.assertIn("runs", str(said.exception))
         self.assertTrue(clean())
 
     def test_a_pattern_over_laid_out_children(self):
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="SUM(run_*.quality[-1])") as pb:
-            pb.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="run_a")
-            pb.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name="run_b")
+            pb.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="run_a")
+            pb.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name="run_b")
         named = Lg(site=Site())
         with named.solve(vars="kp", obj="SUM(runs.quality[-1])") as pb:
-            pb.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="runs")
-            pb.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name="runs")
+            pb.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="runs")
+            pb.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name="runs")
         self.assertEqual(s.kp, named.kp)
 
 
@@ -312,7 +312,7 @@ class TestRunsThatDidNotEnd(unittest.TestCase):
         s = self.s
         with s.solve(vars="kp", obj="SUM(runs.quality[-1])", config=ONE) as proc:
             while proc.next():
-                with s.simulate(endtime=1.0, dt=0.1, name="runs") as run:
+                with s.simulate(duration=1.0, dt=0.1, name="runs") as run:
                     while run.next():
                         if s.time >= 0.3:
                             run.stop()
@@ -326,7 +326,7 @@ class TestRunsThatDidNotEnd(unittest.TestCase):
     def test_a_run_left_with_its_error_caught(self):
         def step(s):
             try:
-                with s.simulate(endtime=1.0, dt=0.1, name="runs") as run:
+                with s.simulate(duration=1.0, dt=0.1, name="runs") as run:
                     while run.next():
                         if s.time >= 0.3:
                             break
@@ -338,7 +338,7 @@ class TestRunsThatDidNotEnd(unittest.TestCase):
     def test_a_run_that_failed_with_its_error_caught(self):
         def step(s):
             try:
-                with s.simulate(endtime=1.0, dt=0.1, name="runs") as run:
+                with s.simulate(duration=1.0, dt=0.1, name="runs") as run:
                     while run.next():
                         if s.time >= 0.3:
                             raise ValueError("past a limit")
@@ -357,11 +357,11 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
         with s.solve(vars="kp", obj=obj, config=ONE) as outer:
             while outer.next():
                 if outer_runs:
-                    s.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="runs")()
+                    s.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="runs")()
                 with s.eval(name=inner_name) as inner:
                     while inner.next():
                         for name in inner_runs:
-                            s.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name=name)()
+                            s.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name=name)()
         self.assertTrue(clean())
         return start_of(outer, obj)
 
@@ -370,7 +370,7 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
         with s.solve(vars="kp", obj=obj, config=ONE) as outer:
             while outer.next():
                 for name in names:
-                    s.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name=name)()
+                    s.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name=name)()
         self.assertTrue(clean())
         return start_of(outer, obj)
 
@@ -384,8 +384,8 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="SUM(runs.quality[-1])", config=ONE) as alone:
             while alone.next():
-                s.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="runs")()
-                s.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name="runs")()
+                s.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="runs")()
+                s.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name="runs")()
         self.assertEqual(both, start_of(alone, "SUM(runs.quality[-1])"))
         self.assertTrue(clean())
 
@@ -404,7 +404,7 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
                     for name, g in (("inner_a", 0.8), ("inner_b", 1.5)):
                         with s.eval(name=name) as inner:
                             while inner.next():
-                                s.simulate(site=Site(g=g), endtime=0.5, dt=0.1, name="runs")()
+                                s.simulate(site=Site(g=g), duration=0.5, dt=0.1, name="runs")()
             self.assertTrue(clean())
             return start_of(outer, obj)
 
@@ -425,11 +425,11 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
             with s.solve(vars="kp", obj=obj, config=ONE) as pb:
                 if nested:
                     with pb.eval(name="inner") as inner:
-                        inner.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="run_a")
-                        inner.simulate(site=Site(g=1.5), endtime=0.5, dt=0.1, name="run_b")
+                        inner.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="run_a")
+                        inner.simulate(site=Site(g=1.5), duration=0.5, dt=0.1, name="run_b")
                 else:
-                    pb.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="run_a")
-                    pb.simulate(site=Site(g=1.5), endtime=0.5, dt=0.1, name="run_b")
+                    pb.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="run_a")
+                    pb.simulate(site=Site(g=1.5), duration=0.5, dt=0.1, name="run_b")
             self.assertTrue(clean())
             return start_of(pb, obj)
 
@@ -445,7 +445,7 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             with s.solve(vars="kp", obj="SUM(inner.runs.quality[-1])", config=ONE) as pb:
                 with pb.eval(name="inner") as inner:
-                    inner.simulate(endtime=0.5, dt=0.1, name="runs")
+                    inner.simulate(duration=0.5, dt=0.1, name="runs")
         self.assertIn("runs labels runs it makes", str(said.exception))
         self.assertIn("runs.quality", str(said.exception))
         self.assertTrue(clean())
@@ -457,7 +457,7 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
             try:
                 with s.eval(name=name, rho=[0.1, 0.2]) as inner:
                     while inner.next():
-                        s.simulate(endtime=0.5, dt=0.1, name="runs")()
+                        s.simulate(duration=0.5, dt=0.1, name="runs")()
                         break
             except IllegalArgument:
                 pass
@@ -465,9 +465,9 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
         def failed_inside(s, name):
             with s.eval(name=name) as inner:
                 while inner.next():
-                    s.simulate(endtime=0.5, dt=0.1, name="run_a")()
+                    s.simulate(duration=0.5, dt=0.1, name="run_a")()
                     try:
-                        with s.simulate(endtime=0.5, dt=0.1, name="run_b") as run:
+                        with s.simulate(duration=0.5, dt=0.1, name="run_b") as run:
                             while run.next():
                                 raise ValueError("past a limit")
                     except ValueError:
@@ -476,8 +476,8 @@ class TestLabelsWhereverTheyRan(unittest.TestCase):
         def stopped_inside(s, name):
             with s.eval(name=name) as inner:
                 while inner.next():
-                    s.simulate(endtime=0.5, dt=0.1, name="run_a")()
-                    with s.simulate(endtime=0.5, dt=0.1, name="run_b") as run:
+                    s.simulate(duration=0.5, dt=0.1, name="run_a")()
+                    with s.simulate(duration=0.5, dt=0.1, name="run_b") as run:
                         while run.next():
                             if s.time >= 0.2:
                                 run.stop()

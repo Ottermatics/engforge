@@ -128,7 +128,7 @@ class TestTimeAxis(unittest.TestCase):
         for M in (Mover, MoverMode):
             decl = attrs.fields_dict(M)["move"].type
             self.assertIs(decl.axis, Time)
-            df = M().simulate(dt=0.5, endtime=1.0)().dataframe
+            df = M().simulate(dt=0.5, duration=1.0)().dataframe
             self.assertAlmostEqual(df["x"].iloc[-1], 1.0, places=6)
 
     def test_axis_integrate_stores_axis(self):

@@ -217,7 +217,7 @@ def solve_balance(man):
     """
     # engforge writes one progress "." to stdout per run; give it a label
     print("  solving            ", end="", flush=True)
-    res = man.solve(combos="balance", slv_vars="*")()
+    res = man.solve(combos="balance")()
     print()
     return res
 

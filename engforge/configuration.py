@@ -90,11 +90,28 @@ def run_pre_compile(acls):
 
 
 # Wraps Configuration with a decorator, similar to @attrs.define(**options)
+def _refuse_reserved(cls):
+    """a field or a slot named like an option of a verb is refused (`options.RESERVED`): given to a
+    verb, the name would be the option. ``name`` is the object's identity, and stays"""
+    from engforge.problem.options import IllegalArgument, RESERVED
+
+    declared = set()  # (a signal, an unknown, an equation, an integrator: no input of a verb)
+    for kind in ("signals_attributes", "solvers_attributes", "transients_attributes"):
+        declared.update(getattr(cls, kind, dict)())
+    taken = sorted(f.name for f in attrs.fields(cls) if f.name in RESERVED and f.name not in declared)
+    if taken:
+        raise IllegalArgument(
+            f"{cls.__name__}: {', '.join(taken)} is the name of an option of a verb "
+            f"(eval, solve, search, simulate), so no field or slot is named so: rename it"
+        )
+
+
 def forge(cls=None, **kwargs):
     """Wrap all Configurations with this decorator with the following behavior
     1) we use the callback when any property changes
     2) repr is default
-    3) hash is by object identity"""
+    3) hash is by object identity
+    4) a field or a slot named like an option of a verb is refused (`_refuse_reserved`)"""
 
     # Define defaults and handle conflicts
     dflts = dict(repr=False, eq=False, slots=False, kw_only=True, hash=False)
@@ -114,6 +131,7 @@ def forge(cls=None, **kwargs):
                 **kwargs,
             )
 
+            _refuse_reserved(acls)
             # must be here since can't inspect till after fields corrected
             run_pre_compile(acls)  # custom class compiler (ALL mro hooks)
             acls.validate_class()
@@ -131,6 +149,7 @@ def forge(cls=None, **kwargs):
         )
         if FORGE_DEBUG.in_env:
             change_all_log_levels(inst=acls, new_log_level=FORGE_DEBUG.secret)
+        _refuse_reserved(acls)
         # must be here since can't inspect till after fields corrected
         run_pre_compile(acls)  # custom class compiler (ALL mro hooks)
         acls.validate_class()

@@ -39,7 +39,7 @@ class Tank(System):
 
     @Solver.procedure(mode="each", combos="fit")
     def run(self):
-        h1 = self.simulate(dt=0.1, endtime=1.0)().dataframe["h"].iloc[-1]
+        h1 = self.simulate(dt=0.1, duration=1.0)().dataframe["h"].iloc[-1]
         self.miss = (h1 - 0.5) ** 2
 
 
@@ -127,7 +127,7 @@ class Said:
 
 
 def miss_of(tank):
-    return (tank.simulate(dt=0.1, endtime=1.0)().dataframe["h"].iloc[-1] - 0.5) ** 2
+    return (tank.simulate(dt=0.1, duration=1.0)().dataframe["h"].iloc[-1] - 0.5) ** 2
 
 
 def clean():
@@ -193,7 +193,7 @@ class TestStepsOfEachVerb(unittest.TestCase):
     def test_a_transient_steps_through_its_output_times(self):
         t = Tank()
         times = []
-        with t.simulate(dt=0.25, endtime=1.0) as proc:
+        with t.simulate(dt=0.25, duration=1.0) as proc:
             while proc.next():
                 times.append(t.time)
         self.assertEqual(times, [0.0, 0.25, 0.5, 0.75, 1.0])
@@ -201,7 +201,7 @@ class TestStepsOfEachVerb(unittest.TestCase):
     def test_a_body_that_writes_restarts_the_march_there(self):
         # q steps from 1 to 0 at t = 0.5: h rises to 1 - e^-0.5, then decays from there
         t = Tank()
-        with t.simulate(dt=0.25, endtime=1.0, revert=False) as proc:
+        with t.simulate(dt=0.25, duration=1.0, revert=False) as proc:
             while proc.next():
                 if t.time == 0.5:
                     t.q = 0.0
@@ -212,9 +212,9 @@ class TestStepsOfEachVerb(unittest.TestCase):
         # a child that sets a field and puts it back changes no field: the stepper goes on, bit for
         # bit (one given q, which the rate reads, is refused: the input watch)
         plain = Tank()
-        plain.simulate(dt=0.25, endtime=1.0, revert=False)()
+        plain.simulate(dt=0.25, duration=1.0, revert=False)()
         t = Tank()
-        with t.simulate(dt=0.25, endtime=1.0, revert=False) as pb:
+        with t.simulate(dt=0.25, duration=1.0, revert=False) as pb:
             pb.eval(miss=[3.0])
         self.assertEqual((t.h, t.miss), (plain.h, 0.0))
 
@@ -318,7 +318,7 @@ class TestRefusals(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as said:
             with pb:
                 while pb.next():
-                    pb.simulate(dt=0.5, endtime=1.0, name="sim")
+                    pb.simulate(dt=0.5, duration=1.0, name="sim")
         self.assertIn("name=", str(said.exception))
         self.assertTrue(clean())
         self.assertEqual([case.children for case in pb().cases], [[], []])
@@ -331,7 +331,7 @@ class TestRefusals(unittest.TestCase):
             warnings.simplefilter("always")
             with t.eval(q=[1.0]) as proc:
                 while proc.next():
-                    t.simulate(dt=0.5, endtime=1.0)  # the () forgotten
+                    t.simulate(dt=0.5, duration=1.0)  # the () forgotten
             gc.collect()
         text = " ".join(str(w.message) for w in said)
         self.assertIn("was never run", text)

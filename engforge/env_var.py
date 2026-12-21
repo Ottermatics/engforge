@@ -8,6 +8,7 @@ For example add: `db_driver(DB_HOST.secret,DB_PASSWORD.secret,...)
 """
 
 import os
+import socket
 from engforge.logging import LoggingMixin
 from typing import Any
 
@@ -160,3 +161,9 @@ class EnvVariable(LoggingMixin):
     @property
     def in_env(self):
         return self.var_name in os.environ
+
+
+#: the name a Slack notification gives this host (`LoggingMixin.slack_notification`)
+HOSTNAME = EnvVariable("FORGE_HOSTNAME", default=socket.gethostname().upper(), obscure=False, dontovrride=True)
+#: the Slack webhook `LoggingMixin.critical` posts to; none where it is not set
+SLACK_WEBHOOK = EnvVariable("FORGE_SLACK_LOG_WEBHOOK", default=None, obscure=True, dontovrride=True)

@@ -6,7 +6,9 @@ by key. ``result.record`` is the record as one DataFrame. The loop hands over ea
 returns ``(i, state)`` and None when no step is left; ``for i, state in proc:`` is the same loop."""
 
 import math
+import os
 import unittest
+from unittest import mock
 import warnings
 
 import numpy as np
@@ -38,8 +40,8 @@ class Rise(System):
 
 
 def conditions(s, name="sims"):
-    s.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name=name)()
-    s.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name=name)()
+    s.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name=name)()
+    s.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name=name)()
 
 
 def at_step(df, label, step, loop="solve"):
@@ -100,8 +102,8 @@ class TestTheRecordKeysEveryRun(unittest.TestCase):
             s = Lg(site=Site())
             with s.solve(vars="kp", obj=text, config=ONE) as proc:
                 for i, state in proc:
-                    s.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name=name(i, 0))()
-                    s.simulate(site=Site(g=1.5, w=2.0), endtime=0.5, dt=0.1, name=name(i, 1))()
+                    s.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name=name(i, 0))()
+                    s.simulate(site=Site(g=1.5, w=2.0), duration=0.5, dt=0.1, name=name(i, 1))()
             self.assertTrue(clean())
             return proc.result.cases[-1].output["Yobj"][text], s.kp
 
@@ -127,7 +129,7 @@ class TestLoopsBelow(unittest.TestCase):
             while outer.next():
                 with s.eval(rho=[0.1, 0.3], name="inner") as inner:
                     while inner.next():
-                        s.simulate(endtime=0.5, dt=0.1, name="sims")()
+                        s.simulate(duration=0.5, dt=0.1, name="sims")()
         self.assertTrue(clean())
         return outer
 
@@ -187,7 +189,7 @@ class TestOutputTimes(unittest.TestCase):
         s = Rise()
         with s.solve(vars="x", obj=obj, config=ONE) as p:
             while p.next():
-                with s.simulate(endtime=0.75, dt=0.25, name="sim") as sim:
+                with s.simulate(duration=0.75, dt=0.25, name="sim") as sim:
                     while sim.next():
                         step(s)
         self.assertTrue(clean())
@@ -228,7 +230,7 @@ class TestOutcomes(unittest.TestCase):
     def test_a_run_left_or_failed_is_refused(self):
         def left(s):
             try:
-                with s.simulate(endtime=1.0, dt=0.1, name="runs") as run:
+                with s.simulate(duration=1.0, dt=0.1, name="runs") as run:
                     while run.next():
                         if s.time >= 0.3:
                             break
@@ -237,7 +239,7 @@ class TestOutcomes(unittest.TestCase):
 
         def failed(s):
             try:
-                with s.simulate(endtime=1.0, dt=0.1, name="runs") as run:
+                with s.simulate(duration=1.0, dt=0.1, name="runs") as run:
                     while run.next():
                         if s.time >= 0.3:
                             raise ValueError("past a limit")
@@ -252,7 +254,7 @@ class TestOutcomes(unittest.TestCase):
             try:
                 with s.eval(rho=[0.1, 0.2], name="inner") as inner:
                     while inner.next():
-                        s.simulate(endtime=0.5, dt=0.1, name="runs")()
+                        s.simulate(duration=0.5, dt=0.1, name="runs")()
                         break
             except IllegalArgument:
                 pass
@@ -263,7 +265,7 @@ class TestOutcomes(unittest.TestCase):
         s = Lg(site=Site())
         with s.solve(vars="kp", obj="SUM(runs.quality[-1])", config=ONE) as proc:
             while proc.next():
-                with s.simulate(endtime=1.0, dt=0.1, name="runs") as run:
+                with s.simulate(duration=1.0, dt=0.1, name="runs") as run:
                     while run.next():
                         if s.time >= 0.3:
                             run.stop()
@@ -283,7 +285,7 @@ class TestTheView(unittest.TestCase):
         runs = []
         with s.solve(vars="kp", obj="MEAN(sims.quality[-1])", config=ONE) as proc:
             for i, state in proc:
-                runs.append((i, s.simulate(site=Site(g=0.8), endtime=0.5, dt=0.1, name="sims")()))
+                runs.append((i, s.simulate(site=Site(g=0.8), duration=0.5, dt=0.1, name="sims")()))
         df = proc.result.record
         for i, result in runs:
             rows = at_step(df, "sims", i)
@@ -299,7 +301,7 @@ class TestTheView(unittest.TestCase):
         inner = []
         with s.solve(vars="kp", obj="MEAN(sims.quality[-1])", config=ONE) as proc:
             while proc.next():
-                inner.append(s.simulate(endtime=0.5, dt=0.1, name="sims")())
+                inner.append(s.simulate(duration=0.5, dt=0.1, name="sims")())
         with self.assertRaises(IllegalArgument) as said:
             inner[0].record
         self.assertIn("record", str(said.exception))
@@ -313,10 +315,11 @@ class TestTheCap(unittest.TestCase):
         s = Lg(site=Site())
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
-            with s.solve(vars="kp", obj="MEAN(sims.quality[-1])", config=ONE, record_rows=20) as proc:
-                while proc.next():
-                    conditions(s)
-        capped = [w for w in seen if "record_rows=20" in str(w.message)]
+            with mock.patch.dict(os.environ, {"FORGE_RECORD_ROWS": "20"}):
+                with s.solve(vars="kp", obj="MEAN(sims.quality[-1])", config=ONE) as proc:
+                    while proc.next():
+                        conditions(s)
+        capped = [w for w in seen if "FORGE_RECORD_ROWS=20" in str(w.message)]
         self.assertEqual(len(capped), 1)
         self.assertLessEqual(len(proc.result.record), 20)
         self.assertTrue(clean())
@@ -325,20 +328,21 @@ class TestTheCap(unittest.TestCase):
         s = Lg(site=Site())
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            with self.assertRaises(IllegalArgument) as said:
-                with s.solve(vars="kp", obj="MEAN(sims.quality[-1, solve=0])", record_rows=30) as proc:
+            with self.assertRaises(IllegalArgument) as said, mock.patch.dict(os.environ, {"FORGE_RECORD_ROWS": "30"}):
+                with s.solve(vars="kp", obj="MEAN(sims.quality[-1, solve=0])") as proc:
                     while proc.next():
                         conditions(s)
-        self.assertIn("record_rows=30", str(said.exception))
+        self.assertIn("FORGE_RECORD_ROWS=30", str(said.exception))
         self.assertTrue(clean())
 
-    def test_the_cap_is_an_option_of_the_outermost_problem(self):
+    def test_the_cap_is_a_setting_not_an_option(self):
         s = Lg(site=Site())
         with self.assertRaises(IllegalArgument) as said:
-            with s.solve(vars="kp", obj="MEAN(sims.quality[-1])", config=ONE) as proc:
-                while proc.next():
-                    s.simulate(endtime=0.5, dt=0.1, name="sims", record_rows=10)()
-        self.assertIn("outermost", str(said.exception))
+            s.simulate(duration=0.5, dt=0.1, name="sims", record_rows=10)
+        self.assertIn("record_rows", str(said.exception))
+        with mock.patch.dict(os.environ, {"FORGE_RECORD_ROWS": "0"}), self.assertRaises(IllegalArgument) as said:
+            s.simulate(duration=0.5, dt=0.1)()
+        self.assertIn("FORGE_RECORD_ROWS", str(said.exception))
         self.assertTrue(clean())
 
 
@@ -379,7 +383,7 @@ class TestTheLoopHandsOverTheStep(unittest.TestCase):
     def test_a_simulates_steps_are_its_output_times(self):
         s = Rise()
         seen = []
-        with s.simulate(endtime=0.75, dt=0.25) as sim:
+        with s.simulate(duration=0.75, dt=0.25) as sim:
             for i, state in sim:
                 seen.append((i, state["time"], s.time))
         self.assertEqual([(i, t) for i, t, _ in seen], [(0, 0.0), (1, 0.25), (2, 0.5), (3, 0.75)])

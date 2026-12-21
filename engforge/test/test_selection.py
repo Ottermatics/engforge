@@ -17,7 +17,7 @@ import warnings
 
 import numpy as np
 
-from engforge.expressions import ExpressionError, FUNCTIONS, Trace, function, parse
+from engforge.expressions import ExpressionError, FUNCTIONS, Column, function, parse
 
 _trap = getattr(np, "trapezoid", None) or np.trapz
 
@@ -31,7 +31,7 @@ def times(n, dt=0.1):
 
 
 def runs(*cases, name="runs", timed=True):
-    return Trace(
+    return Column(
         [np.asarray(c, dtype=float) for c in cases],
         [times(len(c)) if timed else None for c in cases],
         name,
@@ -53,7 +53,7 @@ class Reader:
         label, _, column = path.partition(".")
         cases = self.labels[label]
         if column == "time":
-            return Trace([times(len(c)) for c in cases], [times(len(c)) for c in cases], label)
+            return Column([times(len(c)) for c in cases], [times(len(c)) for c in cases], label)
         return runs(*cases, name=label)
 
 

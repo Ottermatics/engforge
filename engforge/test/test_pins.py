@@ -118,7 +118,7 @@ class Feed(System):
 class TestPinned(unittest.TestCase):
     def test_transient_with_a_solve_at_every_step(self):
         f = Follower()
-        res = f.simulate(dt=0.05, endtime=1.0, run_solver=True)()
+        res = f.simulate(dt=0.05, duration=1.0, run_solver=True)()
         df = res.dataframe
         self.assertEqual(len(res.cases), 1)
         self.assertEqual(len(df), 21)  # a row every 0.05 (S4: until then, one per rate evaluation)
@@ -131,7 +131,7 @@ class TestPinned(unittest.TestCase):
 
     def test_transient_without_the_solve(self):
         f = Follower()
-        res = f.simulate(dt=0.05, endtime=1.0)()
+        res = f.simulate(dt=0.05, duration=1.0)()
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], 1.393469, places=5)
         self.assertEqual(res.dataframe["q"].iloc[-1], 3.0)
 
@@ -169,7 +169,8 @@ class TestDefects(unittest.TestCase):
         a, b = Part(gain=2.0), Part(gain=3.0)
         bench = Bench(part=a)
         res = bench.solve(part=[a, b])()
-        self.assertAlmostEqual(a.x, 3.0, places=5)
+        self.assertAlmostEqual(res.dataframe["part.x"].iloc[0], 3.0, places=5)
+        self.assertEqual(a.x, 1.0)  # (its point is put back: each point starts from the start)
         self.assertAlmostEqual(b.x, 2.0, places=5)
         self.assertEqual(b.inp, 5.0)
         self.assertEqual(len(res.dataframe), 2)

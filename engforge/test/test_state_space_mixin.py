@@ -126,7 +126,7 @@ class TestTheSeam(unittest.TestCase):
             self.assertIn(name, vars(Decay), name)
 
     def test_a_part_given_by_the_seam_is_marched(self):
-        df = Holds(part=Decay()).simulate(dt=0.1, endtime=1.0)().dataframe
+        df = Holds(part=Decay()).simulate(dt=0.1, duration=1.0)().dataframe
         self.assertEqual(len(df), 11)
         for t, x in zip(df["time"], df["part.x"]):
             self.assertAlmostEqual(x, 1.5 - 0.5 * math.exp(-2.0 * t), places=4)
@@ -134,7 +134,7 @@ class TestTheSeam(unittest.TestCase):
 
     def test_a_part_given_by_the_seam_is_solved_steady(self):
         h = Holds(part=Decay())
-        out = h.solve(dxdt=0, slv_vars="part.x")()["output"][0]
+        out = h.solve(steady=True)()["output"][0]
         self.assertTrue(out["success"])
         self.assertAlmostEqual(h.part.x, 1.5, places=6)
         self.assertGreater(getattr(h.part, "built", 0), 0)

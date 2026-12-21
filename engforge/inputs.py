@@ -6,7 +6,7 @@ Three input forms ride the one kwargs channel:
   * GROUP keys       ``"a,b": [(1,2),(3,4)]``         -> comma-joined subkeys whose
                      rows vary JOINTLY (zipped) and cross the other factors —
                      a partial factorial, not a complete outer product
-  * ``sequence=[{...},{...}]``                        -> row-dict group, crossed
+  * rows, ``inputs=[{...},{...}]``                    -> row-dict group, crossed
                      innermost, overriding on key collision
 
 This module is deliberately pure (no engforge imports, stdlib only): the
