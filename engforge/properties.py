@@ -10,9 +10,11 @@ the object's fields and the components it holds:
   reads the clock is computed again at another time. A list or an array changed in place is no
   write (``mark_changed()`` says so). The rule must follow the getter, or ``reads=`` states what it
   reads. Only a component or a system keeps one;
-- ``save=False`` takes any value and keeps it out of rows and of the class's table.
+- ``save=False`` takes any value and keeps it out of rows.
 
-A value computed once per object is a ``functools.cached_property``.
+A class's property table (`properties_of`) holds every property its objects have, each with its
+``save`` flag; rows record the saved ones. A value computed once per object is a
+``functools.cached_property``.
 """
 
 import copy
@@ -73,6 +75,8 @@ class engforge_prop:
     must_return = False
     #: the paths the getter reads, as stated (``reads=``): its row (engforge.access)
     reads = None
+    #: recorded in rows (a `system_property` is, unless ``save=False``)
+    save = False
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -147,6 +151,31 @@ class engforge_prop:
         return self._carry_reads(type(self)(self.fget, self.fset, fdel, self.__doc__))
 
 
+#: kept on a class, in its own __dict__: its property table (`properties_of`)
+_TABLE = "_engforge_properties"
+
+
+def properties_of(cls, recache=False) -> dict:
+    """the class's property table: ``{name: engforge_prop}`` of every property an object of `cls`
+    has, saved or not (each says with its ``save``), defined on the class or on any class it
+    inherits from (a plain mixin too), as the class resolves the name. Made once and kept in the
+    class's own __dict__ (a subclass makes its own); ``recache=True`` makes it again."""
+    found = None if recache else cls.__dict__.get(_TABLE)
+    if found is None:
+        found, seen = {}, set()
+        for klass in cls.__mro__:
+            for name, value in vars(klass).items():
+                if name not in seen:
+                    seen.add(name)  # (the first class holding the name decides what it is)
+                    if isinstance(value, engforge_prop):
+                        found[name] = value
+        try:
+            setattr(cls, _TABLE, found)
+        except TypeError:  # (a built-in class)
+            pass
+    return found
+
+
 _the_graph = None
 
 
@@ -198,7 +227,8 @@ class system_property(engforge_prop):
       reads the clock is computed again at another time. A getter whose row the map cannot follow
       cannot be cached: its first read raises and asks for ``reads=``.
     - ``save=True`` (default): recorded in every row, so its return annotation is int, float or
-      str. ``save=False``: any value, kept out of rows and of the class's table.
+      str. ``save=False``: any value, kept out of rows (a property of the class all the same:
+      `properties_of`).
     - ``units=``: the unit of the value; ``reads=``: the paths the getter reads, stated: its row
       (`engforge.access`); ``label=`` and ``desc=``: its label and description.
 

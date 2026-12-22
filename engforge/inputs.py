@@ -9,7 +9,8 @@ Three input forms ride the one kwargs channel:
   * rows, ``inputs=[{...},{...}]``                    -> row-dict group, crossed
                      innermost, overriding on key collision
 
-This module is deliberately pure (no engforge imports, stdlib only): the
+This module is stdlib only, but for the error it refuses a shape with
+(`engforge.problem.IllegalArgument`, imported where it is raised): the
 engforge-specific validation (field/slot existence, value types) stays in
 ``SolveableMixin.parse_run_kwargs``; the CLI/JSON input-set loaders below are
 skins over these functions.
@@ -46,11 +47,25 @@ def is_group_key(key: str) -> bool:
     return isinstance(key, str) and "," in key
 
 
+def _refused(message):
+    """the error a shape given wrong is refused with"""
+    from engforge.problem.options import IllegalArgument
+
+    return IllegalArgument(message)
+
+
 def split_group_key(key: str) -> list:
-    """split ``"a, comp.b"`` into subkeys (each may be dotted); validates shape"""
+    """split ``"a, comp.b"`` into subkeys (each may be dotted); an empty subkey and a subkey
+    named twice are refused"""
     subkeys = [k.strip() for k in key.split(",")]
-    assert all(subkeys), f"empty subkey in group {key!r}"
-    assert len(subkeys) == len(set(subkeys)), f"duplicate subkey in group {key!r}"
+    if not all(subkeys):
+        raise _refused(
+            f"{key!r}: a group's key names its inputs joined by commas ('a,comp.b'); it names an "
+            f"empty one"
+        )
+    twice = sorted({k for k in subkeys if subkeys.count(k) > 1})
+    if twice:
+        raise _refused(f"{key!r}: a group's key names each input once; it names {', '.join(twice)} twice")
     return subkeys
 
 
@@ -62,20 +77,26 @@ def normalize_group_rows(key: str, subkeys: list, rows) -> list:
     """
     if isinstance(rows, tuple) and not any(isinstance(r, (list, tuple)) for r in rows):
         rows = [rows]  # single row given bare
-    assert isinstance(rows, list), (
-        f"group {key!r} requires a list of rows, got {type(rows).__name__}"
-    )
+    names = ", ".join(subkeys)
+    if not isinstance(rows, list):
+        raise _refused(
+            f"{key}={rows!r}: a group takes a list of rows, each a tuple of one value for each of "
+            f"{names}"
+        )
     out = []
     for i, row in enumerate(rows):
-        assert isinstance(row, (list, tuple)), (
-            f"group {key!r} row {i} must be a tuple/list, got {row!r}"
-        )
-        assert len(row) == len(subkeys), (
-            f"group {key!r} row {i} has {len(row)} values for "
-            f"{len(subkeys)} subkeys {subkeys}: {row!r}"
-        )
+        if not isinstance(row, (list, tuple)):
+            raise _refused(
+                f"{key}: row {i} is {row!r}: a row is a tuple of one value for each of {names}"
+            )
+        if len(row) != len(subkeys):
+            raise _refused(
+                f"{key}: row {i} {row!r} has {len(row)} value{'s' if len(row) != 1 else ''}: a row "
+                f"has one for each of {names} ({len(subkeys)})"
+            )
         out.append(tuple(row))
-    assert out, f"group {key!r} has no rows"
+    if not out:
+        raise _refused(f"{key}=[]: a group takes at least one row")
     return out
 
 
@@ -138,25 +159,29 @@ def load_input_sets(path: str) -> dict:
     """
     with open(path) as fp:
         doc = json.load(fp)
-    assert isinstance(doc, dict), f"input-set file must be a JSON object: {path}"
+    if not isinstance(doc, dict):
+        raise _refused(f"{path}: an input-set file holds a JSON object, not a {type(doc).__name__}")
 
     if any(k in doc for k in RESERVED_SECTIONS):
         unknown = [k for k in doc if k not in RESERVED_SECTIONS]
-        assert not unknown, (
-            f"unknown top-level section(s) {unknown} in {path}; a sectioned "
-            f"input-set may only contain {RESERVED_SECTIONS}"
-        )
+        if unknown:
+            raise _refused(
+                f"{path}: unknown top-level section(s) {unknown}: a sectioned input-set holds only "
+                f"{', '.join(RESERVED_SECTIONS)}"
+            )
         inputs = doc.get("inputs", {}) or {}
         settings = doc.get("settings", {}) or {}
         sequence = doc.get("sequence", None)
     else:
         inputs, settings, sequence = doc, {}, None
 
-    assert isinstance(inputs, dict), f"'inputs' must be an object in {path}"
-    assert isinstance(settings, dict), f"'settings' must be an object in {path}"
-    assert sequence is None or (
+    for section, value in (("inputs", inputs), ("settings", settings)):
+        if not isinstance(value, dict):
+            raise _refused(f"{path}: {section!r} is an object (a JSON dict), not {value!r}")
+    if sequence is not None and not (
         isinstance(sequence, list) and all(isinstance(r, dict) for r in sequence)
-    ), f"'sequence' must be a list of objects in {path}"
+    ):
+        raise _refused(f"{path}: 'sequence' is a list of objects (JSON dicts), not {sequence!r}")
 
     return {"inputs": inputs, "settings": settings, "sequence": sequence}
 
@@ -177,6 +202,7 @@ def parse_set_overrides(pairs: list) -> dict:
     for pair in pairs or []:
         key, sep, value = pair.partition("=")
         key = key.strip()
-        assert sep and key, f"--set expects KEY=VALUE, got {pair!r}"
+        if not (sep and key):
+            raise _refused(f"--set {pair!r}: --set takes KEY=VALUE")
         out[key] = parse_cli_value(value)
     return out

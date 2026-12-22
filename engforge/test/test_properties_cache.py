@@ -4,7 +4,8 @@
   int, float or str).
 - ``cache=True``: the value is kept until something its row reads is written (the access rule's
   row, or ``reads=``).
-- ``save=False``: any value, not recorded in rows, and no value of the class's table.
+- ``save=False``: any value, not recorded in rows (the class's property table holds it, its
+  ``save`` off).
 - A value computed once per object is a ``functools.cached_property``.
 """
 

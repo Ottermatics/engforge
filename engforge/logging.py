@@ -85,6 +85,14 @@ class LoggingMixin(logging.Filter):
 
     log_fmt = "[%(name)-24s]%(message)s"
 
+    def _passes(self, level) -> bool:
+        """a message at `level` would be written: its logger says, or, while the object has none,
+        the level its logger is made with (`LOG_LEVEL`). A message below the level makes no
+        logger."""
+        if self._log is not None:
+            return self._log.isEnabledFor(level)
+        return level >= LOG_LEVEL and logging.Logger.manager.disable < level
+
     @property
     def logger(self):
         if self._log is None:
@@ -124,37 +132,32 @@ class LoggingMixin(logging.Filter):
 
     def msg(self, *args, lvl=5):
         """Writes to log... this should be for raw data or something... least priorty"""
-        if self.log_on:
-            logger = self.logger
-            if logger.isEnabledFor(lvl):  # (the message is built only when it is written)
-                logger.log(lvl, self.message_with_identiy(self.extract_message(args), "blue"))
+        if self.log_on and self._passes(lvl):  # (the message is built only when it is written)
+            self.logger.log(lvl, self.message_with_identiy(self.extract_message(args), "blue"))
 
     def debug(self, *args):
         """Writes at a low level to the log file... usually this should
         be detailed messages about what exactly is going on"""
-        if self.log_on:
-            logger = self.logger
-            if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(self.message_with_identiy(self.extract_message(args), "cyan"))
+        if self.log_on and self._passes(logging.DEBUG):
+            self.logger.debug(self.message_with_identiy(self.extract_message(args), "cyan"))
 
     def info(self, *args):
         """Writes to log but with info category, these are important typically
         and inform about progress of process in general"""
-        if self.log_on:
-            logger = self.logger
-            if logger.isEnabledFor(logging.INFO):
-                logger.info(self.message_with_identiy(self.extract_message(args), "white"))
+        if self.log_on and self._passes(logging.INFO):
+            self.logger.info(self.message_with_identiy(self.extract_message(args), "white"))
 
     def warning(self, *args):
         """Writes to log as a warning"""
-        self.logger.warning(
-            self.message_with_identiy("WARN: " + self.extract_message(args), "yellow")
-        )
+        if self._passes(logging.WARNING):
+            self.logger.warning(
+                self.message_with_identiy("WARN: " + self.extract_message(args), "yellow")
+            )
 
     def error(self, error, msg=""):
         """Writes to log as a error"""
-
-        # fmt = 'ERROR: {msg!r}|{err!r}'
+        if not self._passes(logging.ERROR):
+            return
 
         tb = error.__traceback__
         fmt = "ERROR:{msg}->{err}"
@@ -170,7 +173,8 @@ class LoggingMixin(logging.Filter):
         (`slack_notification`)"""
         msg = self.extract_message(args)
         msg = self.message_with_identiy(msg, "magenta")
-        self.logger.critical(msg)
+        if self._passes(logging.CRITICAL):
+            self.logger.critical(msg)
         self.slack_notification(self.identity.title(), msg)
 
     def slack_notification(self, category, message):

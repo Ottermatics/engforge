@@ -22,8 +22,8 @@ from engforge.expressions import STRATEGIES
 from engforge.problem import checks, compiled, kernel, settle
 from engforge.problem.checks import _marching_children
 from engforge.problem.compiled import Layout, _rate_plan
-from engforge.problem.options import IllegalArgument
-from engforge.problem.scope import Scope
+from engforge.problem.options import IllegalArgument, RunError
+from engforge.problem.scope import Scope, _feasible
 from engforge.problem.settle import _running_procedures
 from engforge.problem.graph import graph
 from engforge.results import Result
@@ -194,6 +194,32 @@ def check_march(args):
     resolve_integrator(args.get("integrator"))
 
 
+def check_states(problem):
+    """a simulate whose system can hold nothing to integrate, refused when the problem is built: no
+    object its system holds declares an integrator or has a state-space state, no slot it holds is
+    empty (what fills it may), and no input gives a component or a value over time (a `Trace`: a
+    rate given at the call)"""
+    from engforge.trace import Trace
+
+    system = problem.system
+    for _, comp in graph.walk(system, members=True, empty=True):
+        if comp is None or graph.schema(type(comp)).integrators or getattr(comp, "dynamic_state_vars", None):
+            return
+    given = [problem._inputs_of(problem._given), *(problem._sequence or ())]
+    values = [v for row in given for v in row.values()]
+    while values:
+        value = values.pop()
+        if isinstance(value, (list, tuple)):
+            values.extend(value)
+        elif isinstance(value, (configuration.Configuration, Trace)):
+            return
+    raise IllegalArgument(
+        f"{type(system).__name__}.simulate: nothing to integrate: {system.identity} holds no integrated "
+        f"state (an integrator, Time.integrate(...), or a state-space component's state), and no "
+        f"input gives one"
+    )
+
+
 def integrate(run, duration=None, dt=None, integrator=None):
     """march the problem's states for `duration` from the time its system reads (`graph.clock`: the
     transient marching it, else where the last transient that kept it left it, else where the
@@ -245,7 +271,10 @@ def integrate(run, duration=None, dt=None, integrator=None):
     if run.log_level < 15:
         run.info(f"simulating {system},{sesh}| int:{intl_refs}")
     if not intl_refs:
-        raise Exception(f"no transient parameters found")
+        raise IllegalArgument(
+            f"{type(system).__name__}.simulate: nothing to integrate: {system.identity} holds no "
+            f"integrated state the selection takes (combos={sesh._slv_kw.get('combos')!r})"
+        )
 
     X0 = np.array([v.value(v.comp, sesh) for v in intl_refs.values()], dtype=float)
     sesh.plan._state_layout = Layout(intl_refs)  # the integrator's state vector
@@ -468,10 +497,13 @@ def integral_rate(run, t, x, dt, Xss=None, Yobj=None):
     if any(np.isnan(V_dxdt)):
         out = dict(zip(intl_refs, rates))
         Xin = sesh.plan._state_layout.as_dict(x)
-        run.warning(f"solver got infeasible: {V_dxdt}|{Xin}")
         configuration.scope_revert(getattr(sesh, "_tr_changes", None))
         sesh._time = sesh._last_time = getattr(sesh, "_march_start", sesh._time)  # with it
-        raise ValueError(f"infeasible! nan result {V_dxdt} {out} {Xin}")
+        nan = [name for name, rate in out.items() if rate != rate]
+        raise RunError(
+            f"the rates of the march went NaN at t={t}: {', '.join(repr(n) for n in nan)} at the "
+            f"state {Xin} (rates {out})"
+        )
     elif run.log_level <= 5:
         run.debug(f"rate {run._dt} {t:5.3f}| {x}<-{V_dxdt}")
     return V_dxdt
@@ -632,6 +664,8 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
 
     if run.log_level < 10:
         run.debug(f"minimize {Xref} {Yref} {kw}")
+    if run.log_level <= 15 and any(getattr(ref, "key", None) is _feasible for ref in Yref.values()):
+        run.debug(f"no objective; solving for feasibility only: {list(Xref)}")
 
     layout = Layout(Xref)
     constraints = kw.pop("constraints")
@@ -899,7 +933,11 @@ def _run_root_solver(run, layout, Xo, steps, kw):
     solved even when the status flag is not success — MINPACK hybrd reports "no progress" once a
     linear system's residual hits its roundoff floor, and that exact root must be used, not
     discarded for a redundant (and less accurate) minimizer fallback. Returns None to fall back
-    when the residual is genuinely not small."""
+    when the residual is genuinely not small.
+
+    The engine's refusal at a candidate (`IllegalArgument`) raises at once: the minimizer would
+    meet it again. Another error stops the root solve, is warned of, naming it, and the minimizer
+    runs."""
     sesh = run.root
     eq_refs = sesh.problem_eq
     names = list(eq_refs)
@@ -918,8 +956,10 @@ def _run_root_solver(run, layout, Xo, steps, kw):
             residual, np.asarray(Xo, dtype=float), method="hybr",
             tol=kw.get("tol"), options=options,
         )
+    except IllegalArgument:
+        raise  # (the engine refused: the minimizer would meet it again)
     except Exception as e:  # a system root cannot handle: fall back to the minimizer
-        run.warning(f"root solve failed ({e}); falling back to the minimizer")
+        run.warning(f"root solve failed ({e!r}); falling back to the minimizer")
         return None
     fun = np.atleast_1d(np.asarray(res.fun, dtype=float)) if res.fun is not None else np.zeros(1)
     maxabs = float(np.max(np.abs(fun)))
@@ -951,13 +991,15 @@ def _run_objective_solver(evaluate, Xo, kw):
     the multipoint rotor); the simplex reaches it. Bounds are honored by clipping x in the
     objective (no dependency on scipy's Nelder-Mead bound support), and a point the model cannot
     evaluate is a penalty so the simplex steps away from it instead of crashing the solve: an
-    infinite value, worse than any the model gives (the simplex only compares values). The
-    engine's refusal (IllegalArgument: a loop that does not settle, an input a reverting child
+    infinite value, worse than any the model gives (the simplex only compares values). A solve
+    that does not converge names the first such error, and where (in the answer's ``message``).
+    The engine's refusal (IllegalArgument: a loop that does not settle, an input a reverting child
     was given read at the answer) is no penalty: it stops the solve."""
     bounds = kw.get("bounds") or []
     los = np.array([-np.inf if lo is None else lo for lo, hi in bounds], dtype=float) if bounds else None
     his = np.array([np.inf if hi is None else hi for lo, hi in bounds], dtype=float) if bounds else None
     PENALTY = float("inf")
+    raised = []  # (x, the error's repr) of each candidate the model raised at
 
     def obj(x):
         x = np.asarray(x, dtype=float)
@@ -967,8 +1009,9 @@ def _run_objective_solver(evaluate, Xo, kw):
             return float(evaluate(x)[0])
         except IllegalArgument:
             raise  # (the engine refused: no penalty hides it)
-        except Exception:
-            return PENALTY  # a point outside the model's domain: step away, do not crash
+        except Exception as error:
+            raised.append((x.tolist(), repr(error)))  # (outside the model's domain: step away)
+            return PENALTY
 
     x0 = np.asarray(Xo, dtype=float)
     if los is not None:
@@ -996,6 +1039,12 @@ def _run_objective_solver(evaluate, Xo, kw):
         converged_x = step <= 1e-6 * max(1.0, float(np.max(np.abs(last))))
     # and never at a penalty: a simplex that never left the points the model cannot evaluate
     res.success = bool((getattr(res, "success", False) or converged_x) and math.isfinite(float(res.fun)))
+    if raised and not res.success:
+        at, said = raised[0]
+        res.message = (
+            f"{res.message} The model raised at {len(raised)} of the points tried (each taken as a "
+            f"penalty), first at x = {', '.join(repr(v) for v in at)}: {said}"
+        )
     return res
 
 
@@ -1173,7 +1222,7 @@ def handle_solution(run, answer, Xref, Yref, output):
     else:
         sesh._converged = False
         if run.opt_fail:
-            raise Exception(f"solver didnt converge: {answer}")
+            raise RunError(f"solver didnt converge: {answer}")
         else:
             run.warning(f"solver didnt converge: {answer}")
         output["success"] = False

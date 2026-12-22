@@ -161,23 +161,21 @@ def _state_name(int_name: str, inst) -> str:
 def _declared_bounds(system, path):
     """the declared (min, max) of the solver var at `path` on `system`, for a lifted unknown the
     outer optimizer must bound (differential evolution needs both). (None, None) when the var has no
-    declared bound. Read off the component's solver-var declaration for that field."""
-    try:
-        comp = graph.locate(system, path).comp
-        field = path.rpartition(".")[2]
-        lo = hi = None
-        for inst in (getattr(comp, "solvers", None) or {}).values():
-            slv = getattr(inst, "solver", None)
-            if slv is None or getattr(slv, "slvtype", None) != "var" or getattr(slv, "var", None) != field:
-                continue
-            for con in getattr(inst, "constraints", ()) or ():
-                if con.get("type") == "min" and isinstance(con.get("value"), (int, float)):
-                    lo = con["value"]
-                elif con.get("type") == "max" and isinstance(con.get("value"), (int, float)):
-                    hi = con["value"]
-        return (lo, hi)
-    except Exception:
-        return (None, None)
+    declared bound. Read off the component's solver-var declaration for that field; a path that
+    names nothing raises (`graph.locate`)."""
+    comp = graph.locate(system, path).comp
+    field = path.rpartition(".")[2]
+    lo = hi = None
+    for inst in (getattr(comp, "solvers", None) or {}).values():
+        slv = getattr(inst, "solver", None)
+        if slv is None or getattr(slv, "slvtype", None) != "var" or getattr(slv, "var", None) != field:
+            continue
+        for con in getattr(inst, "constraints", ()) or ():
+            if con.get("type") == "min" and isinstance(con.get("value"), (int, float)):
+                lo = con["value"]
+            elif con.get("type") == "max" and isinstance(con.get("value"), (int, float)):
+                hi = con["value"]
+    return (lo, hi)
 
 
 # Kept bindings: a problem's references (binding.bind) are bound once per arrangement of its root

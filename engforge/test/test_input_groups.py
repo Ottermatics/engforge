@@ -102,11 +102,11 @@ class TestGroups(unittest.TestCase):
 
 class TestGroupErrors(unittest.TestCase):
     def test_unequal_row_length(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             mk().eval(**{"a,b": [(1, 2), (3,)]}, **RUNKW)()
 
     def test_duplicate_subkey_across_inputs(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             mk().eval(**{"a,b": [(1, 2)], "a": [1]}, **RUNKW)()
 
     def test_bad_subkey_name(self):
@@ -114,7 +114,7 @@ class TestGroupErrors(unittest.TestCase):
             mk().eval(**{"a,nope": [(1, 2)]}, **RUNKW)()
 
     def test_bad_dotted_subkey(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             mk().eval(**{"a,wrong.y": [(1, 2)]}, **RUNKW)()
 
 
@@ -131,7 +131,7 @@ class TestSequence(unittest.TestCase):
     def test_rows_validated(self):
         with self.assertRaises(IllegalArgument):
             mk().eval(a=[1], inputs=[{"nope": 1}], **RUNKW)()
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             mk().eval(a=[1], inputs=[{"b": object()}], **RUNKW)()
 
 

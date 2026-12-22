@@ -11,7 +11,7 @@ from unittest import mock
 
 
 from engforge import System, forge, field, Solver, Time
-from engforge.problem import IllegalArgument
+from engforge.problem import IllegalArgument, RunError
 from engforge.problem.graph import graph
 from engforge.properties import system_property
 
@@ -282,7 +282,7 @@ class TestOnFail(unittest.TestCase):
 
     def test_raise_stops_at_a_failed_solve(self):
         w = Walled()
-        with self.assertRaises(Exception):
+        with self.assertRaises(RunError):
             w.solve(on_fail="raise")()
         self.assertEqual(w.x, 3.0)
 

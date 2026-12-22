@@ -1,8 +1,8 @@
 """The options a problem's run and a verb take: the defaults of each, the options of each verb and
 the names a field cannot take (`RESERVED`), how a verb's keywords split into its options and its
 inputs (`split_options`), how options are read out of what a verb is given (`get_extra_kws`), what
-`on_fail=` makes a run do (`ON_FAIL`), the error a problem raises (`IllegalArgument`), and the problem
-log."""
+`on_fail=` makes a run do (`ON_FAIL`), the errors a problem raises (`IllegalArgument`: it refuses what
+it is given; `RunError`: its run failed), and the problem log."""
 
 import itertools
 
@@ -22,6 +22,11 @@ _ids = itertools.count(1)  # a run's _problem_id and session_id: counted, unique
 
 class IllegalArgument(Exception):
     """a problem cannot run as it is given: an option, an input or a state it refuses"""
+
+
+class RunError(Exception):
+    """a run that failed: a solve that did not converge where the run is told to raise
+    (``on_fail="raise"``), a march whose rates went NaN"""
 
 
 #: the selection and the formulation a run reads (`Scope.establish_system`), with their defaults.

@@ -12,7 +12,7 @@ from engforge import configuration
 from engforge.problem import compiled
 from engforge.problem.graph import graph
 from engforge.component_collections import ComponentDict, ComponentIterator
-from engforge.problem import Scope, IllegalArgument
+from engforge.problem import Scope, IllegalArgument, RunError
 from engforge.properties import system_property
 from engforge.typing import Options
 
@@ -417,7 +417,7 @@ class TestTransientBookkeeping(unittest.TestCase):
 
     def test_a_nan_rate_puts_the_state_back(self):
         b = Blows()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(RunError):
             b.simulate(dt=0.01, duration=1.0)()
         self.assertEqual((b.x, b.time), (0.0, 0))
         self.assertEqual(graph.open_problems, [])

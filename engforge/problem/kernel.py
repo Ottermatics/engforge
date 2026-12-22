@@ -259,7 +259,8 @@ def _loops(upto=None) -> tuple:
 
 def _state_at(sesh):
     """the state of the step the loop hands over, read-only: the point's inputs, the unknowns at the
-    step (a solve, a search) and the time (a march)"""
+    step (a solve, a search; one its object holds no value for yet is left out) and the time (a
+    march)"""
     from types import MappingProxyType
 
     state = dict((sesh._active_case.inputs if sesh._active_case is not None else None) or {})
@@ -267,8 +268,8 @@ def _state_at(sesh):
         for name, ref in (getattr(sesh.plan, "Xref", None) or {}).items():
             try:
                 state[name] = ref.value()
-            except Exception:
-                continue
+            except AttributeError:
+                continue  # (no value yet)
     if sesh.verb == "simulate":
         state["time"] = sesh._time
     return MappingProxyType(state)

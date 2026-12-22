@@ -57,19 +57,19 @@ class Test(unittest.TestCase):
     #                 rfil = os.path.join(self.test_dir, fil)
 
     def table(self, what) -> list:
-        """`what` of each property in the class's table"""
+        """`what` of each property the class's rows record"""
         return [getattr(p, what) for p in type(self.test_config).system_properties_classdef().values()]
 
     def test_property_labels(self):
-        ans = set(["four", "test_two", "test_one", "three", "converged", "run_id"])
+        ans = set(["four", "test_two", "test_one", "three", "converged"])
         self.assertEqual(set(self.table("label")), ans)
 
     def test_property_types(self):
-        ans = [int, float, int, float, int, int]
+        ans = [int, float, int, float, int]
         self.assertEqual(self.table("return_type"), ans)
 
     def test_property_desc(self):
-        ans = ["", "", "some words", "would make sense", "", ""]
+        ans = ["", "", "some words", "would make sense", ""]
         self.assertEqual(self.table("desc"), ans)
 
     def test_table_vals(self):

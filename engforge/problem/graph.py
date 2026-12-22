@@ -75,6 +75,8 @@ import weakref
 import attrs
 import networkx as nx
 
+from engforge.properties import properties_of
+
 #: the code running while mapping (`ProblemGraph.push_mark`): its `kind`; its `name` (the model's
 #: code: its name; the engine's: None, or a child problem's name); the object it runs on (the
 #: model's: its object; the engine's: the system of its problem, the component of a lifted unknown,
@@ -278,7 +280,8 @@ class ClassSchema:
             for n, a in (attrs.fields_dict(cls) if attrs.has(cls) else {}).items()
             if not isinstance(a.type, type)
         }
-        self.properties = dict(get("system_properties_classdef")())  # name -> system_property
+        # name -> every property of the class, saved or not (its `save` says): its property table
+        self.properties = dict(properties_of(cls))
         # name -> the class the slot accepts (a collection slot accepts the collection class)
         self.slots = {
             n: s.accepted[0] for n, s in get("slots_attributes")(attr_type=True).items()
@@ -290,9 +293,14 @@ class ClassSchema:
         self._by_decl = None  # declaration class -> its paths (paths_of)
         self.rows = {}  # {name: Row or Refusal}: the access map's rows (engforge.access.row_of)
         self._statements = None  # the reads= / writes= its getters and procedures state
+        # what the access rule found of the class, kept with it as its rows are (engforge.access):
+        # name -> what the name is on an object of it (`_link`), whether the getter reads the
+        # clock (`reads_clock`), whether the stated getter or procedure may run a verb (`may_open`)
+        self.links, self.clock, self.may_open = {}, {}, {}
+        fields = attrs.fields_dict(cls) if attrs.has(cls) else {}
+        self.field_names = frozenset(fields)  # every attrs field (the tally's reads, `mapping`)
         # a procedure that has the name of a field of the class: on an instance the name gives
         # the field's value, so the procedure never runs
-        fields = attrs.fields_dict(cls) if attrs.has(cls) else {}
         self.conflicts = [
             f"{cls.__name__}.{n}: procedure: the field {n!r} has its name, and on an instance the "
             f"name gives the field's value: rename one"
@@ -495,6 +503,7 @@ class ProblemGraph:
             u = self._dead.pop()
             self._objects.pop(u, None)
             self.times.pop(u, None)
+            self._verified_at.pop(u, None)
             self._kept.pop(u, None)
             self._kept_reads.pop(u, None)
             self._refs.pop(u, None)

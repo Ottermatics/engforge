@@ -14,7 +14,7 @@ from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.problem import options
 from engforge.problem import kernel
 from engforge.problem.compiled import Layout
-from engforge.problem import Scope, IllegalArgument
+from engforge.problem import Scope, IllegalArgument, RunError
 from engforge.problem.graph import graph
 from engforge.properties import system_property
 from engforge.system_reference import Ref
@@ -678,7 +678,7 @@ class TestTransientSolves(unittest.TestCase):
         s = Stuck()
         res = s.simulate(dt=0.01, duration=0.02, run_solver=True)()
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], np.exp(-0.02), places=6)
-        with self.assertRaises(Exception):
+        with self.assertRaises(RunError):
             s.simulate(dt=0.01, duration=0.02, run_solver=True, on_fail="raise")()
         self.assertEqual((s.h, s.q), (1.0, 0.5))
         self.assertFalse(bool(graph.active))

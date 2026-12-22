@@ -67,9 +67,13 @@ no option and no field or slot of the system raises `IllegalArgument`, naming it
   the run goes on. In a transient (`run_solver=True`) a step whose solve fails goes on from the
   unknowns it started with, unless the failure is kept.
 - **A run that raises** (`on_fail="raise"` and a solve that does not converge, an error in a
-  procedure, a refused procedure) puts back everything it changed, whatever `revert` says: its fields
-  are exactly as before it, and only what is kept outside fields is brought up to date, so what
-  failed is not done again.
+  procedure or in a getter a row records, a refused procedure) puts back everything it changed,
+  whatever `revert` says: its fields are exactly as before it, and only what is kept outside fields
+  is brought up to date, so what failed is not done again. A run that failed raises
+  `engforge.problem.RunError` (a solve that does not converge where told to raise, a march whose
+  rates went NaN); a refusal of what a problem is given (an option, an input value, a group, a
+  simulate with nothing to integrate) raises `IllegalArgument` when the problem is built (a call's
+  inputs, at the call), under `python -O` too. A failure's traceback is logged once, by the first problem it leaves.
 - **A problem abandoned inside another** (opened in a generator, or by hand, and still open when
   the problem around it closes) never finished: what it changed is put back, as for a problem that
   raised, and leaving its block later raises `IllegalArgument`.
@@ -295,14 +299,17 @@ rate of the state `x` at 1.0 (an equation) and the others at 0. A key that is no
   plateau it stays there — give a `search` (differential evolution) when the global optimum is
   wanted. A run that exhausts its budget without converging (an objective with no finite optimum)
   reports failure, not a point. A candidate the model cannot evaluate (its getter raises) is
-  stepped away from, never taken as the answer; the start is evaluated first, so a start the model
+  stepped away from, never taken as the answer, and a solve that does not converge names the first
+  such error and where in its answer's message; the start is evaluated first, so a start the model
   cannot evaluate raises the model's error, and the engine's own refusal (`IllegalArgument`) stops
   the solve.
 - **Otherwise** — an objective with constraints, several unknowns, or an explicit `method=` — it is
   a constrained minimization (SLSQP); `search` is differential evolution over the bounds.
 
-A root that does not converge falls back to the minimizer. A system with more than one root, or a
-local optimizer with more than one optimum, reaches the one nearest the state the solve opens from,
+A root that does not converge falls back to the minimizer, and so does a root solve the model raises
+in (warned, naming the error); the engine's refusal (`IllegalArgument`) there raises at once. A
+system with more than one root, or a local optimizer with more than one optimum, reaches the one
+nearest the state the solve opens from,
 so a warm start or a physical initial guess selects the branch. A solve with an objective succeeds
 where its solver converges, whatever the objective's value there; it is held to a threshold only
 where one is given (`config={"success_thresh": ...}`, or a `success_thresh` of the system's): the
@@ -468,7 +475,7 @@ total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
   (`pb.simulate(..., name="runs")`), given by step code (named by the procedure, else by the name it
   was given), run by the loop body, or run inside any of those. A label is named apart from its
   system's values (`name=` that is a field, a property or a slot of the system raises), and from the
-  record's keys (`label`, `nth`, `case`, `outcome`, `row`, `time`); a name that is no single name
+  record's keys (`record`, `label`, `nth`, `case`, `outcome`, `row`, `time`); a name that is no single name
   (`runs.a`, a list) raises.
 - **A pattern** has a `*` anywhere in a label: `run_*.quality` reads every label that starts with
   `run_`, `*sims*.q` every label that holds `sims`, `*.q` every label. `**` raises, naming `*`. A
@@ -806,10 +813,11 @@ A column has the name its field or property was recorded under, with its path th
 `T`, `leg.dP`. A row holds every field, property and component value of the system.
 
 **The record.** The `Result` of a problem run outermost holds every run made inside it, at any
-depth (see "Expressions": the record of the runs), as one DataFrame, `res.record`: its index the keys
-of each run, `label`, the step of each loop it ran inside (a level per loop, named by its problem; a
-loop a run did not run inside is NaN), `nth`, `case`, `outcome`, and of each row, `row` (its place in
-its run); its columns the values recorded (`time` among them). It is built when it is read, never
+depth (see "Expressions": the record of the runs), as one DataFrame, `res.record`: its index the
+record's id, `record` (`res.id`, a uuid4 string made when the run opens, so that records made in
+several processes merge), the keys of each run, `label`, the step of each loop it ran inside (a level
+per loop, named by its problem; a loop a run did not run inside is NaN), `nth`, `case`, `outcome`,
+and of each row, `row` (its place in its run); its columns the values recorded (`time` among them). It is built when it is read, never
 while the problem runs; the expressions read the runs themselves. Segmenting is pandas':
 
 ```python
@@ -823,7 +831,7 @@ df.groupby(level=["label", "outer", "nth", "case"]).quality.last() # each run's 
 ```
 
 The `Result` of a run made inside another is that run's own; its `record` raises, naming the
-outermost problem's.
+outermost problem's, and its `id` is None (its rows are in the outermost record, under that id).
 
 ## Transients
 

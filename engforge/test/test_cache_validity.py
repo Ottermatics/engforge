@@ -66,12 +66,14 @@ class Host(System):
         counted("via")
         return self.mid * 3.0
 
-    @system_property(cache=True)
+    # (save=False, as `unfollowed`: read by their tests, not recorded: a row reads every saved
+    # getter, and these raise where the sibling is None, and where the map cannot follow)
+    @system_property(cache=True, save=False)
     def sibling(self) -> float:
         counted("sibling")
         return self.sib.x + self.a
 
-    @system_property(cache=True)
+    @system_property(cache=True, save=False)
     def unfollowed(self) -> float:
         return getattr(self, "a") + 1.0
 

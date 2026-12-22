@@ -54,11 +54,6 @@ class System(SolverMixin, SolveableInterface):
         problem = graph.innermost(self)
         return None if problem is None else problem._converged
 
-    @system_property
-    def run_id(self) -> int:
-        problem = graph.innermost(self)
-        return None if problem is None else problem.problem_id
-
     def clone(self):
         """returns a clone of this system, often used to iterate the system without affecting the input values at the last convergence step."""
         return copy.deepcopy(self)
@@ -73,8 +68,5 @@ class System(SolverMixin, SolveableInterface):
 
     @property
     def identity(self):
-        if self.run_id:
-            return f"{self.name}_{self.run_id}"
-        else:
-            return f"{self.name}"
+        return f"{self.name}"
 

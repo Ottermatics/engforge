@@ -83,17 +83,9 @@ def refset_input(refs, delta_dict, chk=True, fail=True, warn=True, scope="ref"):
 
 
 def refset_get(refs, *args, **kw):
-    out = {}
-    scope = kw.get("scope", "ref")
-    for k in refs:
-        try:
-            # print(k,refs[k])
-            out[k] = refs[k].value(refs[k].comp, **kw)
-        except Exception as e:
-            rf = refs[k]
-            log.error(e, f"{scope}| issue with ref: {rf}|{rf.key}|{rf.comp}")
-
-    return out
+    """``{name: value}`` of each reference in `refs`, read off its object as it is now; an error a
+    read raises is raised"""
+    return {k: ref.value(ref.comp, **kw) for k, ref in refs.items()}
 
 
 def maybe_ref(can, astype=None, *args, **kw):

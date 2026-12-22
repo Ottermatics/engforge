@@ -33,6 +33,8 @@ class Slot(ATTR_BASE):
 
     wide: bool  # only for component iterator
     # default_options = ATTR_BASE.default_options.copy()
+    # (on_setattr: the validator runs on every assignment too, then the change hook: forge's
+    # _chain_change_hook pipes the two)
     default_options = dict(
         repr=True,
         validator=None,
@@ -44,7 +46,7 @@ class Slot(ATTR_BASE):
         kw_only=True,
         eq=None,
         order=None,
-        on_setattr=None,
+        on_setattr=attrs.setters.validate,
         inherited=False,
     )
 
@@ -58,7 +60,7 @@ class Slot(ATTR_BASE):
     ):
         """taking a component or system class as possible input valid input is later validated as an instance of that class or subclass
 
-        :param none_ok: will allow no component on that item, oterwise will fail
+        :param none_ok: the slot may hold None (given at init or assigned later); otherwise None is refused
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits overrides defaults_ok
         """
@@ -109,7 +111,7 @@ class Slot(ATTR_BASE):
 
         Conversely if `wide` is false the system will loop over each item as if it was one of the verb's inputs. Multiple ComponentIterators with wide=False will result in a `outer join` of the items.
 
-        :param none_ok: will allow no component on that item, otherwise will fail
+        :param none_ok: the slot may hold None (given at init or assigned later); otherwise None is refused
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits
         :param wide: default is true, will determine if wide dataframe format, or outerproduct format when a verb is called
@@ -147,26 +149,25 @@ class Slot(ATTR_BASE):
     # Create a validator function
     @classmethod
     def configure_instance(cls, instance, attribute, value):
+        """the slot's validator, at ``__init__`` and on every assignment: an object of a class the
+        slot accepts (or of a subclass), or None where ``none_ok=True``; anything else is refused
+        (TypeError) naming the slot and what it takes"""
         from engforge.component_collections import ComponentIter
 
-        comp_cls = cls.config_cls
-
-        # apply wide behavior to componentiter instance
-        if isinstance(value, ComponentIter) and attribute.type.wide == False:
-            # print(f'validate {instance} {attribute} {value}')
-            value.wide = False
-
-        if value in cls.accepted or all([value is None, cls.none_ok]):
+        if value is None:
+            if cls.none_ok:
+                return True
+        elif any(isinstance(value, a) for a in cls.accepted):
+            # apply wide behavior to componentiter instance
+            if isinstance(value, ComponentIter) and getattr(attribute.type, "wide", True) == False:
+                value.wide = False
             return True
 
-        if any([isinstance(value, a) for a in cls.accepted]):
-            return True
-
-        if cls.default_ok and value is None:
-            return True
-
-        raise ValueError(
-            f"{instance} value {value} is not an accepted type for slot: {comp_cls.__name__}.{cls.name}"
+        takes = " or ".join(a.__name__ for a in cls.accepted)
+        none = " or None" if cls.none_ok else "; None only with none_ok=True"
+        raise TypeError(
+            f"{type(instance).__name__}.{attribute.name} is a slot: it takes a {takes} (or a "
+            f"subclass){none}, got {value!r} ({type(value).__name__})"
         )
 
     @classmethod

@@ -179,6 +179,8 @@ class Problem:
         self._args = args or {}
         self._root = root
         self._check_inputs(self._inputs_of(self._given))  # a misspelt input fails here
+        if verb == "simulate":
+            drivers.check_states(self)  # (a march with nothing to integrate)
         checks._check_expressions(self)  # and an expression that cannot be read
         self._children = []  # the problems it runs at each of its steps (`pb.<verb>(...)`)
         self._built_open = bool(graph.open_problems)
@@ -283,10 +285,13 @@ class Problem:
         system = self.system
         rows = sequence if sequence is not None else self._sequence or ()
         check_given(system, self.verb, inputs, rows)
-        for row in rows:
+        for at, row in enumerate(rows):
             for key, value in row.items():
                 addty = system._validate_input_key(key)
-                assert system._test_input_value(value, addty), f"bad value in a row of inputs {key}:{value!r}"
+                if not system._test_input_value(value, addty):
+                    raise IllegalArgument(
+                        f"the rows of inputs, row {at}: {system._refused_value(key, value, addty)}"
+                    )
         system.parse_run_kwargs(**inputs)
 
     def _call_inputs(self, changed: dict) -> dict:
@@ -558,6 +563,8 @@ class Problem:
         self.result = root.result
         self.result.name, self.result.verb = self.name, self.verb
         self.result._record, self.result._outermost = root._record, record is None
+        if record is None:  # (the run outermost: its record, made as it opened, has its id)
+            self.result.id = root._record.id
         return self
 
     # --- responses: the problem on an evaluation of its own -----------------
@@ -588,11 +595,9 @@ class Problem:
                 problem._used = True
                 # snapshot the reachable state so the Jacobian leaves the system exactly as
                 # found: a revert root keeps the signals its entry settles (its starting point),
-                # but a Jacobian promises to change nothing, so that settle is put back too
-                try:
-                    self_.before = [(c, dict(c.__dict__)) for _, c in graph.walk(problem.system)]
-                except Exception:
-                    self_.before = []
+                # but a Jacobian promises to change nothing, so that settle is put back too. What
+                # cannot be recorded cannot be put back: it raises
+                self_.before = [(c, dict(c.__dict__)) for _, c in graph.walk(problem.system)]
                 given = dict(problem._given)
                 root = Scope(
                     problem.system,

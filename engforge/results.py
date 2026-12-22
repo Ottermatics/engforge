@@ -8,6 +8,7 @@ DataFrame, on the Result of the outermost run."""
 
 import collections
 import re
+import uuid
 import warnings
 from collections.abc import Mapping
 
@@ -116,6 +117,11 @@ class Result(Mapping):
     #: point did not end). A problem built with ``after=`` starts there
     end_state = None
     end_time = None
+    #: the id of the record of a problem run outermost, on that run's Result: a uuid4 string made
+    #: when the run opens, the key ``record`` of every row of its record (records made in several
+    #: processes merge by it). None on the Result of a run inside another (that run is in the record
+    #: of the outermost, under its id)
+    id = None
 
     def __init__(self, system=None):
         self.system = system
@@ -183,6 +189,8 @@ class Result(Mapping):
                 if u:
                     out[prefix + name] = u
             for name, attr in sch.properties.items():
+                if not attr.save:
+                    continue  # (no column)
                 u = getattr(attr, "units", None)
                 if u:
                     out[prefix + name] = u
@@ -203,10 +211,11 @@ class Result(Mapping):
     @property
     def record(self) -> "pandas.DataFrame":
         """every run of this run, and of the problems run inside it at any depth, as one DataFrame:
-        its index the keys of each run (``label``, the step of each loop it ran inside, named by that
-        loop's problem, ``nth``, ``case``, ``outcome``) and of each row (``row``, its place in its
-        run); its columns the values recorded (``time`` among them). Built when it is read. On the
-        Result of the problem run outermost: a run inside another is in that one's record"""
+        its index the record's id (``record``, this Result's `id`), the keys of each run (``label``,
+        the step of each loop it ran inside, named by that loop's problem, ``nth``, ``case``,
+        ``outcome``) and of each row (``row``, its place in its run); its columns the values
+        recorded (``time`` among them). Built when it is read. On the Result of the problem run
+        outermost: a run inside another is in that one's record"""
         record = self._record
         if record is None or not self._outermost:
             from engforge.problem.options import IllegalArgument
@@ -261,7 +270,7 @@ def record_rows() -> int:
     return int(rows)
 
 #: names that are keys of the record: a problem is not named so
-RECORD_KEYS = frozenset(("label", "nth", "case", "outcome", "row", "time"))
+RECORD_KEYS = frozenset(("record", "label", "nth", "case", "outcome", "row", "time"))
 
 
 #: the values a row's column holds as a number
@@ -405,14 +414,16 @@ def _resolve(spec, last):
 
 
 class Record:
-    """every run of the problem run outermost (its `owner`), block by block (a `Block` per case of each
-    run, `blocks` in the order recorded), the steps of the loops they ran inside (`loops`: run -> [its
-    name, its last step, its outcome]), and the rows it keeps (`rows`, at most `cap`: past it the oldest
-    blocks' rows are dropped, once warned). Within one step a run of a later settle pass replaces those of an earlier one (`add`)."""
+    """every run of the problem run outermost (its `owner`), under its `id` (a uuid4 string), block by
+    block (a `Block` per case of each run, `blocks` in the order recorded), the steps of the loops they
+    ran inside (`loops`: run -> [its name, its last step, its outcome]), and the rows it keeps (`rows`,
+    at most `cap`: past it the oldest blocks' rows are dropped, once warned). Within one step a run of a
+    later settle pass replaces those of an earlier one (`add`)."""
 
     def __init__(self, owner, cap=1_000_000):
         self.owner = owner
         self.cap = cap
+        self.id = str(uuid.uuid4())  # (made as the run opens: its record is made then)
         self.blocks = {}  # serial -> Block, in the order recorded
         self.loops = {}  # run -> [name, last step, outcome]
         self.rows = 0
@@ -648,8 +659,9 @@ class Record:
 
     # --- the view -----------------------------------------------------------------------------------
     def dataframe(self) -> "pandas.DataFrame":
-        """the blocks that hold rows as one DataFrame, its index ``label, <loops>, run, case, outcome,
-        row`` (a loop a block did not run inside: NaN), its columns the values recorded"""
+        """the blocks that hold rows as one DataFrame, its index ``record, label, <loops>, nth, case,
+        outcome, row`` (``record`` its `id`; a loop a block did not run inside: NaN), its columns the
+        values recorded"""
         version = (self._serial, self.rows, len(self.blocks))
         if self._view is not None and self._view[0] == version:
             return self._view[1]
@@ -669,7 +681,10 @@ class Record:
         order = sorted(levels, key=lambda n: (depth[n], levels[n]))
         sizes = np.array([b.n for b in blocks], dtype=int)
         total = int(sizes.sum())
-        index = {"label": np.repeat(np.array([b.label for b in blocks], dtype=object), sizes)}
+        index = {
+            "record": np.full(total, self.id, dtype=object),
+            "label": np.repeat(np.array([b.label for b in blocks], dtype=object), sizes),
+        }
         for level in order:
             steps = []
             for b, names in zip(blocks, named):

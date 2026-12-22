@@ -595,11 +595,11 @@ class TestRoundTwo(unittest.TestCase):
 
     def test_a_misspelt_path_through_a_slot_is_refused(self):
         h = Holder(part=Part())
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             h.eval(**{"part.vv": 2.0})  # before: built, ran, and the input was dropped
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             h.eval(**{"part.twice": 2.0})  # a property is not an input
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             h.eval()(**{"part.vv": 2.0})
         self.assertEqual(h.eval(**{"part.v": 2.0})().dataframe["part.v"].tolist(), [2.0])
 

@@ -118,17 +118,21 @@ class _Refused(Exception):
 
 
 _the_graph = None
-#: (class, name) -> what `_link` found: (kind, info), or the reason it refused
-_LINKS = {}
-#: (class, name) -> the getter reads the clock (`reads_clock`)
-_CLOCK = {}
+#: the name a class keeps its schema under (`engforge.problem.graph.SCHEMA_ATTR`), bound with the graph
+_SCHEMA_ATTR = None
 
 
 def _graph():
-    global _the_graph
+    global _the_graph, _SCHEMA_ATTR
     if _the_graph is None:
-        from engforge.problem.graph import graph as _the_graph
+        from engforge.problem.graph import graph as _the_graph, SCHEMA_ATTR as _SCHEMA_ATTR
     return _the_graph
+
+
+def _schema(cls):
+    """the class's schema (`ProblemGraph.schema`), read where the class keeps it"""
+    sch = cls.__dict__.get(_SCHEMA_ATTR)
+    return sch if sch is not None else _graph().schema(cls)
 
 
 def _engine(owner) -> bool:
@@ -165,14 +169,16 @@ def _found(cls, name):
 def _link(cls, name):
     """what `name` is on an object of `cls`: ``(kind, info)``, kind one of slot (info: the class it
     accepts), collection, field (info: its attrs attribute), property, clock, neutral, verb, method
-    (info: the function), call (a callable the rule cannot follow), constant, unknown. Kept per
-    class and name (a class is what it is when it is made)."""
-    found = _LINKS.get((cls, name))
+    (info: the function), call (a callable the rule cannot follow), constant, unknown. Kept with
+    the class's schema (`ClassSchema.links`: a class is what it is when it is made)."""
+    sch = cls.__dict__.get(_SCHEMA_ATTR)  # (`_schema`, inline: the rule's most frequent call)
+    links = (sch if sch is not None else _graph().schema(cls)).links
+    found = links.get(name)
     if found is None:
         try:
-            found = _LINKS[(cls, name)] = _find_link(cls, name)
+            found = links[name] = _find_link(cls, name)
         except _Refused as no:
-            found = _LINKS[(cls, name)] = no
+            found = links[name] = no
     if isinstance(found, _Refused):
         raise _Refused(found.reason, None)
     return found
@@ -385,7 +391,9 @@ class _Reader:
             aliases |= _bound(t)
 
     def changed_in_place(self, f, aliases):
-        """refuse a local alias of a value read off the object that is then changed in place"""
+        """refuse a local alias of a value read off the object that is then changed in place: an
+        item or attribute stored into, a mutating method called, or an augmented assignment to it
+        (``w += 1.0`` changes an array in place, whatever the field's annotation says)"""
         grew = True
         while grew:  # b = a, where a is an alias
             grew = False
@@ -399,6 +407,8 @@ class _Reader:
             if isinstance(node, (ast.Subscript, ast.Attribute)) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 if isinstance(node.value, ast.Name) and node.value.id in aliases:
                     self.refuse("alias", node)
+            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in aliases:
+                self.refuse("alias", node)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 base = node.func.value
                 if isinstance(base, ast.Name) and base.id in aliases and node.func.attr in _MUTATORS:
@@ -567,11 +577,13 @@ def _collections():
 
 
 def reads_clock(cls, name) -> bool:
-    """the getter `name` of `cls` reads the clock (``time``), itself or through a property"""
-    out = _CLOCK.get((cls, name))
+    """the getter `name` of `cls` reads the clock (``time``), itself or through a property (kept
+    with the class's schema)"""
+    clock = _schema(cls).clock
+    out = clock.get(name)
     if out is None:
         r = reach(cls, name)
-        out = _CLOCK[(cls, name)] = isinstance(r, set) and "time" in r
+        out = clock[name] = isinstance(r, set) and "time" in r
     return out
 
 
@@ -641,17 +653,14 @@ def addresses(obj, name, _seen=None, _unsteady=None, *, through=True, _opens=Non
     return frozenset(out)
 
 
-#: (class, name) -> a stated getter or procedure may run a verb (`may_open`)
-_MAY_OPEN = {}
-
-
 def may_open(cls, name) -> bool:
     """a getter or procedure whose row is stated may run a child problem: a statement says what it
     reads and writes, not whether it runs a verb, so its source is scanned for one: a verb called on
     the object, on what it holds or on a local name, the object (or a component it holds) handed to
     a call, an own method that does (followed), or no source to read. False for a row the rule read
-    itself (its `opens` says)."""
-    found = _MAY_OPEN.get((cls, name))
+    itself (its `opens` says). Kept with the class's schema."""
+    kept = _schema(cls).may_open
+    found = kept.get(name)
     if found is None:
         try:
             getter, fn, reads, writes = _subject(cls, name)
@@ -659,7 +668,7 @@ def may_open(cls, name) -> bool:
             found = False
         else:
             found = (reads is not None or writes is not None) and _scan_opens(cls, fn, set())
-        _MAY_OPEN[(cls, name)] = found
+        kept[name] = found
     return found
 
 
@@ -1299,10 +1308,23 @@ def _gather(chain, cur, ix, names, nn, kind, field_, held, cls_of, reads, writes
 
 
 class _Keyed(dict):
-    """a dict keyed ``(object, name)`` by the object's identity (a forge object is unhashable)"""
+    """a dict keyed ``(object, name)`` by the object's identity (a collection compares by its
+    members): set, looked up (``[]``, ``in``, ``get``) and listed by ``(object, name)``"""
 
     def __setitem__(self, key, value):
         super().__setitem__((_Id(key[0]), key[1]), value)
+
+    def __getitem__(self, key):
+        return super().__getitem__((_Id(key[0]), key[1]))
+
+    def __contains__(self, key):
+        return super().__contains__((_Id(key[0]), key[1]))
+
+    def get(self, key, default=None):
+        return super().get((_Id(key[0]), key[1]), default)
+
+    def keys(self):
+        return list(self)
 
     def items(self):
         return [((k[0].obj, k[1]), v) for k, v in super().items()]
@@ -1331,8 +1353,6 @@ _active = None
 _COUNTED = frozenset({"getter", "procedure", "each", "signal"})
 #: refusals whose reads the tally does not see: a module's value, a name kept outside the fields
 _UNSEEN = frozenset({"module-state", "global", "private"})
-#: class -> the names of its attrs fields
-_FIELDS = {}
 #: the property classes whose read is swapped while mapping: class -> its own read
 _swapped = {}
 
@@ -1575,10 +1595,8 @@ def _engine_name(mod) -> bool:
 
 
 def _fields(cls) -> frozenset:
-    out = _FIELDS.get(cls)
-    if out is None:
-        out = _FIELDS[cls] = frozenset(attrs.fields_dict(cls)) if attrs.has(cls) else frozenset()
-    return out
+    """the names of the attrs fields of `cls` (kept with the class's schema)"""
+    return _schema(cls).field_names
 
 
 def _tallied_getattribute(self, name):

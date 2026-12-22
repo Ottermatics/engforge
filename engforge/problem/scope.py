@@ -35,6 +35,24 @@ from engforge.trace import split_point
 _BLOCK_TAKES = ("system", "fail_revert", "exit_on_failure")
 
 
+def _first_report(error) -> bool:
+    """True the first time a context reports `error`, which is marked so: a failure that leaves
+    several nested contexts has its traceback logged once"""
+    if getattr(error, "_engforge_reported", False):
+        return False
+    try:
+        error._engforge_reported = True
+    except AttributeError:  # (an error that takes no attribute is reported each time)
+        pass
+    return True
+
+
+def _feasible(system, prob) -> float:
+    """the objective of a solve with no objective and no equation: the same at every point, so any
+    point that meets its constraints is an answer and its unknowns stay where they are"""
+    return 1.0
+
+
 class Scope:
     """one open run on the live objects, or a block of it. A scope opened with no run open (or with
     ``root=True``) is a run (`is_root`): it owns the change logs the graph routes writes to, the clock,
@@ -55,8 +73,6 @@ class Scope:
     parent = None
     root = None
 
-    # problem state / per level
-    problem_id = None
     # what changed since this context was entered (configuration.scope_open); None unless open
     _changes = None
     # what a root owns while it is open (graph.open): its scope (uid -> object, what its
@@ -699,9 +715,10 @@ class Scope:
                     self.warning(f"putting the system back after {error!r} raised as well: {again!r}")
 
         # an interrupt (KeyboardInterrupt, SystemExit, a generator's close) is not a failure to go
-        # on past: it is sent on whatever exit_on_failure says
+        # on past: it is sent on whatever exit_on_failure says. Its traceback is logged by the first
+        # context it leaves, once (`_first_report`)
         if self.exit_on_failure or not isinstance(error, Exception):
-            if not quiet:
+            if not quiet and _first_report(error):
                 self.error(error, f"error in execution context")
             return False  # send me up
         else:
@@ -824,26 +841,19 @@ class Scope:
         sesh = self.root
         Yobj = sesh.plan.problem_objs
         Yeq = sesh.problem_eq
-        Xss = sesh.plan.problem_opt_vars
         if Yobj:
             return Yobj  # here is your application objective, sir
 
         # now make up an objective
         elif not Yobj and Yeq:
-            self.info(f"making Yobj from Yeq: {Yeq}")
+            if self.log_level <= 15:
+                self.debug(f"making Yobj from Yeq: {Yeq}")
             Yobj = {k: self.pos_obj(v) for k, v in Yeq.items()}
 
         elif not Yobj:
-            # no declared objective: the solve only needs to satisfy the
-            # constraints, so the objective is constant — any feasible point is
-            # acceptable and the free variables are left where they are.
-            if self.is_root:
-                self.info(f"no objective; solving for feasibility only: {Xss}")
-
-            def feasibility(sys, prob) -> float:
-                return 1.0
-
-            Yobj = {"smallness": Ref(sesh.system, feasibility)}
+            # no declared objective: the solve only needs to satisfy the constraints, so the
+            # objective is constant (`_feasible`; a solve says so where it runs: drivers.solve_min)
+            Yobj = {"smallness": Ref(sesh.system, _feasible)}
         return Yobj  # our residual based objective
 
     # State Interfaces

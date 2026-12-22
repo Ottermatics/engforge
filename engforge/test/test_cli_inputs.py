@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 
+from engforge.problem import IllegalArgument
 from engforge.inputs import (
     load_input_sets,
     parse_cli_value,
@@ -42,7 +43,7 @@ class TestLoadInputSets(unittest.TestCase):
 
     def test_unknown_section_fails_loudly(self):
         path = write_json({"inputs": {"a": 1}, "setings": {}})  # typo'd section
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             load_input_sets(path)
 
     def test_group_rows_ride_as_lists(self):
@@ -64,7 +65,7 @@ class TestCliValueParsing(unittest.TestCase):
         self.assertEqual(out, {"a": 5, "comp.y": [1, 2], "mode": "fast"})
 
     def test_set_requires_equals(self):
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(IllegalArgument):
             parse_set_overrides(["a"])
 
 

@@ -63,7 +63,7 @@ class TestTheRecordKeysEveryRun(unittest.TestCase):
             while proc.next():
                 conditions(s)
         df = proc.result.record
-        self.assertEqual(list(df.index.names), ["label", "solve", "nth", "case", "outcome", "row"])
+        self.assertEqual(list(df.index.names), ["record", "label", "solve", "nth", "case", "outcome", "row"])
         steps = sorted(set(df.xs("sims", level="label").index.get_level_values("solve")))
         self.assertGreater(len(steps), 2)
         for step in steps:  # (a plain label at every step: two runs each, never one with another step's)

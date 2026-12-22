@@ -424,6 +424,19 @@ class Par(System):
         w = self.v
         w[0] = 1.0
 
+    @want("alias")  # an augmented assignment to a local bound to a field changes an array in place
+    @Solver.procedure
+    def p_immutable_alias_augmented(self):
+        w = self.v
+        w += 1.0
+
+    @want("alias")
+    @system_property
+    def g_immutable_alias_augmented(self) -> float:
+        w = self.v
+        w *= 2.0
+        return w
+
 
 @forge
 class Plant(System):
@@ -463,6 +476,11 @@ class Plant(System):
     @Solver.procedure(reads=["a"], writes=["b"])
     def p_stated(self):
         setattr(self, "b", self.a)
+
+
+@forge
+class OpenPlant(Plant):
+    comp: Comp = Slot.define(Comp, none_ok=True)  # (its slot may hold None)
 
 
 @forge
@@ -675,7 +693,7 @@ class TestResolution(unittest.TestCase):
         self.assertEqual(row_of(Fleet, "first").reason, "component")
 
     def test_an_empty_slot_reads_the_slot_only(self):
-        p = Plant()
+        p = OpenPlant()
         p.comp = None
         self.assertEqual(addresses(p, "mid"), {graph.gid(p, "comp"), graph.gid(p, "a")})
 
@@ -713,7 +731,7 @@ class TestTheMatrices(unittest.TestCase):
         p = Plant(comp=Comp())
         graph.verify(p)
         names = {name for obj, name in ArrangementMap(p).contexts}
-        self.assertFalse({"converged", "run_id"} & names)
+        self.assertNotIn("converged", names)
 
 
 @forge
@@ -949,7 +967,7 @@ class TestMapping(unittest.TestCase):
     def test_the_engines_reads_are_no_context_and_no_read(self):
         with mapping() as tally:
             NestedSolve().eval(combos="outer")()
-        engine = {"signals", "solvers", "transients", "run_id", "converged"}
+        engine = {"signals", "solvers", "transients", "converged"}
         self.assertFalse(engine & {name for _, name in tally.rows})
         self.assertFalse(engine & {p for learned in tally.rows.values() for p in learned.reads})
 

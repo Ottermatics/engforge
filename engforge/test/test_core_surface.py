@@ -383,8 +383,8 @@ class TestCoreSurface(unittest.TestCase):
         self.assertEqual(
             public(Result),
             {
-                "add_exporter", "dataframe", "end_state", "end_time", "new_case", "numeric_rows", "outcome",
-                "record", "save", "units", "verb",
+                "add_exporter", "dataframe", "end_state", "end_time", "id", "new_case", "numeric_rows",
+                "outcome", "record", "save", "units", "verb",
             },
         )
 

@@ -164,33 +164,39 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
     def _validate_input_key(self, k):
         """validate ONE run-input key (plain field, slot, or dotted path) and
         return the extra accepted types for its values (slot classes)."""
-        # raised, not asserted: python -O must not turn an unknown key into a silent input
+        from engforge.problem.options import IllegalArgument
+
         if "." not in k:
             inpossible = set.union(
                 set(self.input_fields()), set(self.slots_attributes())
             )
             if k not in inpossible:
-                from engforge.problem.options import IllegalArgument
-
                 raise IllegalArgument(
                     f"{k}=: {type(self).__name__} has no field or slot {k!r}, and {k} is no option "
                     f"of the verb"
                 )
         elif k.split(".")[0] not in self.slots_attributes():
-            raise AssertionError(f"bad slot references {k}")
+            slots = ", ".join(self.slots_attributes()) or "none"
+            raise IllegalArgument(
+                f"{k}=: {k.split('.')[0]!r} is no slot of {type(self).__name__}: a dotted input goes "
+                f"through slots (its slots: {slots})"
+            )
         else:
             # a path names a field or a slot of what this object holds now, as an input is written
-            # there; one that names nothing was ignored before, not refused
+            # there; one that names nothing is refused
             found = self._input_path(k)
             if isinstance(found, str):
-                raise AssertionError(f"bad input {k}: {found}")
+                raise IllegalArgument(f"{k}=: {found}")
             if found is None:  # through an empty slot the classes decide
                 named = graph.resolve(type(self), k)
             else:
                 named = graph.schema(type(found[0])).named(found[1])
             kind = getattr(named, "kind", None)  # (an Unknown has none)
             if kind == "property":
-                raise AssertionError(f"bad input {k}: a property is computed, not an input")
+                raise IllegalArgument(
+                    f"{k}=: {k.rpartition('.')[2]!r} is a property, computed: an input is a field "
+                    f"or a slot"
+                )
             if kind == "slot" and found is not None:
                 return [named.attr]  # a slot of what it holds now takes the class it accepts
         subslot = self.check_ref_slot_type(k)
@@ -289,11 +295,14 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
 
     @staticmethod
     def _refused_value(k, v, addty) -> str:
-        """what the refusal of the value `v` for the input `k` says of it: for a slot (`addty`
-        holds the class it takes), that class"""
+        """what the refusal of the value `v` for the input `k` says: what it was given and what it
+        takes; for a slot (`addty` holds the class it takes), that class"""
         takes = [t for t in addty if isinstance(t, type) and issubclass(t, Configuration)]
         if not takes:
-            return repr(v)
+            return (
+                f"{k} was given {v!r}: an input takes a number, a text, None or a value over time "
+                f"(a Trace); a slot takes a component"
+            )
         owner, _, name = k.rpartition(".")
         of = f" of {owner!r}" if owner else ""
         return f"the slot {name!r}{of} takes a {takes[0].__name__}, not a {type(v).__name__}"
@@ -313,6 +322,7 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             split_group_key,
             normalize_group_rows,
         )
+        from engforge.problem.options import IllegalArgument
 
         _input = {}
         seen_subkeys = set()
@@ -321,21 +331,26 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             if is_group_key(k):
                 subkeys = split_group_key(k)
                 dupes = seen_subkeys.intersection(subkeys)
-                assert not dupes, f"duplicate input keys across groups: {dupes}"
+                if dupes:
+                    raise IllegalArgument(
+                        f"{k!r}: {', '.join(repr(d) for d in sorted(dupes))} given in another group "
+                        f"or as an input of its own too: each input is given once"
+                    )
                 seen_subkeys.update(subkeys)
 
                 addtys = [self._validate_input_key(sk) for sk in subkeys]
                 rows = normalize_group_rows(k, subkeys, v)
                 for i, row in enumerate(rows):
                     for sk, addty, vi in zip(subkeys, addtys, row):
-                        assert self._test_input_value(vi, addty), (
-                            f"bad value in group {k!r} row {i}: {sk}: "
-                            f"{self._refused_value(sk, vi, addty)}"
-                        )
+                        if not self._test_input_value(vi, addty):
+                            raise IllegalArgument(
+                                f"the group {k!r}, row {i}: {self._refused_value(sk, vi, addty)}"
+                            )
                 _input[k] = rows
                 continue
 
-            assert k not in seen_subkeys, f"duplicate input keys across groups: {k}"
+            if k in seen_subkeys:
+                raise IllegalArgument(f"{k!r}: given in a group too: each input is given once")
             seen_subkeys.add(k)
             addty = self._validate_input_key(k)
 
@@ -346,9 +361,8 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
             if not isinstance(v, list):
                 v = [v]
             for vi in v:
-                assert self._test_input_value(vi, addty), (
-                    f"bad values {k}: {self._refused_value(k, vi, addty)}"
-                )
+                if not self._test_input_value(vi, addty):
+                    raise IllegalArgument(self._refused_value(k, vi, addty))
 
             _input[k] = v
 

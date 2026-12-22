@@ -4,6 +4,7 @@ from engforge.engforge_attributes import AttributedBaseMixin
 from engforge.logging import LoggingMixin, change_all_log_levels
 from engforge.env_var import EnvVariable
 from engforge.problem.graph import graph
+from engforge.properties import properties_of
 import randomname
 import copy
 import operator
@@ -52,13 +53,34 @@ FORGE_DEBUG = EnvVariable(
 )
 
 
+#: (adjective categories, noun categories) -> (adjectives, nouns): the word lists of random names,
+#: read once for each choice of categories (`FORGE_NAME_ADJ`, `FORGE_NAME_NOUN`)
+_WORDS = {}
+
+
+def _random_name() -> str:
+    """an adjective and a noun of the categories named (randomname's word lists and its random
+    generator), joined by "-" """
+    key = (tuple(NAME_ADJ.secret), tuple(NAME_NOUN.secret))
+    words = _WORDS.get(key)
+    if words is None:
+        words = _WORDS[key] = tuple(
+            randomname.util.get_groups_list(randomname.util.prefix(kind, categories))
+            for kind, categories in zip(("a", "n"), key)
+        )
+    rng = randomname.util.rng
+    return "-".join(_word(rng.choice(group)) for group in words)
+
+
+def _word(item) -> str:
+    return (item() if callable(item) else item).replace(" ", "-")
+
+
 def name_generator(instance):
-    """a name generator for the instance"""
+    """a name generator for the instance: its class's name, then a random adjective and noun where
+    the class says (`_use_random_name`)"""
     base = str(instance.__class__.__name__).lower() + "-"
-    if instance.__class__._use_random_name:
-        out = base + randomname.get_name(adj=NAME_ADJ.secret, noun=NAME_NOUN.secret)
-    else:
-        out = base
+    out = base + _random_name() if instance.__class__._use_random_name else base
     log.debug(f"generated name: {out}")
     return out
 
@@ -66,7 +88,6 @@ def name_generator(instance):
 PROTECTED_NAMES = [
     "solver",
     "time",
-    "run_id",
     "converged",
 ]
 
@@ -87,6 +108,37 @@ def run_pre_compile(acls):
             continue
         seen.add(func)
         func(acls)
+
+
+#: kept on a class, in its own __dict__: its init hooks (`init_hooks`)
+_HOOKS = "_engforge_init_hooks"
+
+
+def init_hooks(cls) -> tuple:
+    """``(pre, on)``: each distinct ``__pre_init__`` and each distinct ``__on_init__`` the classes of
+    `cls` define, base first (Configuration's own do nothing and are left out). Made once and kept
+    in the class's own __dict__."""
+    found = cls.__dict__.get(_HOOKS)
+    if found is None:
+        found = (_own_hooks(cls, "__pre_init__"), _own_hooks(cls, "__on_init__"))
+        try:
+            setattr(cls, _HOOKS, found)
+        except TypeError:  # (a built-in class)
+            pass
+    return found
+
+
+def _own_hooks(cls, name) -> tuple:
+    seen, out = set(), []
+    for klass in reversed(cls.__mro__):
+        fn = klass.__dict__.get(name)
+        if fn is None or klass is Configuration:
+            continue
+        func = getattr(fn, "__func__", fn)
+        if func not in seen:
+            seen.add(func)
+            out.append(func)
+    return tuple(out)
 
 
 # Wraps Configuration with a decorator, similar to @attrs.define(**options)
@@ -637,12 +689,8 @@ def signals_slots_handler(cls, fields):
 
     created_fields = set([o.name for o in out])
 
-    # Merge Fields Checking if we are overriding an attribute with system_property
-    # hack since TabulationMixin isn't available yet
-    if "TabulationMixin" in str(cls.mro()):
-        cls_properties = cls.system_properties_classdef(True)
-    else:
-        cls_properties = {}
+    # Merge Fields Checking if we are overriding an attribute with a property
+    cls_properties = properties_of(cls, recache=True)
 
     cls_dict = cls.__dict__.copy()
     # print(f'tab found!! {cls_properties.keys()}')
@@ -725,49 +773,31 @@ class Configuration(AttributedBaseMixin):
 
     # Our Special Init Methodology
     def __on_init__(self):
-        """Override this when creating your special init functionality, you must use attrs for input variables, this is called after the object joins the problem graph. subclasses are always called after"""
+        """Override this when creating your special init functionality, you must use attrs for input variables, this is called after the object joins the problem graph. Each class's own runs once, base first (`init_hooks`)"""
         pass
 
     def __pre_init__(self):
-        """Override this when creating your special init functionality, you must use attrs for input variables, this is called once the object is in the problem graph, before __on_init__"""
+        """Override this when creating your special init functionality, you must use attrs for input variables, this is called once the object is in the problem graph, before __on_init__. Each class's own runs once, base first (`init_hooks`)"""
         pass
 
     def __attrs_post_init__(self):
-        """This is called after __init__ by attr's functionality, we expose __oninit__ for you to use!"""
+        """This is called after __init__ by attr's functionality: the object joins the problem
+        graph, then its ``__pre_init__`` hooks run, then its ``__on_init__`` hooks (`init_hooks`).
+        An error in a hook raises."""
         self._log = None
         graph.add(self)  # a node of the problem graph, with edges to what it was built holding
 
-        # subclass instance instance init causes conflicts in structures ect
-        self.__pre_init__()
         if self._subclass_init:
-            try:
-                for comp in self.__class__.mro():
-                    if (
-                        hasattr(comp, "__pre_init__")
-                        and comp.__pre_init__ != Configuration.__pre_init__
-                    ):
-                        comp.__pre_init__(self)
-            except Exception as e:
-                self.error(e, f"error in __pre_init__ {e}")
-
-        self.debug(f"created {self.identity}")
-
-        # subclass instance instance init causes conflicts in structures
-        self.__on_init__()
-        runs = set((self.__class__.__on_init__,))  # keep track of unique functions
-        if self._subclass_init:
-            try:
-                for comp in self.__class__.mro():
-                    if (
-                        hasattr(comp, "__on_init__")
-                        and comp.__on_init__ != Configuration.__on_init__
-                        and comp.__on_init__ not in runs
-                    ):
-                        comp.__on_init__(self)
-                        runs.add(comp.__on_init__)
-
-            except Exception as e:
-                self.error(e, f"error in __on_init__")
+            pre, on = init_hooks(type(self))
+            for hook in pre:
+                hook(self)
+            self.debug(f"created {self.identity}")
+            for hook in on:
+                hook(self)
+        else:
+            self.__pre_init__()
+            self.debug(f"created {self.identity}")
+            self.__on_init__()
 
     @classmethod
     def validate_class(cls):

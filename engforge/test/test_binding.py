@@ -366,7 +366,7 @@ class TestMembersAreComponents(unittest.TestCase):
 
     def test_an_input_through_a_collection_to_every_member_is_refused(self):
         # it was accepted, and not written (a logged warning only)
-        with self.assertRaises(AssertionError) as ctx:
+        with self.assertRaises(IllegalArgument) as ctx:
             self.hose().eval(**{"segs.x": [2.0]})()
         self.assertIn("every member", str(ctx.exception))
 
@@ -390,7 +390,7 @@ class TestMembersAreComponents(unittest.TestCase):
             segs["s"] = Seg()
             cells = Cells()
             cells["c"] = Cell(segs=segs)
-            with self.assertRaises(AssertionError) as ctx:
+            with self.assertRaises(IllegalArgument) as ctx:
                 Grid(cells=cells).eval(**{"cells.segs.x": [2.0]})()
             self.assertIn("every member", str(ctx.exception))
         finally:
@@ -418,10 +418,10 @@ class TestMembersAreComponents(unittest.TestCase):
             ("segs.e.valve.nope", "Valve has no field, property or slot 'nope'"),
         ):
             with self.subTest(key=key):
-                with self.assertRaises(AssertionError) as ctx:
+                with self.assertRaises(IllegalArgument) as ctx:
                     h.eval(**{key: 3.0})
                 self.assertIn(said, str(ctx.exception))
-        with self.assertRaises(AssertionError) as ctx:  # a key with a dot (a ComponentIterator's)
+        with self.assertRaises(IllegalArgument) as ctx:  # a key with a dot (a ComponentIterator's)
             tree().eval(**{"row.leaf.7.heat": 3.0})
         self.assertIn("the member 'leaf.7' of 'row' is not there", str(ctx.exception))
 
@@ -563,7 +563,7 @@ class TestInputPaths(unittest.TestCase):
             graph.forget(model)
 
     def refused(self, system, key, value=2.0) -> str:
-        with self.assertRaises(AssertionError) as ctx:
+        with self.assertRaises(IllegalArgument) as ctx:
             system.eval(**{key: value})
         return str(ctx.exception)
 
@@ -652,12 +652,12 @@ class TestInputPaths(unittest.TestCase):
             {"segs.e.valve,lone.x": [(Seg(), 1.0)]},
         ):
             with self.subTest(given=list(given)):
-                with self.assertRaises(AssertionError) as ctx:
+                with self.assertRaises(IllegalArgument) as ctx:
                     h.eval(**given)
                 msg = str(ctx.exception)
                 self.assertIn("the slot 'valve' of 'segs.e' takes a Valve, not a Seg", msg)
                 self.assertNotIn(" at 0x", msg)
-        with self.assertRaises(AssertionError) as ctx:
+        with self.assertRaises(IllegalArgument) as ctx:
             h.eval(lone=Valve())
         self.assertIn("the slot 'lone' takes a Seg, not a Valve", str(ctx.exception))
 

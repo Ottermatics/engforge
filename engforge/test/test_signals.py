@@ -6,7 +6,7 @@ import unittest
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.component_collections import ComponentDict
 from engforge.properties import system_property
-from engforge.problem import IllegalArgument
+from engforge.problem import IllegalArgument, RunError
 
 
 @forge
@@ -559,7 +559,7 @@ class Bounded1D(System):
 class TestObjectiveSolverH2(unittest.TestCase):
     def test_unbounded_objective_does_not_report_success(self):
         # the override no longer force-flips a budget-exhausted (non-converged) run to success
-        with self.assertRaises(Exception):
+        with self.assertRaises(RunError):
             Unbounded().solve(on_fail="raise")()
 
     def test_bounded_objective_still_converges(self):
