@@ -116,6 +116,36 @@ class Tree(System):
         return sum(m.k for m in self.leaves.data.values())
 
 
+class times_n(system_property):
+    """its value is its getter's times the object's `n`"""
+
+    also_reads = ("n",)
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return obj.n * super().__get__(obj, objtype)
+
+
+@forge
+class Batch(Component):
+    a: float = field(default=2.0)
+    n: float = field(default=1.0)
+
+    @times_n
+    def cost(self) -> float:
+        return self.a * 10
+
+    @system_property(cache=True)
+    def doubled(self) -> float:
+        return 2 * self.cost
+
+    @times_n(cache=True)
+    def kept(self) -> float:
+        counted("kept")
+        return self.a * 10
+
+
 def host(**kw) -> Host:
     CALLS.clear()
     return Host(part=Part(), **kw)
@@ -160,6 +190,12 @@ class TestWhatMakesAValueStale(unittest.TestCase):
         self.assertEqual(CALLS["via"], 1)
         h.part.x = 2.0
         self.assertEqual(h.via, 9.0)
+
+    def test_through_a_property_whose_class_reads_the_object_too(self):
+        b = Batch()
+        self.assertEqual((b.doubled, b.kept), (40.0, 20.0))
+        b.n = 3.0
+        self.assertEqual((b.doubled, b.kept), (120.0, 60.0))
 
     def test_a_sibling_held_in_a_field_written_inside_a_problem(self):
         s = Part(x=15.0)
@@ -238,6 +274,39 @@ class TestWhereValuesAreKept(unittest.TestCase):
 
 
 class TestWhatCannotBeCached(unittest.TestCase):
+    def test_a_property_class_that_reads_the_object_and_does_not_say_what(self):
+        class silent(times_n):
+            def __get__(self, obj, objtype=None):
+                return self if obj is None else obj.a + super().__get__(obj, objtype)
+
+        @forge
+        class Mute(Component):
+            a: float = field(default=2.0)
+            n: float = field(default=1.0)
+
+            @silent
+            def cost(self) -> float:
+                return 10.0
+
+            @silent(reads=["a", "n"])
+            def stated(self) -> float:
+                return 10.0
+
+            @system_property(cache=True)
+            def over_cost(self) -> float:
+                return self.cost
+
+            @system_property(cache=True)
+            def over_stated(self) -> float:
+                return self.stated
+
+        m = Mute()
+        with self.assertRaisesRegex(TypeError, "also_reads"):
+            m.over_cost
+        self.assertEqual(m.over_stated, 12.0)
+        m.a = 5.0
+        self.assertEqual(m.over_stated, 15.0)
+
     def test_a_getter_the_rule_cannot_follow_asks_for_reads(self):
         h = host()
         with self.assertRaises(TypeError) as caught:

@@ -403,6 +403,8 @@ class Solver(ATTR_BASE):
 
         During the evaluation of the limit function system.X should be set, and the run's pre phase (`settle.pre_execute`) has already run.
 
+        A bound is declared in the class body, after its declaration: a built one takes no other.
+
         :param type: str, must be either min or max with var value comparison, or with a function additionally eq,ineq (same as max(0)) can be used
         :value: either a numeric (int,float), or a function, f(system)
         """
@@ -416,6 +418,7 @@ class Solver(ATTR_BASE):
         assert var is not None, "must provide var on non-var solvers"
         assert cls.slvtype == "var", "only Solver.declare_var can have constraints"
         assert kind in ("min", "max")
+        cls._check_bound(kind, value)
 
         combo_dflt = "default,lim"
         cmbs = kwargs.get("combos", "")

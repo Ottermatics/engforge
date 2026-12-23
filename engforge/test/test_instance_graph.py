@@ -7,6 +7,7 @@ import pickle
 import threading
 import time
 import unittest
+import weakref
 
 from engforge import System, Component, forge, field, Slot, Solver, Time
 from engforge.component_collections import ComponentDict, ComponentIterator
@@ -194,6 +195,34 @@ class TestInstances(unittest.TestCase):
             self.assertNotEqual(graph.uid(twin), graph.uid(p))
             self.assertEqual(twin.x, 2.0)
 
+    def test_a_copy_is_held_and_holds_as_soon_as_it_is_made(self):
+        """what holds a part is asked outside a problem too: a copy's parts are held by the copy"""
+        r = Root()
+        for name, make in {
+            "clone": Root.clone,
+            "deepcopy": copy.deepcopy,
+            "pickle": lambda obj: pickle.loads(pickle.dumps(obj)),
+        }.items():
+            with self.subTest(name):
+                twin = make(r)
+                self.assertIsNot(twin.sub, r.sub)
+                self.assertEqual([id(h) for h in graph.holders(twin.sub)], [id(twin)])
+                self.assertEqual([id(h) for h in graph.holders(twin.sub.part)], [id(twin.sub)])
+                self.assertEqual([id(h) for h in graph.holders(r.sub)], [id(r)])
+
+    def test_a_shallow_copy_holds_the_same_parts(self):
+        c = Cell()
+        c.right = part = Cell()
+        twin = copy.copy(c)
+        self.assertEqual({id(h) for h in graph.holders(part)}, {id(c), id(twin)})
+
+    def test_a_copy_of_parts_that_hold_each_other(self):
+        a, b = Cell(), Cell()
+        a.right, b.left = b, a
+        twin = copy.deepcopy(a)
+        self.assertEqual([id(h) for h in graph.holders(twin)], [id(twin.right)])
+        self.assertEqual([id(h) for h in graph.holders(twin.right)], [id(twin)])
+
     def test_a_shallow_copy_of_an_object_that_declares_is_refused(self):
         """its declarations are bound to it: a shallow copy would solve the original's parts (the
         copy's unknown stayed where it was and the original's moved, reported a success); clone()
@@ -282,6 +311,23 @@ class TestInstances(unittest.TestCase):
         gc.collect()
         Part()  # the next event reaps
         self.assertNotIn(u, graph.G)
+
+    def test_a_getter_the_map_cannot_follow_keeps_no_run_alive(self):
+        @forge
+        class Noted(System):
+            x: float = field(default=1.0)
+            _note = "a name outside the fields"
+
+            @system_property
+            def g(self) -> float:
+                return self.x + len(self._note)
+
+        s = Noted()
+        s.eval()()  # the first run of its class: what the map finds there is kept with the class
+        gone = weakref.ref(s)
+        del s
+        gc.collect()
+        self.assertIsNone(gone())
 
     def test_a_copy_of_a_collection_holds_the_same_members_in_its_own_container(self):
         bag = Bag()

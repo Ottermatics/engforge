@@ -49,6 +49,7 @@ import scipy.sparse as sparse
 #: why the rule refuses a function
 REASONS = {
     "no-source": "its source cannot be read, or the code that runs is a wrapper's",
+    "own-read": "its property class reads the object in a __get__ of its own and does not say what (also_reads)",
     "closure": "a nested function or lambda uses the object",
     "global": "it declares a global or nonlocal name",
     "computed": "it reaches the object by name or through its storage (getattr, vars, __dict__, super)",
@@ -178,7 +179,8 @@ def _link(cls, name):
         try:
             found = links[name] = _find_link(cls, name)
         except _Refused as no:
-            found = links[name] = no
+            # (not `no` itself: its traceback holds the frames it came through, and the run in them)
+            found = links[name] = _Refused(no.reason, None)
     if isinstance(found, _Refused):
         raise _Refused(found.reason, None)
     return found
@@ -469,6 +471,19 @@ def _hint(getter: bool) -> str:
     return "@system_property(reads=[...])" if getter else "@Solver.procedure(reads=[...], writes=[...])"
 
 
+def _own_read(prop):
+    """the paths a property's class reads of the object in a ``__get__`` of its own (`also_reads`,
+    stated on the property, or on its class where, or below where, the ``__get__`` is): ``()`` for
+    the engine's own; None where a class that has one does not say"""
+    if "also_reads" in vars(prop):
+        return prop.also_reads
+    for klass in type(prop).__mro__:
+        if _engine(klass) or "also_reads" in klass.__dict__:
+            return klass.also_reads
+        if "__get__" in klass.__dict__:
+            return None
+
+
 def _subject(cls, name):
     """``(getter, function, stated reads, stated writes)`` of the getter or procedure `name`"""
     from engforge.attr_solver import PROCEDURE_ATTR, PROCEDURE_IO_ATTR
@@ -524,15 +539,18 @@ def _make(cls, name):
     if name in sch.signals or name in sch.solvers or name in sch.integrators:
         return _declared(sch, name)
     getter, fn, reads, writes = _subject(cls, name)
+    also = _own_read(_found(cls, name)[0]) if getter else ()
+    if also is None and reads is None:
+        return Refusal("own-read", _def_where(fn), _hint(getter))
     stated = (frozenset(reads) if reads is not None else None, frozenset(writes) if writes is not None else None)
     if stated[0] is not None and (getter or stated[1] is not None):
-        return Row(stated[0], frozenset() if getter else stated[1])
+        return Row(stated[0] | frozenset(also or ()), frozenset() if getter else stated[1])
     try:
         found = _Reader(cls, getter, frozenset({fn})).read(fn)
     except _Refused as no:
         return Refusal(no.reason, no.where or _def_where(fn), _hint(getter))
     return Row(
-        stated[0] if stated[0] is not None else frozenset(found.reads),
+        stated[0] if stated[0] is not None else frozenset(found.reads) | frozenset(also),
         stated[1] if stated[1] is not None else frozenset(found.writes),
         found.opens,
     )

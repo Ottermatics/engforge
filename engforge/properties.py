@@ -75,6 +75,10 @@ class engforge_prop:
     must_return = False
     #: the paths the getter reads, as stated (``reads=``): its row (engforge.access)
     reads = None
+    #: what a subclass's own ``__get__`` reads of the object besides its getter's reads: paths, added
+    #: to the row (``()``: nothing more). A subclass with a ``__get__`` that does not say is not
+    #: followed (engforge.access)
+    also_reads = ()
     #: recorded in rows (a `system_property` is, unless ``save=False``)
     save = False
 

@@ -8,6 +8,7 @@ Ref.component can be a Component,System or dictionary for referencing via keywor
 import attrs
 from engforge.properties import *
 import copy
+import functools
 import weakref
 from difflib import get_close_matches
 
@@ -95,6 +96,15 @@ def maybe_ref(can, astype=None, *args, **kw):
     elif astype and isinstance(can, astype):
         return can.as_ref_dict().value(*args, **kw)
     return can
+
+
+def callable_name(fn) -> str:
+    """what a callable goes by in a label: its own name, else that of the function it wraps (a
+    `functools.partial`), else its class's"""
+    name = getattr(fn, "__name__", None)
+    if name is None and isinstance(fn, functools.partial):
+        return callable_name(fn.func)
+    return name or type(fn).__name__
 
 
 class Ref:
@@ -282,7 +292,7 @@ class Ref:
     @property
     def full_key(self):
         if self.key_override:
-            return f"{self._name}.{self.key.__name__}"
+            return f"{self._name}.{callable_name(self.key)}"
         else:
             return f"{self._name}.{self.key}"
 

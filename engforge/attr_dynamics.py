@@ -106,7 +106,8 @@ class Integrator(ATTR_BASE):
         where the state is at or past its min and the rate is negative, or at or past its max and the
         rate is positive, and the state is written into its field within them
         (`problem.drivers.integral_rate`). A problem takes a limit by its combos and `active` as it
-        takes an unknown's bounds (`problem.compiled._taken_bound`).
+        takes an unknown's bounds (`problem.compiled._taken_bound`). It is declared in the class body,
+        after its integrator: a built one takes no other.
 
         :param value: a number, or a function of the integrator's system, f(system)
         :param kind: "min" or "max"
@@ -122,6 +123,7 @@ class Integrator(ATTR_BASE):
         var = cls.var
         assert var is not None, "must provide var on non-var solvers"
         assert kind in ("min", "max")
+        cls._check_bound(kind, value)
         combo_dflt = "default,lim"
         cmbs = kwargs.get("combos", "")
         combos = cls.process_combos(cmbs, combo_dflt, combo_dflt)

@@ -27,7 +27,7 @@ from engforge.problem.options import (
     slv_dflt_options,
 )
 from engforge.problem.graph import graph
-from engforge.system_reference import Ref
+from engforge.system_reference import Ref, callable_name
 from engforge.trace import split_point
 
 #: what a block takes from its run as it opens: its system, and how it closes on an error (unless
@@ -987,11 +987,10 @@ class Scope:
             rates[name] = (name, ref)
         integrators = sesh.plan.integrators
         for key, ref in sesh.plan.integrator_rates.items():
-            if ref.key_override:
-                continue  # (a rate computed by a function: no field's rate)
-            name = f"{compiled.get_parent_key(key)}{ref.key}"
-            inst = integrators.get(key)
-            rates[compiled._state_name(key, inst) if inst is not None else name] = (name, ref)
+            inst = integrators[key]
+            rate = callable_name(inst.rate) if ref.key_override else inst.rate  # (a function's name)
+            name = f"{compiled.get_parent_key(key)}{rate}"
+            rates[compiled._state_name(key, inst)] = (name, ref)
         held = sesh._steady or {}
         unknown = sorted(set(held) - set(rates))
         if unknown:
@@ -999,11 +998,16 @@ class Scope:
                 f"steady: {', '.join(map(repr, unknown))} is no state of {sesh.system.identity} "
                 f"(its states: {', '.join(sorted(rates)) or 'none'})"
             )
+        at = {}  # an equation's name -> (the state it stands for first, the value its rate is held at)
         for state, (name, ref) in rates.items():
-            if state in held:
-                base_eq[name] = _held_rate(ref, held[state])
-            else:
-                base_eq[name] = ref
+            value = held.get(state, 0.0)
+            first = at.setdefault(name, (state, value))
+            if first[1] != value:  # (two states of one rate: one equation)
+                raise IllegalArgument(
+                    f"steady: the rate {name!r} is held at {first[1]!r} for {first[0]!r} and at "
+                    f"{value!r} for {state!r}: one rate has one value"
+                )
+            base_eq[name] = _held_rate(ref, held[state]) if state in held else ref
         return base_eq
 
     @property
@@ -1022,7 +1026,9 @@ class Scope:
         # Add the dynamic states to be optimized (ignore if integrating)
         if sesh.dynamic_solve and not sesh._dxdt is True:
             varx.update(sesh.plan.dynamic_state)
-            varx.update(compiled.filter_vars(sesh.plan.integrator_vars))
+            integrators = sesh.plan.integrators
+            for key, ref in sesh.plan.integrator_vars.items():
+                varx[compiled._state_name(key, integrators[key])] = ref
         # a child's lift= unknowns are this solve's unknowns — one per child, under a
         # name stable across compiles (id(child)) so the optimizer's x maps to it consistently.
         for child in sesh._children:

@@ -23,6 +23,27 @@ class Ramp(System):
 
 
 @forge
+class Cell(Component):
+    """q rises at the rate 1; r has no rate of its own"""
+
+    q: float = field(default=0.0)
+    r: float = field(default=0.0)
+    rise = Time.integrate("q", "one")
+
+    @system_property
+    def one(self) -> float:
+        return 1.0
+
+
+@forge
+class TwoSlots(System):
+    """two slots, which may hold one cell"""
+
+    b: Cell = Slot.define(Cell)
+    c: Cell = Slot.define(Cell)
+
+
+@forge
 class Tank(System):
     """the level drains (dlevel = -level); x fills at the throttle"""
 
@@ -316,6 +337,25 @@ class TestRefusals(unittest.TestCase):
         with self.assertRaises(IllegalArgument) as cm:
             Ramp().simulate(dt=0.5, duration=1.0, x=Trace.rate("1.0"))()
         self.assertIn("integrator", str(cm.exception))
+
+    def test_a_rate_on_a_state_is_refused_by_whatever_path_names_it(self):
+        for path in ("b.q", "c.q"):
+            cell = Cell()
+            with self.subTest(path=path):
+                with self.assertRaises(IllegalArgument) as cm:
+                    TwoSlots(b=cell, c=cell).simulate(dt=0.5, duration=1.0, **{path: Trace.rate("2.0")})()
+                self.assertIn("one state, one rate", str(cm.exception))
+
+    def test_two_rates_for_one_field_by_two_paths_are_refused(self):
+        cell = Cell()
+        rates = {"b.r": Trace.rate("1.0"), "c.r": Trace.rate("2.0")}
+        with self.assertRaises(IllegalArgument) as cm:
+            TwoSlots(b=cell, c=cell).simulate(dt=0.5, duration=1.0, **rates)()
+        self.assertIn("one state, one rate", str(cm.exception))
+        two = TwoSlots(b=Cell(), c=Cell())  # (two cells: two fields)
+        two.simulate(dt=0.5, duration=1.0, revert=False, **rates)()
+        self.assertAlmostEqual(two.b.r, 1.0, places=9)
+        self.assertAlmostEqual(two.c.r, 2.0, places=9)
 
     def test_an_expression_naming_nothing_is_refused(self):
         with self.assertRaises(IllegalArgument) as cm:

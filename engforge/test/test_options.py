@@ -133,6 +133,35 @@ class Fill(System):
         return self.q - self.h
 
 
+def drain(sys=None, prob=None):
+    """the rate of a `Drained`, as a function of it"""
+    return sys.a - sys.k * sys.x
+
+
+@forge
+class Drained(System):
+    """`Leaky`, its rate given as a function"""
+
+    x: float = field(default=0.0)
+    a: float = field(default=2.0)
+    k: float = field(default=0.5)
+    xi = Time.integrate("x", drain)
+
+
+@forge
+class Twin(System):
+    """q1 and q2 both change at the one rate dq = 1 - q1 - q2"""
+
+    q1: float = field(default=0.0)
+    q2: float = field(default=0.0)
+    f1 = Time.integrate("q1", "dq")
+    f2 = Time.integrate("q2", "dq")
+
+    @system_property
+    def dq(self) -> float:
+        return 1.0 - self.q1 - self.q2
+
+
 def solved(result):
     return result["output"][0]
 
@@ -239,6 +268,24 @@ class TestSteady(unittest.TestCase):
         res = solved(Leaky().solve(steady={"x": 1.0}, revert=True)())
         self.assertTrue(res["success"])
         self.assertAlmostEqual(res["Xans"]["x"], 2.0, places=6)
+
+    def test_a_rate_given_as_a_function_is_an_equation_too(self):
+        res = solved(Drained().solve(steady=True, revert=True)())
+        self.assertTrue(res["success"])
+        self.assertAlmostEqual(res["Xans"]["x"], 4.0, places=6)
+        self.assertEqual(list(res["Yobj"]), ["drain"])  # (the equation goes by the function's name)
+        res = solved(Drained().solve(steady={"x": 1.0}, revert=True)())
+        self.assertAlmostEqual(res["Xans"]["x"], 2.0, places=6)
+
+    def test_one_rate_held_at_two_values_is_refused(self):
+        for steady in ({"q1": 0.5, "q2": 0.0}, {"q1": 0.5}):  # (a state not named is at rest)
+            with self.assertRaises(IllegalArgument) as caught:
+                Twin().solve(steady=steady)()
+            for part in ("'dq'", "'q1'", "'q2'", "0.5"):
+                self.assertIn(part, str(caught.exception))
+        res = solved(Twin().solve(steady={"q1": 0.5, "q2": 0.5}, revert=True)())  # (one equation)
+        self.assertTrue(res["success"])
+        self.assertAlmostEqual(res["Xans"]["q1"] + res["Xans"]["q2"], 0.5, places=6)
 
     def test_a_dict_names_states(self):
         with self.assertRaises(IllegalArgument) as caught:

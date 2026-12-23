@@ -1,10 +1,11 @@
 """A problem's references are bound once per arrangement: a problem on the same root, with the same
 objects in the same places, the same classes, the same declarations active and the same options,
 takes the binding kept from the last one instead of walking and binding the tree again. Anything
-else binds again: another object in a slot, a new object, a class defined again, a declaration made
-inactive, other options, a model that makes its references from what it computes
-(``volatile_references``). What a problem makes of the binding (its unknowns, its objective and
-equations, its constraints) is its own, every time."""
+else binds again: another object in a slot, a new object, a class defined again, an expression's
+function registered again, a declaration made inactive, other options, a model that makes its
+references from what it computes (``volatile_references``), a build whose model code changed what is
+held. What a problem makes of the binding (its unknowns, its objective and equations, its
+constraints) is its own, every time."""
 
 import copy
 import unittest

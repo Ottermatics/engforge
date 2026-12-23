@@ -230,7 +230,25 @@ it (`combos="design"`) or what is named so, by its name in the problem (`"x"`, `
 `*` makes a pattern of either. `!x` leaves out what is tagged or named `x`, whatever else takes it,
 an untagged signal or procedure included (`combos="design,!heater"`); exclusions alone leave them
 out of the default selection (`combos="!heater"`). A declaration declared `active=False` is taken
-only where an entry names it in full (no pattern: `combos="*"` turns none on).
+only where an entry names it in full (no pattern: `combos="*"` turns none on). A march integrates
+every state but one switched off (its integrator declared `active=False` and not named in full, or
+left out by an exclusion): a tag does not narrow what a march integrates.
+
+**A declaration is written in the class body that declares it**, its bounds and limits
+(`add_var_constraint`) with it, and belongs to that class, under one name. Once the class is built,
+these raise `SchemaError`, naming the declaration and what to do: a write of one of its attributes, a
+bound added to it, the same declaration in the body of a second class, and a write of a setting every
+declaration inherits (`Solver.on_missing = "error"`). A variant is a declaration of its own, selected
+with `combos=`; a bound that changes is a function of the system.
+
+**A class is forged, once, before an object of it is made**, a subclass that only changes a default
+too (`Light = forge(type("Light", (Gas,), {"constant": 4124.2}))` makes one in a line). A base class
+is forged where it writes a declaration, a `field` or a value for an inherited field
+(`@forge class Shared(Configuration)`), and holds what its declarations name, as every class is
+checked on its own (`graph.verify()`); one that only adds methods and properties need not be. What
+would be lost raises `TypeError` instead: an object of a class that is not forged where it is made,
+such a base where the forged class is defined, and a second `forge` of one class.
+
 `solve` and `search` take the optimizer's settings as `config=` (a dict or a `RunConfig` of `method`,
 `tol`, `options` and `success_thresh`); `simulate(run_solver=True)` takes the settings of its solves
 the same way. `eval` given a solver option raises `IllegalArgument`, naming the verb that takes it.
@@ -273,7 +291,8 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
   procedures tagged with combos: it has the untagged ones, which are in every problem, and those
   the `combos=` given with it selects.
 - A named unknown is the one declared on that field and keeps every bound declared on it, whatever
-  their combos. A field no declaration names is an unknown without bounds, or with those a dict
+  their combos; a field is named by any path that reaches it (its object held by two slots: either
+  one). A field no declaration names is an unknown without bounds, or with those a dict
   gives (`vars={"w": {"min": 0.0, "max": 2.0}}`; a declared unknown given bounds is refused). A
   pattern names every active declared unknown whose path it matches (`vars="comp.*"`); one that
   matches none is refused.
@@ -284,7 +303,10 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
 
 **A steady solve.** `solve(steady=True)` makes every state the selection has (integrated fields and
 state-space states) an unknown and every rate an equation equal to 0; `steady={"x": 1.0}` holds the
-rate of the state `x` at 1.0 (an equation) and the others at 0. A key that is no state is refused.
+rate of the state `x` at 1.0 (an equation) and the others at 0. A key that is no state is refused,
+and so is one rate held at two values (two states of one rate). An integrated state goes by its
+field's path (`tank.h`), its equation by its rate's (`tank.dh`; a rate given as a function, by the
+function's name).
 
 **How a solve is solved.** The engine chooses the method from the problem's shape — no `method=` or
 `config` needed:
@@ -731,8 +753,9 @@ evaluation), the post phase, or both.
   never adds or drops a signal.
 - **One quantity.** A pre (or both) signal from a field to a field makes the target its source
   under another name: an unknown declared on any name of it is one unknown (bounds of every name
-  intersected, `Xans` reports every name), and an input given for any name is written to the source.
-  A chain of them needs no order.
+  intersected, `Xans` reports every name), in a solve and in a march that solves
+  (`run_solver=True`), and an input given for any name is written to the source: where it is an
+  unknown, that is the point's start. A chain of them needs no order.
 - **The order they run in.** The pre signals run in the order they are declared, and a chain
   declared out of order settles over the passes that follow.
 - **One source.** A field has at most one signal writing it, in either phase. A signal that writes
@@ -754,13 +777,14 @@ state-space dynamics, what they hold in their own slots, and their procedures. A
 its unknown and its equation (`examples/ready/pipe_network.py`, `examples/ready/conduction_rod.py`),
 and an input named by a member's path (`legs.coarse.K`) is written to that member. A component
 reached two ways goes by its shortest path, once (breadth first, a holder's slots before its
-members); a collection's slot and a member with the same name are refused, by name. A path to a
-field of every member of a wide collection (`legs.K`) is a signal target only, not an input. A
-one-at-a-time collection (`wide=False`) brings to the row its own fields and its current member's
-fields and properties, under the collection's path (`cells.v`: the current member's `v`), and no
-declarations. An input follows the same paths: it names one field, so a path to every member of a
-wide collection is refused, and a path goes through at most one one-at-a-time collection unless it
-gives each member's key (`bays.b.segs.q.x`).
+members), and so does an unknown declared through another one (`combos=` selects it by the declared
+path, `Xans` reports it by both); a collection's slot and a member with the same name are refused, by
+name. A path to a field of every member of a wide collection (`legs.K`) is a signal target only, not
+an input. A one-at-a-time collection (`wide=False`) brings to the row its own fields and its current
+member's fields and properties, under the collection's path (`cells.v`: the current member's `v`),
+and no declarations. An input follows the same paths: it names one field, so a path to every member
+of a wide collection is refused, and a path goes through at most one one-at-a-time collection unless
+it gives each member's key (`bays.b.segs.q.x`).
 
 ## The input matrix
 
@@ -835,11 +859,11 @@ outermost problem's, and its `id` is None (its rows are in the outermost record,
 
 ## Transients
 
-`simulate(dt, duration, **inputs)()` marches every integrated state for `duration` from the time the
-system reads (or from the end of `after=`), once per point of the input matrix,
-and returns a `Result`: one `Case` per point whose rows are the time series
-(`res.cases[i].dataframe`; `res.dataframe` combines them). Scalar inputs set the starting state;
-lists sweep.
+`simulate(dt, duration, **inputs)()` marches every integrated state (but one switched off: see "The
+selection") for `duration` from the time the system reads (or from the end of `after=`), once per
+point of the input matrix, and returns a `Result`: one `Case` per point whose rows are the time
+series (`res.cases[i].dataframe`; `res.dataframe` combines them). Scalar inputs set the starting
+state; lists sweep.
 
 **How a march advances: `dt`.** The engine steps scipy's stepper (RK45, or the method `integrator=`
 names) and records a row at each output time. `dt` says where those are and how long a step may be:
@@ -919,7 +943,8 @@ Two ways to use them, both right where they are meant:
 A problem that does not march reads a kept state as it is (its end); the transients it runs that
 put back are read by their labels (see "A value over time is a result", in Expressions).
 
-Make a variable a dynamic state with `Time.integrate(var, rate)`.
+Make a variable a dynamic state with `Time.integrate(var, rate)`: `rate` is the path of a field or
+of a number property, or a function `f(sys, prob)` of the system and the open problem.
 
 **Limits of a state.** `add_var_constraint(value, kind="min" | "max")` on an integrator
 (`fill = Time.integrate("h", "dh")`, then `fill.add_var_constraint(0, kind="min")`) holds its state
@@ -962,7 +987,7 @@ keeps the declared order). A `Trace.rate` is an integrator of the field at the T
 the field, and the run puts it back as any input. `eval`, `solve` and `search` refuse a Trace, naming
 `simulate`; a Trace on a field that is no number is refused, and the rules of signals and integrators
 hold: a field another signal writes, a Trace.input on a state, a Trace.rate on a field an integrator
-marches already are refused.
+marches already (by whatever path names it) are refused.
 
 **The integrator.** `simulate(..., integrator=)` is the stepper's method and its tolerances: None is
 RK45; a name (`"RK23"`, `"DOP853"`, `"Radau"`, `"BDF"`, `"LSODA"` — the last three for stiff models);
@@ -1040,6 +1065,11 @@ def stash(self): ...
 A stated path that names nothing, or a stated write of a property, is refused when a problem
 starts; a path may fan out over a collection's members, and `reads=["time"]` states a read of the
 clock.
+
+A property class with a `__get__` of its own (a subclass of `system_property` that scales or looks up
+what its getter returns) states what that reads of the object besides its getter's reads, as paths
+on the class: `also_reads = ("n",)`. They are part of the row of every property made with it; a class
+that does not say is not followed.
 
 **Functions the rule cannot follow.** The first problem (or diagram) on an object of a class whose
 getters or procedures the rule refuses, and nothing states, warns once for the class

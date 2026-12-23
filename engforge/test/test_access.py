@@ -1106,6 +1106,53 @@ class TestStatements(unittest.TestCase):
     """what a getter or procedure states (``reads=`` / ``writes=``) is its row, checked against the
     classes and against what an object holds when a problem starts"""
 
+    def test_what_a_property_class_reads_of_the_object_is_in_the_row(self):
+        class times_n(system_property):
+            also_reads = ("n",)
+
+            def __get__(self, obj, objtype=None):
+                return self if obj is None else obj.n * super().__get__(obj, objtype)
+
+        class silent(times_n):
+            def __get__(self, obj, objtype=None):
+                return self if obj is None else obj.b * super().__get__(obj, objtype)
+
+        class delegates(times_n):
+            pass
+
+        @forge
+        class Batch(Component):
+            a: float = field(default=2.0)
+            b: float = field(default=2.0)
+            n: float = field(default=1.0)
+
+            @times_n
+            def cost(self) -> float:
+                return self.a
+
+            @times_n(reads=["b"])
+            def stated(self) -> float:
+                return getattr(self, "b")
+
+            @delegates
+            def inherited(self) -> float:
+                return self.a
+
+            @silent
+            def untold(self) -> float:
+                return self.a
+
+            @silent(reads=["a", "b", "n"])
+            def told(self) -> float:
+                return self.a
+
+        self.assertEqual(row_of(Batch, "cost").reads, {"a", "n"})
+        self.assertEqual(row_of(Batch, "stated").reads, {"b", "n"})
+        self.assertEqual(row_of(Batch, "inherited").reads, {"a", "n"})
+        self.assertEqual(row_of(Batch, "told").reads, {"a", "b", "n"})
+        self.assertIsInstance(row_of(Batch, "untold"), Refusal)
+        self.assertEqual(row_of(Batch, "untold").reason, "own-read")
+
     def test_a_stated_path_naming_nothing_is_refused(self):
         @forge
         class BadRead(System):

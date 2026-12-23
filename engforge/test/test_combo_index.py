@@ -4,8 +4,8 @@ tagged with its combos, and a selection's combos are matched once each (the comb
 import unittest
 from unittest import mock
 
-from engforge import System, forge, field, Solver, Signal
-from engforge.problem import Scope
+from engforge import System, forge, field, Solver, Signal, Time
+from engforge.problem import IllegalArgument, Scope
 from engforge.problem.graph import graph
 import engforge.problem.graph as problem_graph
 from engforge.properties import system_property
@@ -35,6 +35,22 @@ class Tagged(System):
     @Solver.procedure
     def every_proc(self):
         pass
+
+
+@forge
+class Three(System):
+    """a, b and c each rise at the rate 1: `fb` is tagged, `fc` is declared inactive"""
+
+    a: float = field(default=0.0)
+    b: float = field(default=0.0)
+    c: float = field(default=0.0)
+    fa = Time.integrate("a", "one")
+    fb = Time.integrate("b", "one", combos="extra")
+    fc = Time.integrate("c", "one", active=False)
+
+    @system_property
+    def one(self) -> float:
+        return 1.0
 
 
 def taken(selection):
@@ -118,8 +134,44 @@ class TestComboIndex(unittest.TestCase):
         self.assertIsNone(graph.takes({"combos": "a"}, Unmapped, "va"))
 
 
+class TestWhatAMarchIntegrates(unittest.TestCase):
+    """a march integrates every state of its model, whatever tags the selection names, but one that is
+    switched off: declared ``active=False`` and not named in full, or left out by an exclusion"""
+
+    def assertEnds(self, expected, **options):
+        t = Three()
+        t.simulate(dt=0.25, duration=1.0, revert=False, **options)()
+        for got, want, name in zip((t.a, t.b, t.c), expected, "abc"):
+            self.assertAlmostEqual(got, want, places=9, msg=f"{name} with {options}")
+
+    def test_a_tag_does_not_narrow_a_march(self):
+        self.assertEnds((1.0, 1.0, 0.0))
+        for combos in ("default", "extra", "other"):
+            self.assertEnds((1.0, 1.0, 0.0), combos=combos)
+
+    def test_an_inactive_integrator_is_marched_where_it_is_named_in_full(self):
+        self.assertEnds((1.0, 1.0, 1.0), combos="default,fc")
+        self.assertEnds((1.0, 1.0, 0.0), combos="*")  # (a pattern names none in full)
+
+    def test_an_exclusion_leaves_an_integrator_out_by_its_name_or_a_tag(self):
+        self.assertEnds((1.0, 0.0, 0.0), combos="!fb")
+        self.assertEnds((1.0, 0.0, 0.0), combos="!extra")
+        self.assertEnds((0.0, 1.0, 0.0), combos="!a")  # (an integrator is tagged with its state's name)
+
+    def test_a_march_with_every_integrator_off_has_nothing_to_integrate(self):
+        with self.assertRaises(IllegalArgument) as caught:
+            Three().simulate(dt=0.25, duration=1.0, combos="!time")()
+        self.assertIn("nothing to integrate", str(caught.exception))
+
+    def test_a_steady_solve_takes_the_states_the_selection_takes(self):
+        for combos, states in (("default", ["a"]), ("extra", ["b"]), ("default,fc", ["a", "c"])):
+            with Three().solve(steady=True, combos=combos) as pb:
+                self.assertEqual(sorted(pb._open.all_problem_vars), states, combos)
+
+
 def tearDownModule():
     graph.forget(Tagged)
+    graph.forget(Three)
 
 
 if __name__ == "__main__":

@@ -197,6 +197,7 @@ class TestBind(unittest.TestCase):
 
         calls = []
 
+        @forge
         class Counting(Leaf):
             def internal_references(self, recache=False, numeric_only=False):
                 calls.append(1)
@@ -720,6 +721,19 @@ class TestKindsOfDeclaration(unittest.TestCase):
         with mock.patch.object(ATTR_BASE, "subclasses", classmethod(collected)):
             s.eval()()
         self.assertEqual((s.comp.W, s.turb.W), (3.0, 3.0))
+
+    def test_a_binding_lists_its_kinds_in_one_order_whatever_kinds_come_and_go(self):
+        """each slot of a collection makes a kind of its own; a binding made among many of them has its
+        tables in the order of one made among none"""
+        from engforge.binding import bind
+
+        orders = set()
+        for n in range(6):
+            kept = [Slot.define_iterator(ComponentDict) for _ in range(30 * n)]
+            tables = list(bind(tree()).solver["type"])
+            orders.add(tuple(k for k in tables if k in ("signal", "solver", "time", "slot")))
+            del kept
+        self.assertEqual(len(orders), 1, orders)
 
 
 class TestSeveralTargets(unittest.TestCase):

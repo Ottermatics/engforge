@@ -99,9 +99,13 @@ class Function:
 
 
 class _Registry(dict):
-    """the functions by name: a change of it is seen by the expressions read after it"""
+    """the functions by name: a change of it is seen by the expressions read after it, and moves
+    `generation` (what is kept with an expression in it is kept for one generation)"""
+
+    generation = 0
 
     def _changed(self):
+        self.generation += 1
         _parse_text.cache_clear()
 
     def __setitem__(self, key, value):
@@ -129,6 +133,10 @@ class _Registry(dict):
     def update(self, *args, **kw):
         super().update(*args, **kw)
         self._changed()
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
     def setdefault(self, key, default=None):
         out = super().setdefault(key, default)

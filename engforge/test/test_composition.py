@@ -41,8 +41,9 @@ class MockSystem(System):
 
     # move system input to component
     pre_sig = Signal.define("comp.input", "input", mode="pre")
-    # move component output to system
+    # move component output to system: during a run and after it, or only after it where a call names it
     post_sig = Signal.define("output", "comp.output", mode="both")
+    after_sig = Signal.define("output", "comp.output", mode="post", active=False)
 
     Solver.constraint_equality("in_out_diff")
     Solver.constraint_equality("in2out2")
@@ -83,8 +84,6 @@ class TestComposition(unittest.TestCase):
         self.system = MockSystem(input=5, comp=self.comp)
 
     def test_signals(self):
-        self.system.post_sig.signal.mode = "post"  # usually its both
-
         # Pre Signals Test
         outsys = self.system.output
         outcomp = self.system.comp.output
@@ -93,7 +92,8 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, compstart)  # no signals transfering input
 
         log.warning(f"test signals: {sysstart} {compstart}| {outsys} {outcomp}")
-        with Scope(self.system, {}, revert=False) as pbx:  # (it keeps what it changed)
+        only_after = {"combos": "after_sig,!post_sig"}
+        with Scope(self.system, only_after, revert=False) as pbx:  # (it keeps what it changed)
             sysend = self.system.input
             compend = self.system.comp.input
             self.assertEqual(sysend, compend)  # signals should work as defined

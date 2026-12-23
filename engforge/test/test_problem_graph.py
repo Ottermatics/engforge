@@ -1109,7 +1109,7 @@ class TestConstructionChecks(unittest.TestCase):
             Wall(side=Cold())
         self.assertIn("Wall.s: signal target 'side.T': the Cold there has no field", str(ctx.exception))
 
-    def test_one_declaration_in_two_classes_is_checked_in_both(self):
+    def test_a_declaration_is_checked_under_the_name_its_class_gave_it(self):
         to_twice = Signal.define("twice", "x")  # a property as a target
 
         @forge
@@ -1121,21 +1121,20 @@ class TestConstructionChecks(unittest.TestCase):
             def twice(self) -> float:
                 return 2 * self.x
 
-        @forge
-        class Second(System):
-            x: float = field(default=1.0)
-            other = to_twice  # renames the shared declaration "other"
-
-            @system_property
-            def twice(self) -> float:
-                return 2 * self.x
-
         try:
-            for cls in (First, Second):  # First was built: the check looked up "other" on it
-                with self.assertRaises(SchemaError):
-                    cls()
+            with self.assertRaises(SchemaError) as ctx:
+
+                @forge
+                class Second(System):
+                    x: float = field(default=1.0)
+                    other = to_twice  # (it belongs to one class: no second one renames it)
+
+            self.assertIn("Second.other: this Signal declaration is declared in First as 's'", str(ctx.exception))
+            with self.assertRaises(SchemaError) as ctx:
+                First()
+            self.assertIn("First.s: signal target 'twice'", str(ctx.exception))
         finally:
-            forget(First, Second)
+            forget(First)
 
     def test_held_objects_that_have_the_attribute_are_not_refused_by_their_classes(self):
         @forge
@@ -1152,7 +1151,8 @@ class TestConstructionChecks(unittest.TestCase):
             g: float = field(default=5.0)
             s = Signal.define("side.inner.T", "g")  # two slots typed by a base class
 
-        class Shiny(Hot):  # a plain subclass, not @forge, with a property of its own
+        @forge
+        class Shiny(Hot):  # a subclass with a property of its own
             @system_property
             def q(self) -> float:
                 return 5.0
@@ -1168,7 +1168,7 @@ class TestConstructionChecks(unittest.TestCase):
             self.assertEqual(top.eval()().dataframe["side.inner.T"].tolist(), [5.0])
             self.assertEqual(Lamp(part=Shiny()).eval()().dataframe["y"].tolist(), [5.0])
         finally:
-            forget(Leaf1, Mid1, Top1, Lamp)
+            forget(Leaf1, Mid1, Top1, Shiny, Lamp)
 
     def test_an_unknown_through_a_slot_is_checked_when_the_object_is_built(self):
         @forge

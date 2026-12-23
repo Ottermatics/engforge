@@ -387,8 +387,8 @@ def integrate(run, duration=None, dt=None, integrator=None, max_dt=None):
     sesh._dt = 0
     stepper_cls, opts = march_stepper(dt, integrator, max_dt)
 
-    # get the probelem variables
-    Xss = sesh.plan.problem_opt_vars
+    # the unknowns a solve at each rate moves: the problem's, each once (`compiled._condensed_vars`)
+    Xss = sesh.plan.Xref
     Yobj = sesh.final_objectives
     stops = _stops(sesh, start, end)  # (each a stepper's end)
 
@@ -462,7 +462,7 @@ def _rows_every_dt(run, stepper_cls, opts, start, end, X0, stops, Xss, Yobj, out
                         intl_refs = sesh.plan.integrator_var_refs
                         sesh.plan.prv_ingtegral_refs = intl_refs
                         sesh.plan._state_layout = Layout(intl_refs)
-                        Xss, Yobj = sesh.plan.problem_opt_vars, sesh.final_objectives
+                        Xss, Yobj = sesh.plan.Xref, sesh.final_objectives
                     last = np.array(sesh.plan._state_layout.gather(), dtype=float)
                     sesh._segment = reached
                     stepper = stepper_cls(rate, reached, last, _bound(stops, reached, end), **opts)
@@ -1324,7 +1324,7 @@ def handle_solution(run, answer, Xref, Yref, output):
     thresh = sesh.success_thresh
 
     output["Xans"] = dict(zip(Xref, answer.x))
-    for name, kept in sesh.plan._var_alias.items():  # an unknown merged into another by a signal
+    for name, kept in sesh.plan._var_alias.items():  # (an unknown's other names)
         if kept in output["Xans"]:
             output["Xans"][name] = output["Xans"][kept]
     cons = sesh.plan.constraints
@@ -1493,6 +1493,20 @@ def _eval_point(problem, run):
     run.save_data()
 
 
+def _given_a_start(sesh) -> set:
+    """the unknowns the inputs of this point give a start, each by any name of its quantity: one of
+    the unknown's own names, or a field a signal makes one with it"""
+    plan = sesh.plan
+    fields, roots, names = plan._all_refs["attributes"], plan._aliases, plan._var_alias
+    given = set()
+    for key in sesh.__dict__.get("_point_keys") or ():
+        given.add(names.get(key, key))
+        ref = fields.get(key)
+        if ref is not None:
+            given.add(roots.get(ref.address, ref).address)
+    return {name for name, ref in plan.Xref.items() if name in given or getattr(ref, "address", None) in given}
+
+
 def _solve_point(problem, run):
     """a point of `solve` and `search`: a block of the point solves the problem from the state
     the point left (`solve_min`: the answer applied, settled and stepped), its unknowns from the
@@ -1507,7 +1521,7 @@ def _solve_point(problem, run):
     failed = None
     sesh = run.root
     answered = sesh.__dict__.get("_answer")
-    written = sesh.__dict__.get("_point_keys") or ()
+    written = _given_a_start(sesh) if answered else ()
     guess = {k: v for k, v in answered.items() if k not in written} if answered else None
     try:
         with block:

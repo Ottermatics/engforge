@@ -14,7 +14,7 @@ from collections.abc import Mapping
 
 from engforge import access
 from engforge.binding import bind, bind_records, parts
-from engforge.expressions import ExpressionError, parse as parse_expression
+from engforge.expressions import FUNCTIONS, ExpressionError, parse as parse_expression
 from engforge.problem.options import IllegalArgument, log
 from engforge.problem.graph import graph, is_collection
 from engforge.solver_utils import (
@@ -201,10 +201,11 @@ def _arrangement(system):
     uid (an empty slot by name), the members of every collection among them (a signal into one
     fans to each member, wide or not), whether a collection is wide and the current member of one
     that is not, a state-space part's states, inputs and outputs, and which of each object's
-    declarations are active; None when an object makes its references from what it computes
-    (``volatile_references``)"""
-    out = []
-    for prefix, comp in graph.walk(system, members=True, empty=True):
+    declarations are active; last, every other slot or member that holds one of the objects, by its
+    path and the object's uid (a declaration's path through it reaches that object). None when an
+    object makes its references from what it computes (``volatile_references``)"""
+    out, others = [], []
+    for prefix, comp in graph.walk(system, members=True, empty=True, others=others):
         if comp is None:
             out.append((prefix, None))
             continue
@@ -226,13 +227,16 @@ def _arrangement(system):
             found = getattr(comp, kind, None)
             if found:
                 out.append((prefix, kind, tuple(inst.is_active() for inst in found.values())))
+    if others:
+        out.append(("", "others", tuple((path, graph.uid(comp)) for path, comp in others)))
     return tuple(out)
 
 
 def _binding_key(sesh):
-    """the key a binding for `sesh` is kept under on its root: the classes (their generation), the
-    arrangement of its objects, the options a binding reads and whether it binds dynamics; None
-    when no binding of it is kept"""
+    """the key a binding for `sesh` is kept under on its root: the classes and the expression functions
+    (the generation of each: a reference to an expression holds the functions it calls), the
+    arrangement of its objects, the options a binding reads and whether it binds dynamics; None when
+    no binding of it is kept"""
     arrangement = _arrangement(sesh.system)
     if arrangement is None:
         return None
@@ -240,7 +244,7 @@ def _binding_key(sesh):
         options = _frozen({k: v for k, v in sesh._slv_kw.items() if k not in _UNBOUND_OPTIONS})
     except TypeError:
         return None
-    return (graph.generation, arrangement, options, bool(sesh.check_dynamics))
+    return ((graph.generation, FUNCTIONS.generation), arrangement, options, bool(sesh.check_dynamics))
 
 
 def _kept(system, key):
@@ -257,7 +261,8 @@ def _kept(system, key):
 def _keep(system, key, bound):
     """keep `bound` on `system` under `key`, with the layouts of the pre passes built on it and its
     arrangement map (`_lay_out_pre_pass`, `arrangement_map`: id(binding) -> [binding, {steps:
-    layout}, map]). It goes with the object (its
+    layout}, map]), in place of one kept there since it was looked up (by a problem model code opened
+    during the build). It goes with the object (its
     references hold the objects: kept anywhere else, it would keep them alive); a copy is another
     object (another uid) and keeps its own (`TabulationMixin.__getstate__` leaves these out of a
     copy)."""
@@ -265,6 +270,7 @@ def _keep(system, key, bound):
     store = system.__dict__.get("_bindings")
     if store is None or store[0] != u:
         store = system.__dict__["_bindings"] = (u, OrderedDict(), {})
+    store[2].pop(id(store[1].pop(key, None)), None)
     store[1][key] = bound
     while len(store[1]) > KEPT_BINDINGS:
         store[2].pop(id(store[1].popitem(last=False)[1]), None)
@@ -405,10 +411,11 @@ def _fields_of(step):
 
 def _layout_key(sesh, key, steps):
     """what a layout rests on, for a build whose binding is kept under `key` (`_binding_key`): the
-    classes of the objects in the arrangement, each with the position its uid first came at (which
-    paths reach one object), and the steps (each signal by its name, its owner's position and the
-    position of the root it copies, each procedure by its name); None where an object of a step is
-    not in the arrangement"""
+    classes of the objects in the arrangement, each with the position its uid first came at, the
+    other slots and members that hold one, each with its object's position (which paths reach one
+    object), and the steps (each signal by its name, its owner's position and the position of the
+    root it copies, each procedure by its name); None where an object of a step is not in the
+    arrangement"""
     first = {}
     shape = []
     for entry in key[1]:
@@ -418,6 +425,8 @@ def _layout_key(sesh, key, steps):
         elif len(entry) == 4 and isinstance(entry[1], bool) and isinstance(entry[3], int):  # a member
             obj = graph.instance(entry[3])
             shape.append((entry[0], entry[1], entry[2], type(obj), first.setdefault(entry[3], len(first))))
+        elif entry[1] == "others":  # (last: each of their objects has its position)
+            shape.append(tuple((path, first[u]) for path, u in entry[2]))
         else:
             shape.append(entry)
     names = []
@@ -788,11 +797,6 @@ def get_parent_key(key, look_back_num=1):
     return ""
 
 
-def filter_vars(refs: dict):
-    """the references to attributes (a field or a property: not a function)"""
-    return {f"{get_parent_key(k)}{v.key}": v for k, v in refs.items() if not v.key_override}
-
-
 class Plan:
     """what a run compiles from its system and its options, kept on the run (`run.plan`): the
     references of the system's parts (`_all_refs`, `_num_refs`, `_sys_refs`, `_volatile_refs`), what
@@ -819,7 +823,7 @@ class Plan:
         self._left_out = {}
         self._each_procedures = {}  # the selected step code (`@Solver.procedure(mode="each")`)
         # field-to-field signals make one quantity of several fields: {target address: root Ref}, the
-        # root being the field no such signal writes; and {merged unknown name: the name it joined}
+        # root being the field no such signal writes; and {another name of an unknown: its own}
         self._aliases = {}
         self._var_alias = {}
         self._bound = {}  # {target address: signal name} written from a property in the pre phase
@@ -924,7 +928,10 @@ class Plan:
 def compile(run, force=False) -> bool:
     """build the problem's declarations and references from the tree as it is now. Does nothing
     and returns False while the structure is the one they were built from. The structure is
-    every slot's component, every collection's members and its active item."""
+    every slot's component, every collection's members and its active item. A build runs model code
+    (a part's `internal_references`, a state-space part's `create_dynamic_matricies`), which may
+    change what is held, or open a problem on another arrangement and put it back: nothing is kept
+    from a build whose structure moved, and the next one builds again."""
     sesh = run.root
     if not force and sesh.plan._structure_seen == graph.structure:
         return False
@@ -952,13 +959,13 @@ def compile(run, force=False) -> bool:
     # objects and options, kept on the root for the next problem on the same (`_kept`)
     key = None if volatile else _binding_key(sesh)
     bound = _kept(sesh.system, key) if key is not None else None
-    if bound is None:
+    fresh = bound is None
+    if fresh:
         bound = bind(sesh.system, sesh._slv_kw, check_dynamics=sesh.check_dynamics)
-        if key is not None:
-            _keep(sesh.system, key, bound)
     elif VERIFY_JIT:
         made = bind(sesh.system, sesh._slv_kw, check_dynamics=sesh.check_dynamics)
-        found = _binding_difference(tuple(bound), tuple(made), "binding")
+        # (a tree that moved while it was bound again is no measure of the kept binding)
+        found = graph.structure == seen and _binding_difference(tuple(bound), tuple(made), "binding")
         if found:
             raise CompileCacheError(
                 f"the binding kept for {sesh.system.identity} differs from the one its tree "
@@ -968,6 +975,13 @@ def compile(run, force=False) -> bool:
     _named_at_call(sesh)
     refresh_procedures(sesh)
     sesh.update_dynamics()
+
+    # the build has run its model code: where the structure moved under it, its references may name
+    # objects the tree does not hold, so its binding and its pre pass are for this build alone
+    if graph.structure != seen:
+        key = None
+    elif fresh and key is not None:
+        _keep(sesh.system, key, bound)
 
     # Problem Variable Definitions: an unknown on any name of a signal class is its root
     sesh.plan._aliases = _signal_classes(sesh)
@@ -1006,11 +1020,11 @@ def _named_at_call(run):
     and procedures follow the combos as always). A named part replaces that part of the
     selection.
 
-    A named unknown is the one declared on that field, with every bound declared on it whatever
-    their combos; a field no declaration names is an unknown without bounds, or with those a dict
-    gives (``vars={"w": {"min": 0, "max": 2}}``). A pattern (``*``) names every active declared
-    unknown whose path it matches. An objective is minimized (``kind="max"``: maximized); an
-    equation is its path equal to zero.
+    A named unknown is the one declared on that field (by the path declared or the records' path),
+    with every bound declared on it whatever their combos; a field no declaration names is an
+    unknown without bounds, or with those a dict gives (``vars={"w": {"min": 0, "max": 2}}``). A
+    pattern (``*``) names every active declared unknown whose path it matches. An objective is
+    minimized (``kind="max"``: maximized); an equation is its path equal to zero.
 
     A simulate's point gives a field a value over time (`trace.Trace`, the run's `_point_traces`
     while the point is open): declared for the run (`Trace.declare`), a `Trace.input` as a signal of
@@ -1028,14 +1042,20 @@ def _named_at_call(run):
     sesh.plan._only_untagged = False
     sesh.plan._child_terms = {}
     first = {}  # the signals given, by table: first in its declared order
+    marched = None  # where the states marched already are (a field has one address, whatever path names it)
     for key, given in (sesh._point_traces or {}).items():
         name, inst = given.declare(sesh, key)
         family = "signal" if given.kind == "input" else "time"
-        if family == "time" and name in sesh.plan.integrator_var_refs:
-            raise IllegalArgument(
-                f"{key}={given!r}: {key} is a state an integrator of {type(system).__name__} marches "
-                f"already: one state, one rate"
-            )
+        if family == "time":
+            if marched is None:
+                marched = {r.address for r in sesh.plan.integrator_var_refs.values()}
+            state = inst.as_ref_dict()["var"].address
+            if state in marched:
+                raise IllegalArgument(
+                    f"{key}={given!r}: {key} is a state an integrator of {type(system).__name__} marches "
+                    f"already: one state, one rate"
+                )
+            marched.add(state)
         tables = [(sesh.plan._sys_refs["type"].setdefault(family, {}), inst)] + [
             (attrs.setdefault(f"{family}.{part}", {}), ref) for part, ref in inst.as_ref_dict().items()
         ]
@@ -1104,6 +1124,7 @@ def _named_at_call(run):
             n: i for n, i in types.items()
             if getattr(i, "slvtype", None) == "var" and i.var is not None
         }
+        at = {i.var.address: n for n, i in reversed(declared.items())}  # field -> its first declaration
         chosen = {}
         for name in names:
             if "*" in name:  # the active declared unknowns whose paths it matches
@@ -1121,20 +1142,24 @@ def _named_at_call(run):
                     f"vars={name!r} is an integrated state: its steady value is solved with "
                     f"steady=True, which makes every state an unknown and its rate an equation"
                 )
-            if name in bounds and name in declared:
+            found = fields.get(name)
+            if found is None and name not in declared:  # (by another path than its records')
+                found = _recorded_field(system, name, fields)
+            own = name if name in declared else at.get(found.address) if found is not None else None
+            if name in bounds and own is not None:
                 raise IllegalArgument(
-                    f"vars={{{name!r}: {bounds[name]!r}}}: {name} is a declared unknown, with the "
+                    f"vars={{{name!r}: {bounds[name]!r}}}: {own} is a declared unknown, with the "
                     f"bounds declared on it (add_var_constraint); a dict gives bounds to a field no "
                     f"declaration names"
                 )
-            if name in declared:
-                chosen[name] = declared[name].var  # the declared unknown, selected by its combos or not
-            elif name in fields:
+            if own is not None:
+                chosen[own] = declared[own].var  # the declared unknown, selected by its combos or not
+            elif found is not None:
                 declare = Solver.declare_var(name)
                 if name in bounds:
                     _bound(declare, name, bounds[name])
                 types[name] = SolverInstance(declare, system)
-                chosen[name] = fields[name].copy()
+                chosen[name] = found.copy()
             else:
                 raise IllegalArgument(
                     f"vars={name!r}: {system.classname} has no number field at that path "
@@ -1323,20 +1348,40 @@ def _check_signal_writes(run, states=False):
     sesh.plan._writes_checked = key
 
 
+def _recorded_field(system, name, fields):
+    """the records' reference of the number field the path `name` reaches, where they have it under
+    another path (its object is held by more than one slot); None where `name` reaches none"""
+    try:
+        address = getattr(graph.locate(system, name), "address", None)
+    except KeyError:
+        return None
+    if address is None:
+        return None
+    return next((ref for ref in fields.values() if ref.address == address), None)
+
+
 def _condensed_vars(run) -> dict:
     """the unknowns, each at its root: an unknown declared on a signal's target is the
-    source's unknown, and names that reach one root are one unknown. The first declared keeps
-    its name; `_var_alias` maps the others to it (their bounds join, `Xans` reports them)."""
+    source's unknown, and names that reach one root are one unknown. It goes by the first declared,
+    or by the path the records have for that field where they have it under another (its object is
+    reached by a shorter path than the declaration's); `_var_alias` maps every other name to it
+    (their bounds join, `Xans` reports them)."""
     sesh = run.root
     out, kept, sesh.plan._var_alias = {}, {}, {}
+    fields, recorded = sesh.plan._all_refs["attributes"], None
     for name, ref in sesh.all_problem_vars.items():
         root = sesh.plan._aliases.get(getattr(ref, "address", None), ref)
         first = kept.get(root.address)
-        if first is not None:
+        if first is None:
+            first = name
+            if name not in fields and not isinstance(ref, LiftRef):
+                if recorded is None:
+                    recorded = {r.address: path for path, r in reversed(fields.items())}
+                first = recorded.get(ref.address, name)
+            kept[root.address] = first
+            out[first] = root
+        if name != first:
             sesh.plan._var_alias[name] = first
-            continue
-        kept[root.address] = name
-        out[name] = root
     return out
 
 

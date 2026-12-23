@@ -245,6 +245,15 @@ def named_by(name, extra_kw) -> bool:
     return _named(name, _selection_key(extra_kw or {})[0])
 
 
+def switched_off(var_name, solver_inst, extra_kw) -> bool:
+    """whether the options `extra_kw` switch the declaration `solver_inst` (`var_name`: its name in
+    the problem) off: an exclusion of ``combos=`` (``!x``) matches its name or one of its tags, or
+    it is declared ``active=False`` and no entry is its name in full"""
+    if left_out(var_name, _tags(solver_inst), extra_kw):
+        return True
+    return not solver_inst.is_active(False) and not named_in_full(var_name, extra_kw)
+
+
 def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=None) -> bool:
     """whether a problem with the options `extra_kw` takes the declaration `solver_inst` under the
     name `var_name` (its path in the problem): an exclusion of ``combos=`` (``!x``) that matches its
@@ -257,13 +266,12 @@ def combo_filter(attr_name, var_name, solver_inst, extra_kw, combos=None, taken=
 
     if extra_kw is None:
         extra_kw = {}
-    declared = isinstance(solver_inst, (SolverInstance, IntegratorInstance, SignalInstance))
-    if left_out(var_name, _tags(solver_inst) if declared else [], extra_kw):
+    if not isinstance(solver_inst, (SolverInstance, IntegratorInstance, SignalInstance)):
+        return not left_out(var_name, [], extra_kw)  # (a state-space part's states: no tags)
+    if switched_off(var_name, solver_inst, extra_kw):
         return False
-    if not declared:
-        return True  # (a state-space part's states: no tags)
     if not solver_inst.is_active(False):
-        return named_in_full(var_name, extra_kw)
+        return True  # (named in full)
     outc = taken if taken is not None else filter_combos(var_name, solver_inst, extra_kw, combos)
     fin = bool(outc) or named_by(var_name, extra_kw)
     if not fin:

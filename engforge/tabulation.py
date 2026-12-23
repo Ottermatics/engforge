@@ -2,6 +2,7 @@
 (``system_properties_classdef``, of its property table `properties_of`) -- and what a copy of it
 leaves behind (``__getstate__``)."""
 
+from engforge.problem.graph import graph
 from engforge.solveable import SolveableMixin
 from engforge.logging import LoggingMixin
 from engforge.typing import *
@@ -37,7 +38,7 @@ class TabulationMixin(SolveableMixin):
         declares signals, unknowns, equations or integrators (`shallow`)"""
         shallow(self)
         new = type(self).__new__(type(self))
-        new.__dict__.update(self.__getstate__())
+        new.__setstate__(self.__getstate__())
         return new
 
     def __getstate__(self):
@@ -47,6 +48,12 @@ class TabulationMixin(SolveableMixin):
         vs.pop("_bindings", None)  # the bindings kept for its problems: a copy binds its own
 
         return vs
+
+    def __setstate__(self, state):
+        """a copy, or an unpickled object, takes its values and joins the problem graph, with edges to
+        what it holds"""
+        self.__dict__.update(state)
+        graph.joined(self)
 
     @classmethod
     def system_properties_classdef(cls, recache=False):

@@ -114,6 +114,31 @@ class BothEnds(System):
 
 
 @forge
+class Rising(System):
+    """u and part.u are one quantity, an unknown under each name, solved to 3 at every rate; h' = u"""
+
+    part: Part = Slot.define(Part)
+    u: float = field(default=1.0)
+    h: float = field(default=0.0)
+    s = Signal.define("part.u", "u")
+    v1 = Solver.declare_var("u")
+    v2 = Solver.declare_var("part.u")
+    e = Solver.con_eq("part.err", 0.0)
+    fill = Time.integrate("h", "u")
+
+
+@forge
+class OnSquare(System):
+    """the unknown is declared on the signal's target, a quadratic with the roots -1 and 3"""
+
+    part: Square = Slot.define(Square)
+    u: float = field(default=1.0)
+    s = Signal.define("part.u", "u")
+    v = Solver.declare_var("part.u")
+    e = Solver.con_eq("part.err", 0.0)
+
+
+@forge
 class TwoWriters(System):
     part: Part = Slot.define(Part)
     a: float = field(default=1.0)
@@ -302,6 +327,19 @@ class TestOneQuantity(unittest.TestCase):
         # one unknown: the root's bounds [-10, 10] meet the target's [-5, 0], so the root -1
         self.assertAlmostEqual(b.u, -1.0, places=5)
         self.assertEqual(xans["u"], xans["part.u"])  # reported 1.0 for the target before
+
+    def test_a_march_that_solves_takes_the_pair_as_one_unknown(self):
+        r = Rising(part=Part())
+        r.simulate(dt=0.25, duration=1.0, run_solver=True, revert=False)()
+        self.assertAlmostEqual(r.h, 3.0, places=6)
+        self.assertAlmostEqual(r.part.u, 3.0, places=6)
+        self.assertEqual(r.u, r.part.u)
+
+    def test_a_start_given_by_either_name_is_each_points_start(self):
+        for key in ("part.u", "u"):
+            res = OnSquare(part=Square()).solve(**{key: [2.0, -0.5, 2.0, -0.5]})()
+            roots = [round(out["Xans"]["part.u"], 4) for out in res["output"].values()]
+            self.assertEqual(roots, [3.0, -1.0, 3.0, -1.0], key)  # (the root nearest each start)
 
     def test_an_input_for_the_target_is_the_sources_input(self):
         o = OnTarget(part=Part())

@@ -48,14 +48,117 @@ class AttributeInstance:
         return self.class_attr.combos
 
 
-class ATTR_BASE(attrs.Attribute):
+#: the attribute of an object that holds its instances of each kind of declaration with combos
+_INSTANCES = {"Signal": "signals", "Solver": "solvers", "Integrator": "transients"}
+
+
+def _refuse(message):
+    from engforge.problem.graph import SchemaError  # (the problem package imports this module)
+
+    raise SchemaError(message)
+
+
+def _is_setting(value) -> bool:
+    """a value (a class among them) that declarations inherit, not a method"""
+    if isinstance(value, (classmethod, staticmethod, property)):
+        return False
+    return isinstance(value, type) or not callable(value)
+
+
+class DeclarationType(type):
+    """the type of a declaration (what `Signal.define`, `Solver.declare_var`, `Slot.define`... return)
+    and of the kind it is made from (`ATTR_BASE`, `Signal`, `Solver`, `Integrator`, `Slot`).
+
+    A declaration is written in the class body that declares it. Once built it belongs to its class
+    (`config_cls`): every object of the class reads it and a problem keeps what it read, so a write is
+    refused (`SchemaError`) before it is made. A setting of a kind is refused too: every declaration
+    made from it inherits it, the built ones too. A kind's methods are no settings."""
+
+    def __setattr__(cls, name, value):
+        cls._check_write(name, f"{name} = {value!r}", value)
+        super().__setattr__(name, value)
+
+    def __delattr__(cls, name):
+        cls._check_write(name, f"del {name}")
+        super().__delattr__(name)
+
+    @property
+    def _kind(cls):
+        """the kind a declaration is made from (a kind has no name of its own); a kind: itself"""
+        return next(base for base in cls.__mro__ if "name" not in vars(base))
+
+    @property
+    def _owner(cls):
+        """the name of the class the declaration is built into, None before it is"""
+        return getattr(vars(cls).get("config_cls"), "__name__", None)
+
+    def _check_write(cls, name, what, *given):
+        """refuse the write `what` of the attribute `name` (`given`: its value; nothing: deleted) of a
+        built declaration, or of a setting of a kind"""
+        kind, owner = cls._kind.__name__, cls._owner
+        if owner is not None:
+            fix = "Declare each variant in the class body and select one with combos= at the call"
+            if kind not in _INSTANCES:
+                fix = "Declare it so in the class body (a subclass may declare it again)"
+            elif name == "active":
+                flag = f"obj.{_INSTANCES[kind]}[{cls.name!r}]._active"
+                fix = f"Set the flag of one object ({flag}), or select with combos= at the call"
+            _refuse(
+                f"{owner}.{cls.name}: this {kind} declaration is built into {owner} and is not written "
+                f"after ({what}). {fix}."
+            )
+        if cls._kind is not cls:
+            return  # (a class body writes what it declares, a run what it declares at its call)
+        held = [vars(base)[name] for base in cls.__mro__ if name in vars(base)] or given
+        if held and _is_setting(held[0]):
+            _refuse(
+                f"{kind}.{name}: every declaration made from {kind} inherits it, the built ones too, so it "
+                f"is not written ({what}). Give it on the declaration itself, where it takes one (as "
+                f"Solver.declare_var(..., on_missing='error') does)."
+            )
+
+    def _check_forge(cls, name, config_class):
+        """refuse a declaration built already: one belongs to one class, under one name"""
+        if cls._owner is not None:
+            kind, into = cls._kind.__name__, config_class.__name__
+            _refuse(
+                f"{into}.{name}: this {kind} declaration is declared in {cls._owner} as {cls.name!r}; a "
+                f"declaration belongs to one class, under one name. Declare it again in the body of {into} "
+                f"(the same {kind} call)."
+            )
+
+    def _check_bound(cls, kind, value):
+        """refuse a bound given to a built declaration"""
+        if cls._owner is not None:
+            _refuse(
+                f"{cls._owner}.{cls.name}: a bound of a built declaration is not added or changed ({kind} "
+                f"{value!r} of {cls.var!r}). Declare it in the class body of {cls._owner}, after the "
+                f"declaration ({cls.name}.add_var_constraint). A bound that changes is a function of the "
+                f"system; one that some calls take has combos=."
+            )
+
+
+class ATTR_BASE(attrs.Attribute, metaclass=DeclarationType):
     """A base class that handles initalization in the attrs meta class scheme by ultimately createing an Instance"""
 
     name: str
     config_cls: "System"
     attr_prefix = "ATTR"
     instance_class: AttributeInstance = AttributeInstance  # Define me
-    default_options: dict
+    default_options = dict(
+        # validator=ATTR_BASE.configure_instance,
+        repr=False,
+        cmp=None,
+        hash=None,
+        init=False,  # change this to allow for init input
+        metadata=None,
+        converter=None,
+        kw_only=True,
+        eq=None,
+        order=None,
+        on_setattr=None,
+        inherited=False,
+    )
     template_class = True
 
     active: bool
@@ -91,9 +194,11 @@ class ATTR_BASE(attrs.Attribute):
     # Initialization
     @classmethod
     def configure_for_system(cls, name, config_class, **kwargs):
-        """add the config class, and perform checks with `class_validate)
+        """add the config class, and perform checks with `class_validate), once: a declaration belongs
+        to one class, under one name (it is refused a second, `DeclarationType`)
         :returns: [optional] a dictionary of options to be used in the make_attribute method
         """
+        cls._check_forge(name, config_class)
         log.debug(f"{cls.__name__} is being configured for {cls.attr_prefix}")
         cls.name = name
         cls.config_cls = config_class
@@ -257,35 +362,17 @@ class ATTR_BASE(attrs.Attribute):
         return canidate  # live and let live
 
     @classmethod
-    def subclasses(cls, out=None):
-        """return all subclasses of components, including their subclasses
+    def subclasses(cls, out=None) -> list:
+        """every kind of declaration made from this one, and from those, in the order they are defined
         :param out: out is to pass when the middle of a recursive operation, do not use it!
         """
-
-        # init the set by default
         if out is None:
-            out = set()
+            out = []
 
         for cls in cls.__subclasses__():
-            if not cls.template_class:
+            if not cls.template_class or cls in out:
                 continue
-            out.add(cls)
+            out.append(cls)
             cls.subclasses(out)
 
         return out
-
-
-ATTR_BASE.default_options = dict(
-    # validator=ATTR_BASE.configure_instance,
-    repr=False,
-    cmp=None,
-    hash=None,
-    init=False,  # change this to allow for init input
-    metadata=None,
-    converter=None,
-    kw_only=True,
-    eq=None,
-    order=None,
-    on_setattr=None,
-    inherited=False,
-)

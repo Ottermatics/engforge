@@ -185,8 +185,10 @@ class _Declarations:
 
     def add(self, key, conf):
         """the declarations of `conf`, at the dotted prefix `key` ("" for the system)"""
+        from engforge.attr_dynamics import IntegratorInstance
         from engforge.attributes import ATTR_BASE, AttributeInstance
         from engforge.engforge_attributes import AttributedBaseMixin
+        from engforge.solver_utils import switched_off
         from engforge.problem.options import IllegalArgument  # (the problem package imports this module)
 
         check, check_kw = self.check, self.kw
@@ -236,6 +238,8 @@ class _Declarations:
                 val_type = ck_type[pre_var]
                 var_name = slv_type.get_alias(pre) if slv_type else pre_var
                 scope_name = f"{key}{var_name}"  # the declaration's name in the problem
+                if isinstance(val_type, IntegratorInstance) and switched_off(scope_name, val_type, check_kw):
+                    continue  # (an integrator switched off is none of this problem's: a march leaves it)
                 cls_dict[atype][scope_name] = val_type
 
                 pre = f"{atype}.{k}"

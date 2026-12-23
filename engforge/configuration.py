@@ -4,7 +4,7 @@ from engforge.engforge_attributes import AttributedBaseMixin
 from engforge.logging import LoggingMixin, change_all_log_levels
 from engforge.env_var import EnvVariable
 from engforge.problem.graph import graph
-from engforge.properties import properties_of
+from engforge.properties import engforge_prop, properties_of
 import randomname
 import copy
 import operator
@@ -158,6 +158,46 @@ def _refuse_reserved(cls):
         )
 
 
+def _refuse_misplaced(cls):
+    """a class is forged once, and what a base class writes is a field of `cls` only as a field of the
+    base: a declaration (a slot, a signal, an unknown, an equation, an integrator) or a `field` written
+    in a base that is not forged, and a plain value for a field of a class further up that the base
+    does not have, would be lost, so it is refused where `cls` is defined. (Methods and properties are
+    inherited as in any class.)"""
+    from engforge.attributes import ATTR_BASE
+
+    if "__attrs_attrs__" in vars(cls):
+        raise TypeError(f"{cls.__name__} is forged already: a class is forged once")
+    fields_of = lambda c: {a.name for a in vars(c).get("__attrs_attrs__", ())}
+    bases = cls.__mro__[1:]
+    for i, base in enumerate(bases):
+        known = fields_of(base)
+        above = set().union(*map(fields_of, bases[i + 1 :]))
+        lost = [
+            name
+            for name, value in vars(base).items()
+            if isinstance(value, attr._make._CountingAttr)
+            or (not known and isinstance(value, type) and issubclass(value, ATTR_BASE))
+            or (name in above and name not in known and not isinstance(value, engforge_prop))
+        ]
+        if lost:
+            how = "@forge" if any(map(fields_of, base.__mro__[1:])) else f"@forge class {base.__name__}(Configuration)"
+            raise TypeError(
+                f"{cls.__name__}: its base {base.__name__} gives {', '.join(sorted(lost))} and has no such "
+                f"field, so that would be no part of {cls.__name__}. Write it in {cls.__name__}, or as a "
+                f"field or a declaration of {base.__name__}, forged ({how})"
+            )
+
+
+def _refuse_unforged(cls):
+    """an object of a class that is not forged: the fields the class writes and the values it gives
+    inherited ones would not be the object's, and a problem would see none of its fields"""
+    raise TypeError(
+        f"{cls.__name__} is not forged, so no object of it is made: its fields, and the values it gives "
+        f"inherited ones, would not be used. Put @forge on it"
+    )
+
+
 def forge(cls=None, **kwargs):
     """Wrap all Configurations with this decorator with the following behavior
     1) we use the callback when any property changes
@@ -172,6 +212,7 @@ def forge(cls=None, **kwargs):
             dflts.pop(k)
 
     if cls is not None:
+        _refuse_misplaced(cls)
         # we can't import system here since cls might be system, so look for any system subclasses
         if "System" in [c.__name__ for c in cls.mro()]:
             log.info(f"Configuring System: {cls.__name__}")
@@ -608,12 +649,22 @@ def _chain_change_hook(attribute):
 
 
 # Class Definition Wrapper Methods
+def _inherited_as_written(cls, fields) -> list:
+    """`fields` with each inherited one as the first class up the MRO that writes it has it (attrs gives
+    the nearest base's, one that base inherits too: a value another base gives it would be lost)"""
+    written = {}
+    for base in reversed(cls.__mro__[1:]):
+        written.update((a.name, a) for a in vars(base).get("__attrs_attrs__", ()) if not a.inherited)
+    return [written[f.name].evolve(inherited=True) if f.inherited and f.name in written else f for f in fields]
+
+
 def signals_slots_handler(cls, fields):
     """
     creates attributes as per the attrs.define field_transformer use case: the fields, then the
     slots, signals, solvers and integrators declared on the class.
     """
     log.debug(f"transforming signals and slots for {cls.__name__}")
+    fields = _inherited_as_written(cls, fields)
 
     # Fields
     for t in fields:
@@ -722,7 +773,7 @@ def signals_slots_handler(cls, fields):
                         ) from None
 
                 sscb()  # (once here: a value that cannot be copied fails at the class, by name)
-                out.append(o.evolve(default=attrs.Factory(sscb)))
+                out.append(o.evolve(default=attrs.Factory(sscb), inherited=False))  # (its own)
             else:
                 log.msg(f"{cls.__name__} adding attr: {o.name}")
                 out.append(o)
@@ -784,6 +835,8 @@ class Configuration(AttributedBaseMixin):
         """This is called after __init__ by attr's functionality: the object joins the problem
         graph, then its ``__pre_init__`` hooks run, then its ``__on_init__`` hooks (`init_hooks`).
         An error in a hook raises."""
+        if "__attrs_attrs__" not in vars(type(self)):
+            _refuse_unforged(type(self))
         self._log = None
         graph.add(self)  # a node of the problem graph, with edges to what it was built holding
 

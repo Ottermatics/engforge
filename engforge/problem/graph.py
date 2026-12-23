@@ -65,10 +65,10 @@ the registered classes stand.
 """
 
 from collections import namedtuple
-import copy
 import fnmatch
 import itertools
 import numbers
+import types
 import typing
 import weakref
 
@@ -231,6 +231,26 @@ def split_targets(path) -> list:
     return [part.strip() for part in path.split(",") if part.strip()]
 
 
+class ByName:
+    """a bound method as a declaration's path: its object and its name, the method looked up at each
+    call, so one replaced on the object or its class is the one called. Two are equal where they name
+    one method of one object"""
+
+    __slots__ = ("owner", "__name__")
+
+    def __init__(self, method):
+        self.owner, self.__name__ = method.__self__, method.__name__
+
+    def __call__(self, *args, **kw):
+        return getattr(self.owner, self.__name__)(*args, **kw)
+
+    def __eq__(self, other):
+        return type(other) is ByName and other.owner is self.owner and other.__name__ == self.__name__
+
+    def __hash__(self):
+        return hash((id(self.owner), self.__name__))
+
+
 def members_of(holder) -> list:
     """the components a collection holds, in order; empty for anything else"""
     return [member for _, member in member_items(holder)]
@@ -335,8 +355,7 @@ class ClassSchema:
             yield tuple(row)
 
     def paths_of(self, decl) -> list:
-        """the ``(declaration, role, path, wants)`` of the declaration class `decl` (one class may
-        be the declaration of several names)"""
+        """the ``(declaration, role, path, wants)`` of each path the declaration class `decl` names"""
         if self._by_decl is None:
             self._by_decl = {}
             for d, *row in self._rows():
@@ -473,12 +492,12 @@ class ProblemGraph:
     # --- instances -----------------------------------------------------------
     def add(self, obj) -> int:
         """`obj` joins the map: a node under a new uid, its instance_of edge, and edges to what it
-        holds. Called when it is built; a copy or an unpickled object is added on first use."""
+        holds. Called when it is built, or made as a copy (`joined`)."""
         self._reap()
         u = next(self._uids)
         obj.__dict__["_uid"] = u
         cls = type(obj)
-        if cls not in self.G:  # a class out of the registry (replaced, or a plain subclass)
+        if cls not in self.G:  # a class out of the registry (replaced by one of its name)
             self._add_class(cls)
             if cls not in self.registry:  # in the map while an instance of it is
                 self.G.nodes[cls]["superseded"] = True
@@ -487,6 +506,14 @@ class ProblemGraph:
         self._objects[u] = weakref.ref(obj, self._collected(u))
         self.sync(obj)
         return u
+
+    def joined(self, obj):
+        """a copy or an unpickled object got its values: it is in the map (it may be already, by what
+        holds it: a part that points back), with edges to what it holds"""
+        if "_uid" in obj.__dict__:
+            self.sync(obj)
+        else:
+            self.add(obj)
 
     def _collected(self, u):
         def gone(ref):
@@ -695,16 +722,18 @@ class ProblemGraph:
 
     def locate(self, obj, path, members=False):
         """what a declaration's `path` names from the object that declares it, as a reference: a
-        Ref (`ref`) for a field, a property or a slot; for a callable, a Ref that calls it. With
-        `members` (a signal target: comma separated targets, `split_targets`), a path into a
-        collection names that attribute on every member, as a RefFan: an empty one while the
-        collection has no members (the path is checked once it has). None through an empty slot,
-        or (without `members`) into a collection with no members yet; KeyError when the path names
-        nothing."""
+        Ref (`ref`) for a field, a property or a slot; for a callable, a Ref that calls the one given
+        (an object is read with the state it has when called; a bound method is read by its name on
+        its object, `ByName`, where the object has it by that name). With `members` (a signal target:
+        comma separated targets, `split_targets`), a path into a collection names that attribute on
+        every member, as a RefFan: an empty one while the collection has no members (the path is
+        checked once it has). None through an empty slot, or (without `members`) into a collection
+        with no members yet; KeyError when the path names nothing."""
         from engforge.system_reference import Ref, RefFan
 
         if callable(path):
-            return Ref(obj, copy.copy(path))
+            named = isinstance(path, types.MethodType) and hasattr(path.__self__, path.__name__)
+            return Ref(obj, ByName(path) if named else path)
         if members:
             parts = split_targets(path)
             if len(parts) > 1:  # several targets: one fan over every one of them
@@ -1602,27 +1631,32 @@ class ProblemGraph:
         return self.G.edges[node, target, (key, path)]
 
     # --- a problem's root ----------------------------------------------------
-    def paths(self, root, members=True) -> dict:
+    def paths(self, root, members=True, others=None) -> dict:
         """``{id: dotted path}`` of `root` and what it reaches through its slots (and, with
         `members`, the members of its collections, by their key: `held`), each under its shortest
         path: breadth first, slots in order. This is the one naming rule: a component reached by
-        several paths (two holders, slots that point back) goes by this one."""
+        several paths (two holders, slots that point back) goes by this one. `others` (a list)
+        takes the rest of what holds them, as ``(dotted path, component)``: each other slot or
+        member that holds one."""
         out, frontier = {id(root): ""}, [(root, "")]
         while frontier:
             reached = []
             for obj, path in frontier:
                 for key, child in self.held(obj, members):
+                    at = f"{path}.{key}" if path else f"{key}"
                     if id(child) not in out:
-                        out[id(child)] = f"{path}.{key}" if path else f"{key}"
-                        reached.append((child, out[id(child)]))
+                        out[id(child)] = at
+                        reached.append((child, at))
+                    elif others is not None:
+                        others.append((at, child))
             frontier = reached
         return out
 
-    def walk(self, root, members=True, empty=False):
+    def walk(self, root, members=True, empty=False, others=None):
         """yield (dotted_prefix, component) over the root and what it reaches, depth first, each
-        component once, under its name in `paths`. With `empty`, an empty slot is yielded in its
-        place as (dotted_prefix, None)."""
-        names = self.paths(root, members)
+        component once, under its name in `paths` (`others`: as there). With `empty`, an empty slot
+        is yielded in its place as (dotted_prefix, None)."""
+        names = self.paths(root, members, others)
 
         def rec(comp, path):
             yield (f"{path}." if path else ""), comp
