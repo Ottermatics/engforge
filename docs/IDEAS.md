@@ -525,6 +525,102 @@ fit's march, in place of the `Recording` component and its tuples.
 
 **Waiting for**: the core's 1.0 work; Kevin, 12-21: "This trace / timeseries input is a sideshow".
 
+## 10e. Configuration warnings from the static map (defined, not built)
+
+**What it would be.** The static map (the access edges and rows on the graph's class layer) checks a
+model for configurations that run but are poor, and warns as the class is built or the problem
+starts: a signal whose source no one writes, an unknown no equation or objective reads, an equation
+that reads no unknown, a loop of signals with no damping a block can see, a cached getter whose row
+the rule refuses, a slot whose class nothing reads. Errors stay errors at the earliest point they are
+known (class build, then the problem's build, then the run's start); these are the warnings.
+
+**Where**: possibly the audit suite (`engforge.audit`), run on demand or in tests.
+
+**Waiting for**: the core's 1.0 work (Kevin, 12-21: "A task / idea for later").
+
+## 10f. Parallel problems (Ray) and a shared state-key store (Redis) (defined, not built)
+
+**What it would be.**
+- **Ray, coarse-grained, opt-in per problem:** the independent points of a problem (each point
+  starts from the problem's start state), a differential-evolution population (scipy's `workers=`
+  takes a map), sites and samples, each run on a worker with its own copy of the system and the
+  problem ("problems as data"), its record sent back and merged by `Result.id`. Logging (with the
+  Slack webhook) and `EnvVariable` serve the workers. It pays where a point is heavy (a march, an FEA
+  call, a nested search); a process pool on light points ran at 0.12-0.17x (the ledger's rejected
+  "process pool by default"), and a Ray task costs about a millisecond.
+- **Redis as the shared store of the state-key cache** (`cache="state"`, a child run remembered by the
+  state key of what it reads): a value costing 100 ms or more computed on one worker is found by every
+  worker. Not the live state: a property read is about 0.2 us and an evaluation about 50 us, a Redis
+  round trip 0.1-1 ms.
+
+**Waiting for**: the state-key cache in memory first (the speed work's (b) and (c)), then a model
+whose points are heavy enough (control_gains, stochastic, multipoint). Kevin, 12-21: "Another speedup
+option would be using ray python to parrellize problems."
+
+## 10g. Plot packages from the command line, with an automatic default chart (defined, not built)
+
+**What it would be.** A command that runs or loads a problem and draws its record, with a chart chosen
+from the shape of what was recorded when none is named:
+
+```
+engforge plot examples.ready.kitchen:Cup --verb simulate --inputs runs.json          # auto
+engforge plot result.parquet --kind timeseries --select "runs.h[time=5:-1]"
+engforge plot examples.balanced_network:Network --kind brain --out network.html
+```
+
+**The charts** (each a function over a `Result` or a problem; nothing new in the core):
+- **brain**: the problem's map (`Problem.map`, a networkx graph of contexts and values, its edges
+  reads / writes / feeds) drawn as a network: getters, procedures and signals as nodes, what each reads
+  and writes as edges, the settle's blocks and loops grouped and coloured, the functions the access
+  rule refuses marked, each value node showing its value at the answer (and, after a solve, how far the
+  solver moved it).
+- **timeseries**: every recorded column over `time`, one panel per selected path, runs overlaid or
+  faceted by their keys (`label`, `nth`, `case`, the loops' steps).
+- **sweep**: a recorded value against the input the points varied (a line for one input, a surface or
+  small multiples for two).
+- **xdsm**: the existing XDSM document, drawn.
+
+**Auto mode** picks by the record's shape: rows with time (a march) give the timeseries; several
+points without time give the sweep; one point, or a solve, gives the brain chart with its values.
+
+**Plot packages**: a chart is found by name through an entry-point group (`engforge.plots`), so a
+package adds its own (a pipe network's schematic, a Pareto front, a structure's deflected shape) with
+no change to the command. Selection uses the expression language's selection rules (paths, patterns,
+`[time=5:-1]`), the same text a problem's objective uses.
+
+**Where**: engforge-data, which already receives the plotting, `Analysis` and the command line taken
+out of the core; the core gives the data only: the `Result` and its DataFrame view, `Problem.map`,
+`xdsm`, and the input-set loaders (`engforge.inputs`). Ties to section 10d (one time-series class in
+and out, resampling a record), from which the timeseries chart would read.
+
+**Waiting for**: engforge-data's port to the 1.0 core (Kevin, 12-22: "Would be cool to have the
+default analysis chart for the CLI be a brain chart, or a timeseries chart in an auto mode. Lets flesh
+ou the idea for plot packages from the command line. Keep in ideas").
+
+## 10h. A run's messages kept in its record (defined, not built)
+
+**What it would be.** What a run says (its warnings, its refusals, its log lines at or above a level)
+is kept in its `Result`, in the record's own hierarchy (record id, label, the loops' steps, case, row),
+beside its rows, instead of only passing through the logger. A run's messages are then read the way
+its values are (by its keys), survive the run, travel with the record (merged across processes by
+`Result.id`), and no longer depend on the log level a reference had when it was made (the compiled
+plan's stated limit: log text follows an arrangement's first build).
+
+**Waiting for**: the compiled plan kept per arrangement (it makes the log-level limit visible). Kevin,
+12-22: "instead of keeping logs from prior builds, the result should have some kind of storage
+heirarchy right?"
+
+## 10i. A refused late write rebuilds with a warning (defined, not built)
+
+**What it would be.** Today a write made after a class is built (a declaration class written, a
+template class's setting changed, a declaration forged into a second class, a bound added to an
+unknown) is refused loudly. The alternative: accept the write, drop every kept plan and binding that
+rests on it (a memory refresh), warn naming what was dropped, and build again.
+
+**Waiting for**: a model that needs to change its declarations at run time. Kevin, 12-22: "maybe we
+can auto reload / delete memory refresh or something and start again with a warning but lets keep it
+simple right now".
+
 ## 11. The ledger
 
 **A. Landed and staying**

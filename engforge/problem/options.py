@@ -59,7 +59,7 @@ VERB_OPTIONS = {
     "eval": _EVERY_VERB,
     "solve": _EVERY_VERB + _SOLVES + ("steady",),
     "search": _EVERY_VERB + _SOLVES,
-    "simulate": _EVERY_VERB + ("dt", "duration", "integrator", "run_solver", "config"),
+    "simulate": _EVERY_VERB + ("dt", "duration", "max_dt", "integrator", "run_solver", "config"),
 }
 #: every option of a verb
 OPTIONS = frozenset(o for taken in VERB_OPTIONS.values() for o in taken)

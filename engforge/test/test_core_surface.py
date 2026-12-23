@@ -506,7 +506,8 @@ class TestCoreSurface(unittest.TestCase):
         self.assertEqual(set(options.VERB_OPTIONS["solve"]), every | solves | {"steady"})
         self.assertEqual(set(options.VERB_OPTIONS["search"]), every | solves)
         self.assertEqual(
-            set(options.VERB_OPTIONS["simulate"]), every | {"dt", "duration", "integrator", "run_solver", "config"}
+            set(options.VERB_OPTIONS["simulate"]),
+            every | {"dt", "duration", "max_dt", "integrator", "run_solver", "config"},
         )
         self.assertEqual(options.RESERVED, options.OPTIONS - {"name"})
         for verb in ("eval", "solve", "search", "simulate"):

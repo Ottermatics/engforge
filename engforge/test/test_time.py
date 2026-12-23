@@ -76,8 +76,7 @@ class TestOutputTimes(unittest.TestCase):
         np.testing.assert_array_equal(h, ref.y[0])  # bit for bit
 
     def test_an_output_spacing_above_the_step_bound_is_kept(self):
-        # dt is the output spacing; max_step_dt bounds the integrator's step (today dt was clamped
-        # to it, so dt=0.2 recorded every 0.01)
+        # dt is the output spacing; the stepper's steps are at most 0.01, whatever the spacing
         res = Basin().simulate(dt=0.2, duration=1.0)()
         self.assertEqual(len(res.dataframe), 6)
 

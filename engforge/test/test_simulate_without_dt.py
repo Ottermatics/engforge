@@ -118,12 +118,15 @@ class TestRowsWithoutDt(unittest.TestCase):
             self.assertIn("for dt in", str(said.exception), repr(dt))
         self.assertTrue(clean())
 
-    def test_the_integrators_step_limit_is_named_where_max_step_dt_is_given(self):
+    def test_the_step_limit_is_max_dt_with_dt_adaptive(self):
         with self.assertRaises(IllegalArgument) as said:
-            Tank().simulate(duration=1.0, dt=0.25, max_step_dt=0.1)
-        self.assertIn("integrator={'max_step': 0.1}", str(said.exception))
-        rows = Tank().simulate(duration=1.0, dt=0.25, integrator={"max_step": 0.1})().dataframe  # (followed)
-        self.assertEqual(len(rows), 5)
+            Tank().simulate(duration=1.0, dt=0.25, integrator={"max_step": 0.1})
+        self.assertIn('dt="adaptive"', str(said.exception))
+        self.assertIn("max_dt=0.1", str(said.exception))
+        rows = Tank().simulate(duration=1.0, dt="adaptive", max_dt=0.1)().dataframe  # (followed)
+        times = rows["time"].tolist()
+        self.assertEqual((times[0], times[-1]), (0.0, 1.0))
+        self.assertLessEqual(np.diff(times).max(), 0.1 + 1e-12)
         self.assertTrue(clean())
 
 
@@ -219,11 +222,11 @@ class TestThePostPhaseAtEachOutputTime(unittest.TestCase):
     holds from that output time on (the march goes on from there, as after step code); what no rate
     reads leaves the march as it is"""
 
-    def test_a_post_write_a_rate_reads_holds_from_its_output_time_at_any_integrator_step(self):
+    def test_a_post_write_a_rate_reads_holds_from_its_output_time_whatever_the_integrator(self):
         want = [1.0 - 0.75**k for k in range(5)]  # (h at each output time: h + (1 - h) dt, dt 0.25)
-        steps = ({"method": "RK45", "max_step": 0.1}, {"method": "RK45", "max_step": 0.01}, {"method": "RK23", "max_step": 0.25})
+        methods = (None, "RK23", {"method": "DOP853", "rtol": 1e-9, "atol": 1e-12})
         for cls in (Held, HeldByPost):
-            for integrator in steps:
+            for integrator in methods:
                 rows = cls().simulate(duration=1.0, dt=0.25, integrator=integrator)().dataframe
                 np.testing.assert_allclose(rows["h"], want, atol=1e-9, err_msg=f"{cls.__name__} {integrator}")
                 np.testing.assert_allclose(rows["u"], want, atol=1e-9, err_msg=f"{cls.__name__} {integrator}")

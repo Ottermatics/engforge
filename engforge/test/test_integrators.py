@@ -6,10 +6,10 @@ import unittest
 import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Time, Dim
-from scipy.integrate import RK45
+from scipy.integrate import RK45, Radau
 
 from engforge.problem import IllegalArgument
-from engforge.problem.drivers import resolve_integrator
+from engforge.problem.drivers import march_stepper, resolve_integrator
 from engforge.properties import system_property
 
 YEARS = Dim.define_axis("years_integrator_test", units="yr")
@@ -112,19 +112,27 @@ class TestIntegratorChoice(unittest.TestCase):
         np.testing.assert_allclose(b["x"], a["x"], atol=5e-3)
         self.assertLess(implicit * 5, explicit, f"Radau {implicit} vs RK45 {explicit}")
 
-    def test_adaptive_steps_by_tolerance_up_to_a_tenth(self):
-        cls, opts = resolve_integrator("adaptive")
-        self.assertIs(cls, RK45)
-        self.assertEqual(opts, {"max_step": 0.1, "rtol": 1e-6, "atol": 1e-9})
+    def test_adaptive_steps_by_its_tolerances_with_no_limit_unless_max_dt_gives_one(self):
+        self.assertEqual(march_stepper("adaptive"), (RK45, {"rtol": 1e-6, "atol": 1e-9}))
+        self.assertEqual(march_stepper("adaptive", max_dt=0.1), (RK45, {"rtol": 1e-6, "atol": 1e-9, "max_step": 0.1}))
+        self.assertEqual(march_stepper("adaptive", {"method": "Radau", "rtol": 1e-8}), (Radau, {"rtol": 1e-8, "atol": 1e-9}))
+        # a float dt, or none: each step at most 0.01, whatever the method
+        self.assertEqual(march_stepper(0.5), (RK45, {"max_step": 0.01}))
+        self.assertEqual(march_stepper(None, "Radau"), (Radau, {"max_step": 0.01}))
+        for given in ("adaptive", {"max_step": 0.1}):  # (the integrator is the method and its tolerances)
+            with self.assertRaises(IllegalArgument):
+                resolve_integrator(given)
 
     def test_an_adaptive_march_takes_fewer_rate_evaluations_to_the_same_answer(self):
         Fund.calls = 0
         capped = Fund().simulate(1.0, 10.0)().dataframe
         fixed = Fund.calls
-        adaptive = Fund().simulate(1.0, 10.0, integrator="adaptive")().dataframe
-        self.assertLess(Fund.calls - fixed, fixed / 5)
+        Fund.calls = 0
+        adaptive = Fund().simulate("adaptive", 10.0)().dataframe
+        self.assertLess(Fund.calls, fixed / 5)
         np.testing.assert_allclose(adaptive["balance"], 100.0 * np.exp(0.05 * adaptive["time"]), rtol=1e-6)
-        np.testing.assert_allclose(adaptive["balance"], capped["balance"], rtol=1e-6)
+        self.assertEqual(adaptive["time"].iloc[-1], 10.0)
+        np.testing.assert_allclose(adaptive["balance"].iloc[-1], capped["balance"].iloc[-1], rtol=1e-6)
 
 
 class TestClockCache(unittest.TestCase):

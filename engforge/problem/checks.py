@@ -123,41 +123,189 @@ def _check_children(problem, root):
                         f"no such value ({error})"
                     ) from None
 
-def _check_dt(problem, root, stepped=False):
+def _check_dt(problem, root=None, stepped=False, child=None, inputs=None):
     """a simulate whose output times run code (its selected step code, its post signals and post
-    procedures, its laid-out children, its loop body: `stepped`) runs that code as often as its
-    output times are spaced: it is given that spacing, ``dt=``. Refused otherwise, naming it; a
-    simulate with no code at its output times keeps its default (its duration over 100). A signal
-    or a procedure of both phases runs at every rate evaluation too, and is no such code"""
-    if problem.verb != "simulate" or problem._args.get("dt") is not None:
+    procedures, those of a component an input puts in, its laid-out children, its loop body:
+    `stepped`) runs that code as often as its output times come: it is given a float dt, their
+    spacing. A signal or a procedure of both phases runs at every rate evaluation too, and is no
+    such code.
+
+    It is refused as early as the code is known, naming ``dt=`` where it is given no dt and a float dt
+    where it is given ``dt="adaptive"`` (an output time at each step the stepper accepts): when its
+    points start (`root`, its run, with `inputs`, the run's input matrix: what the system holds and
+    what the components its inputs put in bring), at its first step (`stepped`), and once a point's
+    inputs are written, as its march starts and where the march changes what is held (`root` alone:
+    what the run's plan selected, the code a signal or a pre procedure put in among it). Given
+    ``dt="adaptive"`` also as it is built (no `root`: `_selected_code`) and as a child is laid out on
+    it (`child`). A simulate given no dt and no code at its output times keeps its default (its
+    duration over 100)."""
+    from engforge.problem.drivers import is_adaptive
+
+    if problem.verb != "simulate":
         return
+    dt = problem._args.get("dt")
+    adaptive = is_adaptive(dt)
+    if dt is not None and not adaptive:
+        return
+    if root is None and not adaptive:
+        return  # (no dt: refused when its points start, by what its run selects)
+    if child is not None:
+        what = [f"its child ({child.name or child.verb})"]
+    else:
+        what = _code_at_output_times(problem, root, stepped, inputs)
+    if not what:
+        return
+    if adaptive:
+        raise IllegalArgument(
+            f"{problem!r} runs code at each of its output times ({'; '.join(what)}): dt=\"adaptive\" "
+            f"puts an output time at each step the stepper accepts, so how often that code runs would "
+            f"be the stepper's choice. Give it a float dt, the spacing of its output times: "
+            f"system.simulate(dt=0.1, duration=...)"
+        )
+    raise IllegalArgument(
+        f"{problem!r} runs code at each of its output times ({'; '.join(what)}): give it dt=, the "
+        f"spacing of its output times, which says how often that code runs: "
+        f"system.simulate(dt, duration) (a simulate with no code at its output times records "
+        f"its duration over 100 when it is given no dt)"
+    )
+
+
+def _code_at_output_times(problem, root=None, stepped=False, inputs=None) -> list:
+    """what a simulate runs at each of its output times, as a refusal names it: its selected step
+    code, post signals and post procedures, its laid-out children, and its loop body (`stepped`).
+    The code: before it opens (no `root`), what its selection takes of its system as it is and of
+    the components the inputs it is built with put in (`_selected_code`); when its points start
+    (`root` with `inputs`, the run's input matrix), what the run's plan selected but for the parts
+    the inputs replace, and what the run's selection takes of the components they put in; once a
+    point's inputs are written (`root` alone), what the run's plan selected"""
+    if root is None:
+        found = _selected_code(problem)
+    else:
+        found = _planned_code(root.plan, _replaced(problem, inputs) if inputs is not None else ())
+        if inputs is not None:
+            _given_code(problem, inputs, root._slv_kw, found)
+    steps, posted, post = (sorted(names.values()) for names in found)
     what = []
-    plan = root.plan
-    steps = sorted(n.rsplit(".", 1)[-1] for n in (getattr(plan, "_each_procedures", None) or ()))
     if steps:
         what.append(f"its step code ({', '.join(steps)})")
-    posted = sorted(
-        getattr(getattr(s, "signal", None), "name", None) or name
-        for name, s in (getattr(plan, "signals", None) or {}).items()
-        if getattr(s, "mode", None) == "post"
-    )
     if posted:
         what.append(f"its post signals ({', '.join(posted)})")
-    pre = getattr(plan, "_procedures", None) or {}
-    post = sorted(n.rsplit(".", 1)[-1] for n in (getattr(plan, "_post_procedures", None) or ()) if n not in pre)
     if post:
         what.append(f"its post procedures ({', '.join(post)})")
     if problem._children:
         what.append(f"its children ({', '.join(c.name for c in problem._children)})")
     if stepped:
         what.append("its loop body")
-    if what:
-        raise IllegalArgument(
-            f"{problem!r} runs code at each of its output times ({'; '.join(what)}): give it dt=, the "
-            f"spacing of its output times, which says how often that code runs: "
-            f"system.simulate(dt, duration) (a simulate with no code at its output times records "
-            f"its duration over 100 when it is given no dt)"
-        )
+    return what
+
+
+def _selected_code(problem) -> tuple:
+    """``(step code, post signals, post procedures)``, each ``{path: name}``: what a problem's
+    selection takes before the problem opens, of its system as it is but for the parts the inputs it
+    is built with replace (`_replaced`), and of the components those inputs put in (`_given_code`).
+    Names given as any iterable but a str, a list, a tuple or a mapping (a generator, an array, dict
+    keys) are read as a list once, as `Scope.establish_system` reads them, and kept for the run"""
+    from collections.abc import Mapping
+
+    from engforge.problem.options import NAME_OPTIONS, get_extra_kws, slv_dflt_options
+
+    for name in NAME_OPTIONS:
+        given = problem._given.get(name)
+        if given is not None and not isinstance(given, (str, list, tuple, Mapping)) and hasattr(given, "__iter__"):
+            problem._given[name] = list(given)
+    kw = get_extra_kws(dict(problem._given), slv_dflt_options)
+    inputs = problem._inputs_of(problem._given)
+    found = _code_of(problem.system, "", kw, _replaced(problem, inputs))
+    _given_code(problem, inputs, kw, found)
+    return found
+
+
+def _code_of(obj, prefix, kw, replaced=(), found=None) -> tuple:
+    """``(step code, post signals, post procedures)``, each ``{path: name}``, added to `found`: what
+    the selection `kw` takes of `obj` and what it holds, each under its path in the problem (`obj`'s
+    is `prefix`), but for the parts under a path in `replaced`. The signals are the declarations of
+    what it holds (as `binding.bind` takes them without records, as a drawing of the problem reads
+    them), the procedures those of what it holds, each selected as a run's build selects it
+    (`compiled.refresh_procedures`)"""
+    from engforge.binding import _Declarations, parts
+    from engforge.solveable import SolveableMixin
+    from engforge.solver_utils import combo_filter, procedure_taken
+
+    steps, posted, post = found if found is not None else ({}, {}, {})
+    declared, held = _Declarations(kw, combo_filter), []
+    for sub, comp in parts(obj, empty=True):
+        path = prefix + sub
+        if comp is None or _under(path[:-1], replaced):
+            continue
+        declared.add(path, comp)
+        held.append((path, comp))
+    for name, s in (declared.finish(None)["attrs"].get("signal.signal") or {}).items():
+        if getattr(s, "mode", None) == "post":
+            posted[name] = getattr(getattr(s, "signal", None), "name", None) or name
+    for path, comp in held:
+        if not isinstance(comp, SolveableMixin):
+            continue
+        for name, (combos, mode) in type(comp).procedures_classdef().items():
+            if mode not in ("each", "post"):
+                continue
+            hit = graph.takes(kw, type(comp), name) if combos else None
+            if procedure_taken(path + name, combos, kw, hit):
+                (steps if mode == "each" else post)[path + name] = name
+    return steps, posted, post
+
+
+def _planned_code(plan, replaced=()) -> tuple:
+    """``(step code, post signals, post procedures)``, each ``{path: name}``: what a run's plan
+    selected, but for the parts under a path in `replaced`"""
+    kept = lambda path: not _under(path.rpartition(".")[0], replaced)
+    pre = getattr(plan, "_procedures", None) or {}
+    steps = {n: n.rsplit(".", 1)[-1] for n in (getattr(plan, "_each_procedures", None) or ()) if kept(n)}
+    posted = {
+        name: getattr(getattr(s, "signal", None), "name", None) or name
+        for name, s in (getattr(plan, "signals", None) or {}).items()
+        if getattr(s, "mode", None) == "post" and kept(name)
+    }
+    post = {
+        n: n.rsplit(".", 1)[-1] for n in (getattr(plan, "_post_procedures", None) or ()) if n not in pre and kept(n)
+    }
+    return steps, posted, post
+
+
+def _replaced(problem, inputs) -> set:
+    """the paths every point of a run writes, by the input matrix `inputs` (a group's key names each
+    of its inputs) or by every row of the problem's rows of inputs: what the system holds there is
+    replaced"""
+    from engforge.inputs import is_group_key, split_group_key
+
+    paths = {k for key in inputs for k in (split_group_key(key) if is_group_key(key) else [key])}
+    if problem._sequence:
+        paths |= set.intersection(*(set(row) for row in problem._sequence))
+    return paths
+
+
+def _given_code(problem, inputs, kw, found):
+    """the code at the output times (`_code_of`, under the selection `kw`) of each component the
+    input matrix `inputs` or a row of the problem's rows of inputs puts in, under the path of its
+    input, added to `found`"""
+    from engforge.inputs import is_group_key, split_group_key
+
+    given = []
+    for key, values in problem.system.parse_run_kwargs(**inputs).items():
+        if is_group_key(key):
+            given += [pair for row in values for pair in zip(split_group_key(key), row)]
+        else:
+            given += [(key, value) for value in values]
+    given += [pair for row in problem._sequence or () for pair in row.items()]
+    seen = set()
+    for key, value in given:
+        if isinstance(value, configuration.Configuration) and (key, id(value)) not in seen:
+            seen.add((key, id(value)))
+            _code_of(value, f"{key}.", kw, found=found)
+
+
+def _under(path, paths) -> bool:
+    """`path` is one of `paths` or inside one (a dotted path below it)"""
+    return any(path == p or path.startswith(p + ".") for p in paths)
 
 def _prepare_watch(problem, root, inputs):
     """a child that puts its run back (an eval's default, or ``revert=True``; attached, or given

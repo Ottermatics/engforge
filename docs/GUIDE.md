@@ -31,12 +31,12 @@ guess. The table gives the defaults.
 | `eval(**inputs)` | set the inputs, run the signals and procedures, record a row. No solver. | the run's start | fields put back |
 | `solve(**inputs)` | set the inputs, solve the selected unknowns, apply the answer, record a row | the run's start; the unknowns from the last answer | **answer stays** |
 | `search(**inputs)` | as `solve`, with differential evolution over the unknowns' bounds | as `solve` | **answer stays** |
-| `simulate(dt, duration, **inputs)` | one transient per point, a row every `dt` (no `dt`: 100 equal intervals) and at the end | the run's start, state and time | fields and time put back |
+| `simulate(dt, duration, **inputs)` | one transient per point, a row every `dt` (no `dt`: 100 equal intervals; `"adaptive"`: each step the stepper accepts) and at the end | the run's start, state and time | fields and time put back |
 
 Every verb takes: its inputs as keywords or `inputs=` (a dict of factors, or a list of dicts: the
 rows), `combos=` (the selection), `revert=`, `after=`, `on_fail=`, `settle_tol=`, `name=` and `lift=`.
 `solve` and `search` take `vars=`, `obj=`, `kind=`, `zeros=` and `config=`; `solve` takes `steady=`.
-`simulate` takes `dt`, `duration`, `integrator=`, `run_solver=` and `config=`. These names are the
+`simulate` takes `dt`, `duration`, `max_dt=`, `integrator=`, `run_solver=` and `config=`. These names are the
 verbs' own: a field or a slot named like one of them is refused when its class is built, naming it
 (the field `name` is the object's identity; `name=` at a verb names the problem). A keyword that is
 no option and no field or slot of the system raises `IllegalArgument`, naming it and the verb.
@@ -838,33 +838,49 @@ outermost problem's, and its `id` is None (its rows are in the outermost record,
 `simulate(dt, duration, **inputs)()` marches every integrated state for `duration` from the time the
 system reads (or from the end of `after=`), once per point of the input matrix,
 and returns a `Result`: one `Case` per point whose rows are the time series
-(`res.cases[i].dataframe`; `res.dataframe` combines them). A row is recorded at every `dt` from the
-start and at the end, each at exactly that time: the engine steps scipy's RK45 (a step is at most
-0.01 by default: `integrator={"max_step": ...}` sets it, with `"method"`, `"rtol"`, `"atol"`) and
-reads the states at the output times off each step's interpolant, as `solve_ivp(t_eval=...)` does.
-Without `dt` (`simulate(duration=10.0)`) the rows are the start and 100 equal intervals of the march
-(101 rows): `dt` is the duration over 100, and it is the `dt` the rate hooks of state-space
-components are handed. The values a transient ends with (what `runs.x[-1]` reads of a run) do not
-depend on `dt`, since the stepper's steps are its own, unless code at an output time (step code, a
-post signal, a post procedure) changes a field the rates read (or with `run_solver=True`, whose
-solves start from the last one: within the solver's tolerance); a reduction of its rows
-(`INT(runs.x)`, `MEAN(runs.x)`, `MAX(runs.x)`) reads the rows, so how finely it sees the series does.
-Give `dt` when the output times matter. A simulate that runs code at each output time (its selected
-step code, its post signals and post procedures, a child laid out on it, a loop body stepping it)
-runs that code as often as its output times are spaced, so it is given `dt`: without it, it raises
-when its points start (or at its first step), naming `dt=`. A signal or a procedure of both phases
-(`mode="both"`) runs at every rate evaluation too, and needs no `dt`. `dt` is one positive time: a
-list is refused (a sweep of spacings is written as one simulate per `dt`).
-Scalar inputs set the starting state; lists sweep.
+(`res.cases[i].dataframe`; `res.dataframe` combines them). Scalar inputs set the starting state;
+lists sweep.
+
+**How a march advances: `dt`.** The engine steps scipy's stepper (RK45, or the method `integrator=`
+names) and records a row at each output time. `dt` says where those are and how long a step may be:
+
+| `dt` | the rows | the steps |
+|---|---|---|
+| a float, `simulate(0.1, 10)` | every `dt` from the start, and the end | each at most 0.01 |
+| none, `simulate(duration=10)` | the start and 100 equal intervals (101 rows): `dt` is the duration over 100 | each at most 0.01 |
+| `"adaptive"`, `simulate("adaptive", 10)` | the start and each step the stepper accepts, the last at the end | as long as the tolerances allow (`rtol=1e-6`, `atol=1e-9` unless `integrator=` gives others), each at most `max_dt=` where it is given |
+
+With a float `dt` (or none) each row is read at exactly its time off the interpolant of the step that
+reaches it, as `solve_ivp(t_eval=...)` does, so the values a transient ends with (what `runs.x[-1]` reads of a
+run) do not depend on `dt`, unless code at an output time (step code, a post signal, a post procedure)
+changes a field the rates read (or with `run_solver=True`, whose solves start from the last one: within
+the solver's tolerance); a reduction of its rows (`INT(runs.x)`, `MEAN(runs.x)`, `MAX(runs.x)`) reads
+the rows, so how finely it sees the series does. `"adaptive"` marches a smooth model in far fewer
+steps, its rows where the stepper puts them. `dt` and `max_dt` are each one positive time (a list is
+refused: a sweep of spacings is one simulate per `dt`); `max_dt` with a float `dt` or none is refused,
+naming `dt="adaptive"`. The rate hooks of a state-space part are handed `dt` (the float, or the
+duration over 100); under `"adaptive"`, the length of the step the march last accepted: at a row, the
+step that ends there; while the stepper tries a step, the step before it (0 during the first).
+
+A simulate that runs code at each output time (its selected step code, its post signals and post
+procedures, those of a component an input puts in a slot, a child laid out on it, a loop body
+stepping it) runs that code as often as its output times come, so it is given a float `dt`. It
+raises as early as the code is known, naming `dt=` when it is given no `dt` and a float `dt` when it
+is given `"adaptive"`: when its points start (what it holds, and what the components its inputs put
+in bring, those given at the call too), at its first step (a loop body), and when its march starts
+or goes on (a component a signal or a pre procedure puts in); given `"adaptive"`, also when the
+problem is built (what it holds then, and what the inputs it is built with put in) and when a child
+is laid out on it. A part an input replaces brings none of its code. A signal or a procedure of both
+phases (`mode="both"`) runs at every rate evaluation too, and is no such code.
 By default the system is put back (fields and time) when the run ends; `revert=False` keeps the
 last transient's state and the time it ended at. `run_solver=True` solves the problem's unknowns at
 every rate evaluation, and at every output time for its row: an output spacing well below the step
-(`dt` below the integrator's `max_step`, 0.01) adds a solve per row. An output time is a step of the
+(a float `dt` below 0.01) adds a solve per row. An output time is a step of the
 transient: step code, children and a loop body run there, and when they change a field the stepper
 restarts from the state they leave (an input that steps at t = 5 is written at the output time 5; a
 component put in a slot there is marched from there on); so does the post phase there, when it
-changes a field the rates read (a post signal holding `u = h` every `dt` gives the hold's values at
-any `max_step`).
+changes a field the rates read (a post signal holding `u = h` every `dt` gives the hold's values
+whatever steps the stepper takes).
 
 **Warm starts: what a run keeps.** What state a run leaves is said by these options, each once:
 - `revert=` (every verb): put back what the run changed when it ends (eval and simulate, by
@@ -933,8 +949,9 @@ X.simulate(duration=60, throttle=[Trace.input(t, a), Trace.input(t, b)])  # two 
 The times are the march's clock (with `after=p` it goes on from `p`'s end). A table is interpolated
 linearly inside its times and held at its end values outside them; `step=True` holds each value until
 the next time. The stepper stops at each of a table's times inside the march and goes on from there
-with a new one, so a step never spans a corner or a jump. A function takes `(t)` or `(t, system)`: one
-positional parameter or two, read from its signature (another is refused, naming the two). An
+with a new one, so a step never spans a corner or a jump (with `dt="adaptive"` each such time is a row).
+A function takes `(t)` or `(t, system)`: one positional parameter or two, read from its signature
+(another is refused, naming the two). An
 expression is the expression language over the system's paths, `time` being the clock, read as
 `obj=` reads one. A Trace is a declaration of the run while its point is open: a `Trace.input` is a
 signal of the pre phase (named `<field>=Trace.input`, a node of `pb.map`) whose source is the Trace,
@@ -947,12 +964,11 @@ the field, and the run puts it back as any input. `eval`, `solve` and `search` r
 hold: a field another signal writes, a Trace.input on a state, a Trace.rate on a field an integrator
 marches already are refused.
 
-**The integrator.** `simulate(..., integrator=)` picks scipy's stepper: None is RK45 with each
-step at most 0.01; `"adaptive"` is RK45 stepping by its tolerances (`rtol=1e-6`, `atol=1e-9`),
-each step at most 0.1, which marches a smooth model in about a tenth of the rate evaluations; a
-name (`"RK23"`, `"DOP853"`, `"Radau"`, `"BDF"`, `"LSODA"` — the last three for stiff models) or a
-dict `{"method": ..., "rtol": ..., "atol": ..., "max_step": ...}`. An unknown name or key is
-refused when the problem is built.
+**The integrator.** `simulate(..., integrator=)` is the stepper's method and its tolerances: None is
+RK45; a name (`"RK23"`, `"DOP853"`, `"Radau"`, `"BDF"`, `"LSODA"` — the last three for stiff models);
+or a dict `{"method": ..., "rtol": ..., "atol": ..., "first_step": ..., "min_step": ..., "jac": ...}`.
+How long a step may be is `dt`'s (above): `integrator="adaptive"` and a `"max_step"` key are refused,
+naming `dt="adaptive"` and `max_dt=`. An unknown name or key is refused when the problem is built.
 
 **Axes.** `Time` is the axis a transient marches: `Dim.define_axis("time", units="s")`. An
 integrator declared on another scalar axis (`Years = Dim.define_axis("years", units="yr")`;

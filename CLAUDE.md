@@ -64,9 +64,11 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
   wrapper whose `__exit__` does not end it) is refused and put back when another problem opens once
   the code of that `with` has returned; a problem the body runs is a result of the step, read by its
   label, `name=`). Every run inside the problem run outermost is in that one's record (`results.Record`;
-  `result.record`, one DataFrame), keyed by its label and the step of each loop it ran inside. A
-  simulate whose output times run code (step code, a laid-out child, a loop body) is
-  given `dt`. A solve, search or eval holds no value over time: a declaration reading a state a run
+  `result.record`, one DataFrame), keyed by its label and the step of each loop it ran inside. `dt`
+  says how a march advances (`drivers.march_stepper`): a float, a row every `dt`, steps of at most
+  0.01 (none: the duration over 100); `"adaptive"`, the steps scipy's tolerances allow (`max_dt=` their
+  limit), a row at each. A simulate whose output times run code (step code, a laid-out child, a loop
+  body) is given a float `dt`. A solve, search or eval holds no value over time: a declaration reading a state a run
   inside it marched and put back raises, at any depth of the problems it ran, naming the query of the
   runs in the record (`runs.quality[-1]`, `runs.quality[-1, mid=-1]`); a state a run kept is read as it is (a warm start),
   and a simulate that keeps its march inside a march of the same states raises. Each takes

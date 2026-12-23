@@ -103,7 +103,7 @@ class TestTheClock(unittest.TestCase):
 
     def test_a_step_table_holds_each_value_until_the_next_time(self):
         given = Trace.input([0.0, 0.737, 1.519], [1.0, 3.0, -2.0], step=True)
-        res = Ramp().simulate(dt=0.25, duration=2.0, throttle=given, integrator="adaptive")()
+        res = Ramp().simulate(dt="adaptive", duration=2.0, throttle=given)()
         t = column(res, "time")
         rate = np.where(t < 0.737, 1.0, np.where(t < 1.519, 3.0, -2.0))
         np.testing.assert_array_equal(column(res, "throttle"), rate)
@@ -128,7 +128,7 @@ class TestTheClock(unittest.TestCase):
                 seen.append((self.time, self.throttle))
                 return self.throttle
 
-        Logged().simulate(dt=0.5, duration=2.0, throttle=given, integrator="adaptive")()
+        Logged().simulate(dt="adaptive", duration=2.0, throttle=given)()
         for corner, before, after in ((0.737, 1.0, 3.0), (1.519, 3.0, -2.0)):
             at = [v for t, v in seen if abs(t - corner) < 1e-12]
             self.assertIn(before, at)  # a step ends there, on the value before it
@@ -137,11 +137,11 @@ class TestTheClock(unittest.TestCase):
             self.assertFalse([t for t, v in seen if t < corner - 1e-12 and v == after])
             self.assertFalse([t for t, v in seen if t > corner + 1e-12 and v == before])
 
-    def test_the_adaptive_integrator_stays_within_its_tolerance_through_a_table(self):
+    def test_an_adaptive_march_stays_within_its_tolerance_through_a_table(self):
         times = np.linspace(0.0, 2.0, 9) + 0.0123
         values = np.sin(3.0 * times)
         given = Trace.input(times, values)
-        res = Ramp().simulate(dt=0.1, duration=2.5, throttle=given, integrator="adaptive")()
+        res = Ramp().simulate(dt="adaptive", duration=2.5, throttle=given)()
         t = column(res, "time")
         fine = np.linspace(0.0, 2.5, 250001)
         rate = np.interp(fine, times, values)

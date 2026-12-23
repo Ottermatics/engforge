@@ -42,13 +42,13 @@ _INTEGRATORS = {
 }
 
 
-#: stepper options a dict integrator may carry besides "method"; scipy's OdeSolver only WARNS on an
+#: stepper options a dict integrator may carry besides "method": the method's tolerances and options
+#: (how long a step may be is the march's, `march_stepper`); scipy's OdeSolver only WARNS on an
 #: unknown kwarg, so a typo like "rtl" is rejected here (at build) instead of silently using a default
 _STEPPER_OPTS = frozenset(
     {
         "rtol",
         "atol",
-        "max_step",
         "first_step",
         "min_step",
         "jac",
@@ -60,26 +60,62 @@ _STEPPER_OPTS = frozenset(
 )
 
 
-#: ``integrator="adaptive"``: RK45 stepping by its tolerances, each step at most 0.1
-ADAPTIVE = {"max_step": 0.1, "rtol": 1e-6, "atol": 1e-9}
+#: ``simulate(dt="adaptive")``: the march steps by its stepper's tolerances, a row at each step it accepts
+ADAPTIVE = "adaptive"
+
+#: the tolerances of a march given ``dt="adaptive"``, where its integrator gives none
+ADAPTIVE_TOL = {"rtol": 1e-6, "atol": 1e-9}
+
+
+def is_adaptive(dt) -> bool:
+    """`dt` is ``"adaptive"``: the march steps by its stepper's tolerances"""
+    return isinstance(dt, str) and dt == ADAPTIVE
+
+
+def _spells_adaptive(value) -> bool:
+    """`value` is the word ``"adaptive"`` in any case, with or without spaces around it: given where
+    it is not the dt of a march, it is refused naming ``dt="adaptive"``"""
+    return isinstance(value, str) and value.strip().lower() == ADAPTIVE
+
+
+def _shown_time(value) -> str:
+    """`value` as a call that works writes it: its repr where it is one positive, finite time, else
+    ``...``"""
+    return repr(value) if _a_time(value) else "..."
 
 
 def resolve_integrator(integrator=None):
-    """the scipy stepper class and the extra stepper options for a march. `integrator` is None
-    (RK45, each step at most `MAX_STEP_DT`), ``"adaptive"`` (`ADAPTIVE`), a method name, or a dict
-    ``{"method": ..., "rtol": ..., "atol": ..., "max_step": ...}``. Raises `IllegalArgument` on an unknown method, so `simulate` can reject it
-    when the problem is built rather than at the first step of the march."""
+    """the scipy stepper class and the options of its method for a march: `integrator` is None
+    (RK45), a method name, or a dict ``{"method": ..., "rtol": ..., "atol": ..., ...}`` of the method's
+    tolerances and options (`_STEPPER_OPTS`). How the march advances is its `dt` and `max_dt`
+    (`march_stepper`): ``"adaptive"`` (in any case) is refused naming ``dt="adaptive"``, a
+    ``"max_step"`` or ``"max_dt"`` key naming ``max_dt=``, a ``"dt"`` key naming simulate's ``dt=``.
+    Raises `IllegalArgument` on an unknown method or option, so `simulate` refuses it when the
+    problem is built rather than at the first step of the march."""
     opts = {}
     method = "RK45"
     if integrator is None:
         method = "RK45"
-    elif integrator == "adaptive":
-        opts = dict(ADAPTIVE)
     elif isinstance(integrator, str):
         method = integrator
     elif isinstance(integrator, Mapping):
         opts = dict(integrator)
         method = opts.pop("method", "RK45")
+        limit = next((key for key in ("max_step", "max_dt") if key in opts), None)
+        if limit is not None:
+            raise IllegalArgument(
+                f"integrator={integrator!r}: integrator= is the stepper's method and its tolerances; "
+                f"the longest step is max_dt=, one positive time, of a march stepped by its tolerances: "
+                f'system.simulate(dt="adaptive", duration=..., max_dt={_shown_time(opts[limit])}) (a '
+                f"march given a float dt, or none, steps at most {MAX_STEP_DT})"
+            )
+        if "dt" in opts:
+            raise IllegalArgument(
+                f"integrator={integrator!r}: integrator= is the stepper's method and its tolerances; how "
+                f"a march advances is its dt: system.simulate(dt={_shown_time(opts['dt'])}, duration=...), a "
+                f'row every dt, or system.simulate(dt="adaptive", duration=...), a row at each step the '
+                f"tolerances allow"
+            )
         bad = set(opts) - _STEPPER_OPTS
         if bad:
             raise IllegalArgument(
@@ -90,6 +126,12 @@ def resolve_integrator(integrator=None):
         raise IllegalArgument(
             f"integrator= takes a method name or a dict of stepper options, got {integrator!r}"
         )
+    if _spells_adaptive(method):
+        raise IllegalArgument(
+            f"integrator={integrator!r}: integrator= is the stepper's method and its tolerances; a march "
+            f'stepped by its tolerances, a row at each step, is dt="adaptive": '
+            f'system.simulate(dt="adaptive", duration=...)'
+        )
     try:
         cls = _INTEGRATORS[method]
     except (KeyError, TypeError):
@@ -97,6 +139,21 @@ def resolve_integrator(integrator=None):
             f"unknown integrator {method!r}: choose one of {', '.join(_INTEGRATORS)} "
             f"(or a dict with 'method')"
         ) from None
+    return cls, opts
+
+
+def march_stepper(dt=None, integrator=None, max_dt=None):
+    """the scipy stepper class of a march and its options: the method and its tolerances, which
+    `integrator` gives (`resolve_integrator`), and how long a step may be, which `dt` says. Given a float
+    dt, or none, each step is at most `MAX_STEP_DT`; given ``dt="adaptive"``, the steps are as long as
+    the tolerances allow (`ADAPTIVE_TOL` where the integrator gives none), each at most `max_dt` where
+    it is given."""
+    cls, opts = resolve_integrator(integrator)
+    if not is_adaptive(dt):
+        return cls, {"max_step": MAX_STEP_DT, **opts}
+    opts = {**ADAPTIVE_TOL, **opts}
+    if max_dt is not None:
+        opts["max_step"] = max_dt
     return cls, opts
 
 
@@ -167,29 +224,56 @@ def is_nested() -> bool:
     return bool(graph.active) or bool(_running_procedures)
 
 
-#: the largest step of a march's stepper, unless its integrator is given its own ``max_step``
+#: the longest step of the stepper of a march given a float dt, or none
 MAX_STEP_DT = 0.01
 
 
+def _a_time(value) -> bool:
+    """`value` is one positive, finite time"""
+    return (
+        not isinstance(value, bool) and isinstance(value, numbers.Real) and value > 0 and math.isfinite(value)
+    )
+
+
 def check_march(args):
-    """a simulate's ``dt``, ``duration`` and ``integrator`` (`args`), refused when the problem is
-    built: the duration is a positive, finite time; dt one positive time or None; the stepper one
+    """a simulate's ``dt``, ``duration``, ``max_dt`` and ``integrator`` (`args`), refused when the
+    problem is built: the duration is a positive, finite time; dt one such time, ``"adaptive"`` or
+    None; max_dt one such time, given with ``dt="adaptive"`` only; the stepper one
     `resolve_integrator` knows"""
-    dt, duration = args.get("dt"), args.get("duration")
+    dt, duration, max_dt = args.get("dt"), args.get("duration"), args.get("max_dt")
     if duration is None:
         raise IllegalArgument(
             "simulate takes the duration of its march: simulate(dt, duration) or "
             "simulate(dt=..., duration=...)"
         )
-    if isinstance(duration, bool) or not isinstance(duration, numbers.Real) or not (duration > 0 and math.isfinite(duration)):
+    if not _a_time(duration):
+        if _spells_adaptive(duration):
+            raise IllegalArgument(
+                f'duration={duration!r}: "adaptive" is a dt, and dt comes first: system.simulate("adaptive", '
+                f'{_shown_time(dt) if dt is not None else "duration"}) or system.simulate(dt="adaptive", '
+                f"duration=...)"
+            )
         raise IllegalArgument(
             f"duration={duration!r}: the duration is one positive, finite time: a transient runs forward"
         )
-    if dt is not None and (isinstance(dt, bool) or not isinstance(dt, numbers.Real) or not (dt > 0 and math.isfinite(dt))):
+    if dt is not None and not is_adaptive(dt) and not _a_time(dt):
         raise IllegalArgument(
-            f"dt={dt!r}: dt is one positive time, the spacing of the output times (inputs sweep as "
-            f"lists; a sweep of spacings is one simulate each: for dt in (...): "
-            f"system.simulate(dt, duration)())"
+            f'dt={dt!r}: dt is one positive time, the spacing of the output times, or "adaptive", a row '
+            f"at each step the stepper's tolerances allow (inputs sweep as lists; a sweep of spacings "
+            f"is one simulate each: for dt in (...): system.simulate(dt, duration)())"
+        )
+    if max_dt is not None and not is_adaptive(dt):
+        given = "no dt" if dt is None else f"dt={dt!r}"
+        raise IllegalArgument(
+            f"max_dt={max_dt!r} is the longest step of a march stepped by its tolerances, one positive "
+            f'time: system.simulate(dt="adaptive", duration=..., max_dt={_shown_time(max_dt)}). Given '
+            f"{given}, a march records a row every dt (the duration over {OUTPUT_INTERVALS} without "
+            f"one), each step at most {MAX_STEP_DT}"
+        )
+    if max_dt is not None and not _a_time(max_dt):
+        raise IllegalArgument(
+            f"max_dt={max_dt!r}: max_dt is one positive time, the longest step of the march (without it "
+            f'the steps of dt="adaptive" have no limit)'
         )
     resolve_integrator(args.get("integrator"))
 
@@ -220,28 +304,32 @@ def check_states(problem):
     )
 
 
-def integrate(run, duration=None, dt=None, integrator=None):
+def integrate(run, duration=None, dt=None, integrator=None, max_dt=None):
     """march the problem's states for `duration` from the time its system reads (`graph.clock`: the
     transient marching it, else where the last transient that kept it left it, else where the
-    problem it starts after ended). The engine steps scipy's RK45 (a step is at most `MAX_STEP_DT`,
-    unless the integrator is given its own ``max_step``) and records one row at each output time:
-    every `dt` from the start, and the end time. An output time is a step of the transient
-    (`_step`); a step that changes a field (its step code, a child, the loop body), and a post phase
-    that changes a field the rates read (`_record_at`), restart the stepper from the state the
-    output time leaves. A rate evaluation records nothing. The system is left at the end time, and
-    the end time is kept for what the transient marched (`graph.keep_time`): the problem around the
-    march keeps it or puts it back with the fields.
+    problem it starts after ended), with scipy's stepper (RK45 unless `integrator` names another:
+    `march_stepper`), and record a row at each output time. `dt` says how the march advances: a
+    float, a row every `dt` from the start and at the end, each step at most `MAX_STEP_DT`
+    (`_rows_every_dt`); None, the same with `dt` the duration over `OUTPUT_INTERVALS`;
+    ``"adaptive"``, the steps the stepper's tolerances allow, each at most `max_dt` where it is given,
+    and a row at the start and at each step it accepts (`_rows_at_steps`). An output time is a step of
+    the transient (`_record_at`). A rate evaluation records nothing. Given no dt or ``"adaptive"``,
+    code at the output times that the point's inputs or its pre phase put in is refused before a row,
+    and code a signal or a pre procedure puts in during the march where it does (`checks._check_dt`).
+    The system is left at the end time, and the end time is kept for what the transient marched
+    (`graph.keep_time`): the problem around the march keeps it or puts it back with the fields.
 
     The stepper stops at each time of a table the problem's signals and integrators read (`_stops`:
     a `trace.Trace` a point gives) and goes on from there with a new one (`_bound`), so a step never
     spans a corner or a jump of a table; `Scope._segment` is the time the stepper started from. A
     state an integrator limits is held within its limits (`_at_time`, `integral_rate`).
 
-    :param dt: the output spacing, handed to the rate hooks too; None: the duration over
-        `OUTPUT_INTERVALS` (100)
-    :param integrator: the scipy stepper for this march: None (RK45), a method name
-        (``"Radau"``, ``"BDF"``, ...) or a dict ``{"method", "rtol", "atol", "max_step"}``
+    :param dt: a float, the output spacing, handed to the rate hooks too; None, the duration over
+        `OUTPUT_INTERVALS` (100); or ``"adaptive"``
+    :param integrator: the stepper's method and its tolerances: None (RK45), a method name
+        (``"Radau"``, ``"BDF"``, ...) or a dict ``{"method", "rtol", "atol", ...}``
         (`resolve_integrator`)
+    :param max_dt: the longest step of a march given ``dt="adaptive"`` (None: no limit)
     """
     sesh = run.root
     system = sesh.system
@@ -264,6 +352,10 @@ def integrate(run, duration=None, dt=None, integrator=None):
             f"own simulate (one march per axis)."
         )
     settle.pre_execute(run)
+    if sesh._problem is not None:
+        # what runs at its output times, now the point's inputs and its pre phase put in what they
+        # put in: code there is refused before a row (`checks._check_dt`)
+        checks._check_dt(sesh._problem, sesh)
     sesh.update_dynamics()  # this transient's matrices, from its own parameters
 
     intl_refs = sesh.plan.integrator_var_refs  # order forms problem basis
@@ -281,7 +373,8 @@ def integrate(run, duration=None, dt=None, integrator=None):
 
     # the clock: that of a transient marching the system, else the time it was left at
     start = float(graph.time(system))
-    if dt is not None and not (dt > 0 and math.isfinite(dt)):
+    adaptive = is_adaptive(dt)
+    if not adaptive and dt is not None and not (dt > 0 and math.isfinite(dt)):
         raise IllegalArgument(f"dt={dt}: the output spacing is a positive, finite time")
     if not (float(duration) > 0 and math.isfinite(float(duration))):
         raise IllegalArgument(
@@ -290,10 +383,9 @@ def integrate(run, duration=None, dt=None, integrator=None):
     end = start + float(duration)
     if dt is None:  # no output spacing given: the duration in equal intervals
         dt = float(duration) / OUTPUT_INTERVALS
-    outputs = output_times(start, end, dt)
     sesh._time = sesh._last_time = sesh._march_start = start
     sesh._dt = 0
-    stepper_cls, step_opts = resolve_integrator(integrator)
+    stepper_cls, opts = march_stepper(dt, integrator, max_dt)
 
     # get the probelem variables
     Xss = sesh.plan.problem_opt_vars
@@ -303,55 +395,12 @@ def integrate(run, duration=None, dt=None, integrator=None):
     sesh._tr_changes = configuration.scope_open(sesh)
     reached, done = start, 0
     sesh._clocked = True  # what it marches reads the march's clock until it ends
-    built = sesh.plan._structure_seen  # the structure its states and rates were read from
     try:
-        rate = lambda t, x: integral_rate(sesh, t, x, dt, Xss, Yobj)
-        sesh._segment = start
-        opts = {"max_step": MAX_STEP_DT, **step_opts}
-        stepper = stepper_cls(rate, start, X0, _bound(stops, start, end), **opts)
-        last = None
-        while stepper.status == "running":
-            message = stepper.step()
-            if stepper.status == "failed":
-                run.warning(f"the transient stopped at t={stepper.t}: {message}")
-                if last is not None:  # the system goes back to the last output time
-                    _at_time(sesh, reached, last, dt, Xss, Yobj)
-                break
-            # the output times this step reached, read off its dense output (as solve_ivp
-            # reads its t_eval): one row each
-            upto = int(np.searchsorted(outputs, stepper.t, side="right"))
-            if upto > done:
-                at = outputs[done:upto]
-                states = stepper.dense_output()(at)
-                for i, t_out in enumerate(at):
-                    wrote = _record_at(sesh, t_out, states[:, i], dt, Xss, Yobj)
-                    reached, last, done = float(t_out), states[:, i], done + 1
-                    if sesh._stop is not None:  # (proc.stop(): the march ends at this output time)
-                        if done < len(outputs):
-                            sesh._cut = True  # (it ended before its end)
-                        break
-                    if wrote and done < len(outputs):
-                        # the step changed what the rates read: the march goes on from the
-                        # state it left (this stepper's later output times are dropped)
-                        compiled.compile(sesh)
-                        if sesh.plan._structure_seen != built:
-                            # it changed what is held: the states and rates of what is held
-                            # now are marched (and the unknowns solved at each rate)
-                            built = sesh.plan._structure_seen
-                            intl_refs = sesh.plan.integrator_var_refs
-                            sesh.plan.prv_ingtegral_refs = intl_refs
-                            sesh.plan._state_layout = Layout(intl_refs)
-                            Xss, Yobj = sesh.plan.problem_opt_vars, sesh.final_objectives
-                        last = np.array(sesh.plan._state_layout.gather(), dtype=float)
-                        sesh._segment = reached
-                        stepper = stepper_cls(rate, reached, last, _bound(stops, reached, end), **opts)
-                        break
-            if sesh._stop is not None:
-                break
-            if stepper.status == "finished" and stepper.t < end:
-                # a table's time: the march goes on from there with a new stepper
-                sesh._segment = stepper.t
-                stepper = stepper_cls(rate, stepper.t, stepper.y, _bound(stops, stepper.t, end), **opts)
+        if adaptive:
+            reached, done = _rows_at_steps(run, stepper_cls, opts, start, end, X0, stops, Xss, Yobj)
+        else:
+            outputs = output_times(start, end, dt)
+            reached, done = _rows_every_dt(run, stepper_cls, opts, start, end, X0, stops, Xss, Yobj, outputs, dt)
     except BaseException:
         # the state a failure leaves (kept, or put back by the point) is at the march's clock
         reached = sesh._time
@@ -366,6 +415,98 @@ def integrate(run, duration=None, dt=None, integrator=None):
     if run.log_level < 15:
         run.info(f"transient done at t={reached} ({done} output times)")
     return reached
+
+
+def _rows_every_dt(run, stepper_cls, opts, start, end, X0, stops, Xss, Yobj, outputs, dt) -> tuple:
+    """the march of a float dt, or none: the stepper's steps (each at most `MAX_STEP_DT`, `opts`),
+    and a row at each output time (`outputs`, every `dt`), read off the dense output of the step that
+    reaches it (as solve_ivp reads its t_eval). A step that changes a field (its step code, a child,
+    the loop body), and a post phase that changes a field the rates read (`_record_at`), restart the
+    stepper from the state the output time leaves. Returns (the time it reached, the output times it
+    recorded)."""
+    sesh = run.root
+    reached, done = start, 0
+    built = sesh.plan._structure_seen  # the structure its states and rates were read from
+    rate = lambda t, x: integral_rate(sesh, t, x, dt, Xss, Yobj)
+    sesh._segment = start
+    stepper = stepper_cls(rate, start, X0, _bound(stops, start, end), **opts)
+    last = None
+    while stepper.status == "running":
+        message = stepper.step()
+        if stepper.status == "failed":
+            run.warning(f"the transient stopped at t={stepper.t}: {message}")
+            if last is not None:  # the system goes back to the last output time
+                _at_time(sesh, reached, last, dt, Xss, Yobj)
+            break
+        # the output times this step reached, read off its dense output (as solve_ivp
+        # reads its t_eval): one row each
+        upto = int(np.searchsorted(outputs, stepper.t, side="right"))
+        if upto > done:
+            at = outputs[done:upto]
+            states = stepper.dense_output()(at)
+            for i, t_out in enumerate(at):
+                wrote = _record_at(sesh, t_out, states[:, i], dt, Xss, Yobj)
+                reached, last, done = float(t_out), states[:, i], done + 1
+                if sesh._stop is not None:  # (proc.stop(): the march ends at this output time)
+                    if done < len(outputs):
+                        sesh._cut = True  # (it ended before its end)
+                    break
+                if wrote and done < len(outputs):
+                    # the step changed what the rates read: the march goes on from the
+                    # state it left (this stepper's later output times are dropped)
+                    compiled.compile(sesh)
+                    if sesh.plan._structure_seen != built:
+                        # it changed what is held: the states and rates of what is held
+                        # now are marched (and the unknowns solved at each rate)
+                        built = sesh.plan._structure_seen
+                        intl_refs = sesh.plan.integrator_var_refs
+                        sesh.plan.prv_ingtegral_refs = intl_refs
+                        sesh.plan._state_layout = Layout(intl_refs)
+                        Xss, Yobj = sesh.plan.problem_opt_vars, sesh.final_objectives
+                    last = np.array(sesh.plan._state_layout.gather(), dtype=float)
+                    sesh._segment = reached
+                    stepper = stepper_cls(rate, reached, last, _bound(stops, reached, end), **opts)
+                    break
+        if sesh._stop is not None:
+            break
+        if stepper.status == "finished" and stepper.t < end:
+            # a table's time: the march goes on from there with a new stepper
+            sesh._segment = stepper.t
+            stepper = stepper_cls(rate, stepper.t, stepper.y, _bound(stops, stepper.t, end), **opts)
+    return reached, done
+
+
+def _rows_at_steps(run, stepper_cls, opts, start, end, X0, stops, Xss, Yobj) -> tuple:
+    """the march of ``dt="adaptive"``: the steps the stepper's tolerances allow (`opts`), and a row at
+    the start and at each step it accepts, the last at `end`. A table's time ends a stepper's steps
+    (`stops`), so a row is there too, and a new stepper goes on from it. What runs at a row runs at
+    every rate evaluation too (code that runs at the output times alone is refused for such a march:
+    `checks._check_dt`), so a row restarts no stepper. A state-space part's hooks are handed the
+    length of the step the march last accepted: at a row, the step that ends there; while the
+    stepper tries a step, the step before it (0 during the first). Returns (the time it reached, the
+    rows it recorded)."""
+    sesh = run.root
+    accepted = [0.0]  # the length of the step the march last accepted: the dt the rate hooks are handed
+    rate = lambda t, x: integral_rate(sesh, t, x, accepted[0], Xss, Yobj)
+    sesh._segment = start
+    stepper = stepper_cls(rate, start, X0, _bound(stops, start, end), **opts)
+    _record_at(sesh, start, X0, accepted[0], Xss, Yobj)
+    reached, last, done = start, X0, 1
+    while stepper.status == "running":
+        message = stepper.step()
+        if stepper.status == "failed":
+            run.warning(f"the transient stopped at t={stepper.t}: {message}")
+            _at_time(sesh, reached, last, accepted[0], Xss, Yobj)  # (back to its last row's state)
+            break
+        accepted[0] = float(stepper.t - stepper.t_old)
+        reached, last = float(stepper.t), np.array(stepper.y, dtype=float)
+        _record_at(sesh, reached, last, accepted[0], Xss, Yobj)
+        done += 1
+        if stepper.status == "finished" and reached < end:
+            # a table's time: the march goes on from there with a new stepper
+            sesh._segment = reached
+            stepper = stepper_cls(rate, reached, last, _bound(stops, reached, end), **opts)
+    return reached, done
 
 
 def _at_time(run, t, x, dt, Xss=None, Yobj=None):
@@ -389,15 +530,16 @@ def _at_time(run, t, x, dt, Xss=None, Yobj=None):
     with kernel.bring_to(sesh, x, layout, "integrator"):
         pass  # kept: handed to the march's log
     compiled.compile(sesh)
-    if sesh.plan._structure_seen != seen and [
-        r.address for r in sesh.plan.integrator_var_refs.values()
-    ] != [r.address for r in layout.refs]:
-        raise IllegalArgument(
-            f"a signal or a pre procedure changed what {sesh.system.identity} holds during a "
-            f"march (at t={t}): they run at every rate evaluation, and the march integrates "
-            f"the states it started with. What is held changes at an output time, from step "
-            f"code (@Solver.procedure(mode='each')): the march goes on from there"
-        )
+    if sesh.plan._structure_seen != seen:
+        if [r.address for r in sesh.plan.integrator_var_refs.values()] != [r.address for r in layout.refs]:
+            raise IllegalArgument(
+                f"a signal or a pre procedure changed what {sesh.system.identity} holds during a "
+                f"march (at t={t}): they run at every rate evaluation, and the march integrates "
+                f"the states it started with. What is held changes at an output time, from step "
+                f"code (@Solver.procedure(mode='each')): the march goes on from there"
+            )
+        if sesh._problem is not None:  # (code at its output times a signal or a pre procedure put in)
+            checks._check_dt(sesh._problem, sesh)
     if sesh.dynamics_updated:
         sesh.update_dynamics()
 
@@ -1263,9 +1405,10 @@ def _points(problem, matrix=None) -> "Result":
             f"{problem!r} is at a step of its own points: called there, it would run them again "
             f"inside that step; call it once its loop ends"
         )
-    checks._check_dt(problem, root)  # (a simulate whose output times run code is given their spacing)
-    checks._check_children(problem, root)  # what its expressions read of its children, before a step
     inputs = dict(matrix) if matrix is not None else dict(problem._inputs)
+    # (a simulate whose output times run code, what it holds or what its inputs put in, is given their spacing)
+    checks._check_dt(problem, root, inputs=inputs)
+    checks._check_children(problem, root)  # what its expressions read of its children, before a step
     checks._prepare_watch(problem, root, inputs)  # what a reverting child wrote, the answer reads: watched
     # a value over time its laid-out children (or a run in its block) march: refused before a step
     checks._check_transient(problem, root, laid_out=set(_marching_children(problem)))

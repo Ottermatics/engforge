@@ -158,8 +158,9 @@ class Problem:
             options["config"] = cfg
         if verb == "simulate":
             args = dict(args or {})
+            args["max_dt"] = options.pop("max_dt", None)
             args["integrator"] = options.pop("integrator", None)
-            drivers.check_march(args)  # (dt, the duration and the stepper, refused as built)
+            drivers.check_march(args)  # (dt, the duration, max_dt and the stepper, refused as built)
             root["integrate"] = True
         if name is not None:
             _check_name(system, name)
@@ -183,6 +184,7 @@ class Problem:
             drivers.check_states(self)  # (a march with nothing to integrate)
         checks._check_expressions(self)  # and an expression that cannot be read
         self._children = []  # the problems it runs at each of its steps (`pb.<verb>(...)`)
+        checks._check_dt(self)  # (dt="adaptive": no code at its output times, of what it holds or its inputs put in)
         self._built_open = bool(graph.open_problems)
         # built at a step of a problem whose points run (a loop body, step code)
         self._built_at_step = self._built_open and graph.open_problems[-1]._at_points
@@ -244,6 +246,11 @@ class Problem:
                 f"block of a `with`), and a problem its loop body runs is called there, named: "
                 f"system.{child.verb}(..., name=...)()"
             )
+        try:
+            checks._check_dt(self, child=child)  # (dt="adaptive": no child at its output times)
+        except IllegalArgument:
+            child._used = True  # (refused, not dropped unused)
+            raise
         taken = {c.name for c in self._children}
         if child.name is None:  # (a name by default: one no child has, given or by default)
             n = len(self._children)
