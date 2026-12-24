@@ -61,10 +61,8 @@ class Capped(System):
     q: float = field(default=1.0)
     hmax: float = field(default=0.5)
     fill = Time.integrate("h", "dh")
-    qv = Solver.declare_var("q", tag="cap")
-    qv.add_var_constraint(0.0, "min", tag="cap")
-    qv.add_var_constraint(5.0, "max", tag="cap")
-    lim = Solver.constraint_inequality("hmax", "h", tag="cap")
+    qv = Solver.declare_var("q", min=0.0, max=5.0, tag="cap")
+    lim = Solver.limit("h", max="hmax", tag="cap")
 
     @system_property
     def dh(self) -> float:
@@ -170,7 +168,7 @@ class TestTransientReadsAreRefused(unittest.TestCase):
                         if not laid:
                             c.simulate(duration=1.0, dt=0.1, name="runs")()
             text = str(said.exception)
-            self.assertTrue(text.startswith("the limit 'lim': h is evaluated over time"), (laid, text[:60]))
+            self.assertTrue(text.startswith("the limit 'lim.max': h is evaluated over time"), (laid, text[:60]))
             self.assertIn("runs.h[-1]", text, laid)
             self.assertTrue(clean())
 
@@ -755,9 +753,7 @@ class Plant(System):
     a: Reservoir = Slot.define(Reservoir)
     b: Reservoir = Slot.define(Reservoir)
     k: float = field(default=1.0)
-    kv = Solver.declare_var("k")
-    kv.add_var_constraint(0.0, "min")
-    kv.add_var_constraint(5.0, "max")
+    kv = Solver.declare_var("k", min=0.0, max=5.0)
 
     @system_property
     def yb(self) -> float:
@@ -906,9 +902,7 @@ class Holder(CopiedTank):
     """a CopiedTank with a value of its own a middle solve finds: (k - 1)^2 is least at k = 1"""
 
     k: float = field(default=0.0)
-    kv = Solver.declare_var("k", tag="middle")
-    kv.add_var_constraint(-5.0, "min", tag="middle")
-    kv.add_var_constraint(5.0, "max", tag="middle")
+    kv = Solver.declare_var("k", min=-5.0, max=5.0, tag="middle")
 
     @system_property
     def off(self) -> float:

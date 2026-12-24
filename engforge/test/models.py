@@ -32,7 +32,6 @@ log = TestCompLog()
 
 Fun_size = lambda sys, *a, **kw: sys.volume
 Fun_eff = lambda sys, *a, **kw: sys.cost / sys.volume
-Fun_minz = lambda sys, *a, **kw: max(sys.x, sys.y)
 Fun_em = lambda sys, *a, **kw: sys.max_length - sys.combine_length
 Fun_cm = lambda sys, *a, **kw: sys.budget - sys.cost
 
@@ -61,27 +60,24 @@ class SpaceMixin(SolveableInterface):
     volume_goal: float = 10
 
     # size constraints
-    Xvar = Solver.declare_var("x", tag="x", active=True)
-    Yvar = Solver.declare_var("y", tag="y", active=True)
-    Zvar = Solver.declare_var("z", tag="z", active=True)
-    Xvar.add_var_constraint(0.1, kind="min", tag=["min_len"])
-    Yvar.add_var_constraint(0.1, kind="min", tag=["min_len"])
-    Zvar.add_var_constraint(0.1, kind="min", tag=["min_len"])
-    # Zvar.add_var_constraint(Fun_minz, kind="min",tag=['len_fun_z'])
+    Xvar = Solver.declare_var("x", tag="x")
+    Yvar = Solver.declare_var("y", tag="y")
+    Zvar = Solver.declare_var("z", tag="z")
+    x_long = Solver.limit("x", min=0.1, tag="min_len")
+    y_long = Solver.limit("y", min=0.1, tag="min_len")
+    z_long = Solver.limit("z", min=0.1, tag="min_len")
 
     # Constraints by function
-    sym = Solver.constraint_equality("x", "y", tag="sym", active=False)
+    sym = Solver.con_eq("x", "y", tag="sym", active=False)
 
-    costA = Solver.con_ineq("budget", "cost", tag="ineq_cost", active=False)
-    costF = Solver.con_ineq(wrap_f(Fun_cm), tag="ineq_cost", active=False)
-    costP = Solver.con_ineq("cost_margin", tag="ineq_cost", active=False)
+    costA = Solver.limit("cost", max="budget", tag="ineq_cost", active=False)
+    costF = Solver.limit(wrap_f(Fun_cm), min=0, tag="ineq_cost", active=False)
+    costP = Solver.limit("cost_margin", min=0, tag="ineq_cost", active=False)
 
     # Constraints by length
-    lenA = Solver.con_ineq(
-        "max_length", "combine_length", tag="ineq_length", active=False
-    )
-    lenF = Solver.con_ineq(wrap_f(Fun_em), tag="ineq_length", active=False)
-    lenP = Solver.con_ineq("edge_margin", tag="ineq_length", active=False)
+    lenA = Solver.limit("combine_length", max="max_length", tag="ineq_length", active=False)
+    lenF = Solver.limit(wrap_f(Fun_em), min=0, tag="ineq_length", active=False)
+    lenP = Solver.limit("edge_margin", min=0, tag="ineq_length", active=False)
 
     # Objectives
     size_goal = Solver.objective("goal", tag="prop_goal", kind="min", active=False)
@@ -159,9 +155,9 @@ class CubeSystem(System, SpaceMixin):
 
     goal_vol_frac: float = 0.5
 
-    sys_budget = Solver.con_ineq("total_budget", "system_cost", tag="total_budget")
+    sys_budget = Solver.limit("system_cost", max="total_budget", tag="total_budget")
 
-    sys_length = Solver.con_ineq("total_length", "system_length", tag="total_length")
+    sys_length = Solver.limit("system_length", max="total_length", tag="total_length")
 
     volfrac = Solver.con_eq(
         "goal_vol_frac", "vol_frac", tag="vol_frac_eq", active=False
@@ -170,8 +166,8 @@ class CubeSystem(System, SpaceMixin):
     obj = Solver.objective("total_volume", tag="volume", kind="max")
     hght = Solver.objective("total_height", tag="height", kind="max")
 
-    x_lim = Solver.con_ineq("x", "comp.x", tag="tierd_top", active=False)
-    y_lim = Solver.con_ineq("y", "comp.y", tag="tierd_top", active=False)
+    x_lim = Solver.limit("x", min="comp.x", tag="tierd_top", active=False)
+    y_lim = Solver.limit("y", min="comp.y", tag="tierd_top", active=False)
 
     sig_x_cst = Signal.define(
         "comp.cost_x",
@@ -231,8 +227,8 @@ class TransientSys(Component):
     v: float = 0
     a: float = 0
 
-    speed = Time.integrate("x", "v", mode="euler")
-    accel = Time.integrate("v", "a", mode="euler")
+    speed = Time.integrate("x", "v")
+    accel = Time.integrate("v", "a")
 
 
 @forge
@@ -251,15 +247,12 @@ class SpringMass(System):
 
     x_neutral: float = attrs.field(default=0.5)
 
-    res = Solver.constraint_equality("sumF")
+    res = Solver.con_eq("sumF")
     var_a = Solver.declare_var("a", tag="a", active=False)
-    var_b = Solver.declare_var("u", tag="u", active=False)
-    var_b.add_var_constraint(0.0, kind="min")
-    var_b.add_var_constraint(1.0, kind="max")
+    var_b = Solver.declare_var("u", min=0.0, max=1.0, tag="u", active=False)
 
     vtx = Time.integrate("v", "accl")
-    xtx = Time.integrate("x", "v")
-    xtx.add_var_constraint(0, kind="min")
+    xtx = Time.integrate("x", "v", min=0)
 
     @system_property
     def dx(self) -> float:
@@ -328,10 +321,9 @@ class Airfilter(System):
     set_fan_n = Signal.define("fan.n_frac", "throttle", mode="both")
     set_filter_w = Signal.define("filt.w", "w", mode="both")
 
-    flow_var = Solver.declare_var("w", tag="flow")
-    flow_var.add_var_constraint(0, "min", tag="flow")
+    flow_var = Solver.declare_var("w", min=0, tag="flow")
 
-    pr_eq = Solver.constraint_equality("sum_dP", 0, tag="flow")
+    pr_eq = Solver.con_eq("sum_dP", 0, tag="flow")
 
     @system_property
     def dP_parasitic(self) -> float:
@@ -386,27 +378,19 @@ class SliderCrank(System):
     max_size: float = 0.6
 
     # Radius Design Variables
-    rc_slv = Solver.declare_var("Rc", tag="design")
-    rc_slv.add_var_constraint(lambda s, p: s.Ro, "max", tag="max_crank")
-    rc_slv.add_var_constraint(0, "min")
-
-    ro_slv = Solver.declare_var("Ro", tag="design")
-    ro_slv.add_var_constraint(
-        lambda sys, prob: sys.max_size / 2, "max", tag="max_size"
-    )
-    ro_slv.add_var_constraint(0, "min")
-
+    rc_slv = Solver.declare_var("Rc", min=0, tag="design")
+    crank_in_ring = Solver.limit("Rc", max="Ro", tag="max_crank")
+    ro_slv = Solver.declare_var("Ro", min=0, tag="design")
+    ring_in_size = Solver.limit("Ro", max="max_size / 2", tag="max_size")
     rg_slv = Solver.declare_var("Rg", tag="design")
-    rg_slv.add_var_constraint(0.0125, "min")
 
-    rg_slv = Solver.declare_var("Lo", tag="design")
-    rg_slv.add_var_constraint(lambda s, p: s.Rc * s.Lo_factor, "min", tag="design")
+    rg_slv = Solver.declare_var("Lo", min="Rc * Lo_factor", tag="design")
 
     offy_slv = Solver.declare_var("y_offset", tag="design")
     offx_slv = Solver.declare_var("x_offset", tag="design")
-    spring_slv = Solver.declare_var("X_spring_center", tag="spring_sym")
-    spring_slv.add_var_constraint(lambda s, p: -s.max_dx_range / 4, "min")
-    spring_slv.add_var_constraint(lambda s, p: s.max_dx_range / 4, "max")
+    spring_slv = Solver.declare_var(
+        "X_spring_center", min="-max_dx_range / 4", max="max_dx_range / 4", tag="spring_sym"
+    )
 
     # objectives
     goal_dx_range: float = 0.25
@@ -422,12 +406,10 @@ class SliderCrank(System):
     gear_speed_slv = Solver.con_eq("dx_goal", tag="speed_goal")
     range_slv = Solver.con_eq("ds_goal", tag="range_goal")
 
-    gear_pos_slv = Solver.con_ineq("final_gear_ratio", tag="design,gear")
-    crank_pos_slv = Solver.con_ineq("crank_gear_ratio", tag="design,gear")
-    motor_pos_slv = Solver.con_ineq("motor_gear_ratio", tag="design,gear")
-    size = Solver.con_ineq(
-        lambda sys, prob: sys.max_size, "overall_length", tag="max_size"
-    )
+    gear_pos_slv = Solver.limit("final_gear_ratio", min=0, tag="design,gear")
+    crank_pos_slv = Solver.limit("crank_gear_ratio", min=0, tag="design,gear")
+    motor_pos_slv = Solver.limit("motor_gear_ratio", min=0, tag="design,gear")
+    size = Solver.limit("overall_length", max="max_size", tag="max_size")
 
     # Forces & Torques
     @system_property

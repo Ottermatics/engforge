@@ -44,10 +44,9 @@ class Airfilter(System):
     set_fan_n = Signal.define("fan.n_frac", "throttle", mode="both")
     set_filter_w = Signal.define("filt.w", "w", mode="both")
 
-    flow_var = Solver.declare_var("w", tag="flow")
-    flow_var.add_var_constraint(0, "min")
+    flow_var = Solver.declare_var("w", min=0, tag="flow")
 
-    pr_eq = Solver.constraint_equality("sum_dP", 0, tag="flow")
+    pr_eq = Solver.con_eq("sum_dP", 0, tag="flow")
 
     @system_property
     def dP_parasitic(self) -> float:

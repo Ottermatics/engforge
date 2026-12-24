@@ -21,12 +21,8 @@ class Mini(System):
     g: float = field(default=0.0)  # the per-condition unknown (lifted, one value per child)
     c: float = field(default=1.0)  # the condition, set as the child's input
 
-    tune_a = Solver.declare_var("a", tag="opt")
-    tune_a.add_var_constraint(-10.0, "min", tag="opt")
-    tune_a.add_var_constraint(10.0, "max", tag="opt")
-    tune_g = Solver.declare_var("g", tag="opt")
-    tune_g.add_var_constraint(-20.0, "min", tag="opt")
-    tune_g.add_var_constraint(20.0, "max", tag="opt")
+    tune_a = Solver.declare_var("a", min=-10.0, max=10.0, tag="opt")
+    tune_g = Solver.declare_var("g", min=-20.0, max=20.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -36,9 +32,7 @@ class Mini(System):
 @forge
 class Leg(Component):
     v: float = field(default=0.0)
-    tune = Solver.declare_var("v", tag="opt")
-    tune.add_var_constraint(-50.0, "min", tag="opt")
-    tune.add_var_constraint(50.0, "max", tag="opt")
+    tune = Solver.declare_var("v", min=-50.0, max=50.0, tag="opt")
 
 
 @forge
@@ -51,9 +45,7 @@ class Pair(System):
     hi: Leg = Slot.define(Leg)
     lo: Leg = Slot.define(Leg)
 
-    tune_a = Solver.declare_var("a", tag="opt")
-    tune_a.add_var_constraint(-50.0, "min", tag="opt")
-    tune_a.add_var_constraint(50.0, "max", tag="opt")
+    tune_a = Solver.declare_var("a", min=-50.0, max=50.0, tag="opt")
 
     @system_property
     def q(self) -> float:

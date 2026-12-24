@@ -49,9 +49,7 @@ class Servo(System):
     J: float = field(default=0.0)
     kp: float = field(default=1.0)
     rho: float = field(default=0.1)
-    tune = Solver.declare_var("kp", tag="tune")
-    tune.add_var_constraint(0.0, "min", tag="tune")
-    tune.add_var_constraint(10.0, "max", tag="tune")
+    tune = Solver.declare_var("kp", min=0.0, max=10.0, tag="tune")
     plant = Time.integrate("x", "dx")
     cost = Time.integrate("J", "dJ")
 

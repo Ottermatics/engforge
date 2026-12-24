@@ -45,16 +45,12 @@ class MockSystem(System):
     post_sig = Signal.define("output", "comp.output", mode="both")
     after_sig = Signal.define("output", "comp.output", mode="post", active=False)
 
-    Solver.constraint_equality("in_out_diff")
-    Solver.constraint_equality("in2out2")
+    Solver.con_eq("in_out_diff")
+    Solver.con_eq("in2out2")
 
-    var_in = Solver.declare_var("input")
-    var_in.add_var_constraint(kind="min", value=0)
-    var_in.add_var_constraint(kind="max", value=1)
+    var_in = Solver.declare_var("input", min=0, max=1)
 
-    sol2 = Solver.declare_var("in2")
-    sol2.add_var_constraint(kind="max", value=limit_max)
-    sol2.add_var_constraint(kind="min", value=0)
+    sol2 = Solver.declare_var("in2", min=0, max=limit_max)
 
     comp = Slot.define(MockComponent)
 

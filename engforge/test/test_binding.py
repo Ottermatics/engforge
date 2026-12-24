@@ -218,8 +218,7 @@ class Pipe(Component):
     K: float = field(default=1.0)
     w: float = field(default=1.0)
     dP: float = field(default=4.0)
-    flow = Solver.declare_var("w")
-    flow.add_var_constraint(0.0, "min")
+    flow = Solver.declare_var("w", min=0.0)
     loss = Solver.con_eq("drop", "dP")
 
     @system_property
@@ -304,9 +303,7 @@ class Seg(Component):
     y: float = field(default=0.0)
     target: float = field(default=9.0)
     valve: Valve = Slot.define(Valve, none_ok=True, default_ok=False)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(0.0, "min")
-    xv.add_var_constraint(10.0, "max")
+    xv = Solver.declare_var("x", min=0.0, max=10.0)
     eq = Solver.con_eq("y", "target")
 
     @Solver.procedure

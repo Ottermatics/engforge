@@ -29,9 +29,8 @@ class _DottedLinear(System):
 
     # THE unification: the slot var IS the solver unknown, declared by its
     # dotted path on the system.
-    flow = Solver.declare_var("filt.w", tag="flow")
-    flow.add_var_constraint(0.01, "min", tag="flow")
-    eq = Solver.constraint_equality("resid", 0, tag="flow")
+    flow = Solver.declare_var("filt.w", min=0.01, tag="flow")
+    eq = Solver.con_eq("resid", 0, tag="flow")
 
     @system_property
     def resid(self) -> float:
@@ -42,9 +41,8 @@ class _DottedLinear(System):
 class _DottedQuadratic(System):
     filt: _Filt = Slot.define(_Filt)
 
-    flow = Solver.declare_var("filt.w", tag="flow")
-    flow.add_var_constraint(0.01, "min", tag="flow")
-    eq = Solver.constraint_equality("sum_dP", 0, tag="flow")
+    flow = Solver.declare_var("filt.w", min=0.01, tag="flow")
+    eq = Solver.con_eq("sum_dP", 0, tag="flow")
 
     @system_property
     def sum_dP(self) -> float:
@@ -75,14 +73,13 @@ class TestDottedSolverVar(unittest.TestCase):
 
         @forge
         class _LeafFilt(_Filt):
-            wvar = Solver.declare_var("w", tag="flow")
-            wvar.add_var_constraint(0.01, "min", tag="flow")
+            wvar = Solver.declare_var("w", min=0.01, tag="flow")
 
         @forge
         class _Sys(System):
             base: float = field(default=400.0)
             filt: _LeafFilt = Slot.define(_LeafFilt)
-            eq = Solver.constraint_equality("resid", 0, tag="flow")
+            eq = Solver.con_eq("resid", 0, tag="flow")
 
             @system_property
             def resid(self) -> float:

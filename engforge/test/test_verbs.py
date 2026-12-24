@@ -24,9 +24,7 @@ class Wavy(System):
     x = 1.03530 (f = -0.970708, from a 700,001-point grid)."""
 
     x: float = field(default=3.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-3.0, "min")
-    xv.add_var_constraint(4.0, "max")
+    xv = Solver.declare_var("x", min=-3.0, max=4.0)
     obj = Solver.objective("f")
 
     @system_property
@@ -39,11 +37,9 @@ class Fenced(System):
     """the limit x <= -5 cannot be met inside the bounds [-3, 4]"""
 
     x: float = field(default=3.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-3.0, "min")
-    xv.add_var_constraint(4.0, "max")
+    xv = Solver.declare_var("x", min=-3.0, max=4.0)
     obj = Solver.objective("f")
-    fence = Solver.con_ineq("room", 0.0)
+    fence = Solver.limit("room", min=0.0)
 
     @system_property
     def f(self) -> float:

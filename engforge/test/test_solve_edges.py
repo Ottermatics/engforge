@@ -21,9 +21,7 @@ class Cost(System):
 
     x: float = field(default=1.0)
     case: str = field(default="offset")
-    v = Solver.declare_var("x", tag="b")
-    v.add_var_constraint(0.0, kind="min", tag="b")
-    v.add_var_constraint(10.0, kind="max", tag="b")
+    v = Solver.declare_var("x", min=0.0, max=10.0, tag="b")
 
     @system_property
     def f(self) -> float:

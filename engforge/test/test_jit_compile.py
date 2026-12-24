@@ -34,9 +34,7 @@ class Box(System):
     x: float = field(default=1.0)
     part: Part = Slot.define(Part)
 
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(-100.0, "min", tag="fit")
-    xv.add_var_constraint(100.0, "max", tag="fit")
+    xv = Solver.declare_var("x", min=-100.0, max=100.0, tag="fit")
     r = Solver.con_eq("resid", 0.0, tag="fit")  # x = 2 k
     r3 = Solver.con_eq("resid3", 0.0, tag="fit", active=False)  # x = 6 k, when made active
 

@@ -161,8 +161,7 @@ class Drain(System):
 
     h: float = field(default=1.0)
     q: float = field(default=0.3)
-    drain = Time.integrate("h", "dh")
-    drain.add_var_constraint(0, kind="min")
+    drain = Time.integrate("h", "dh", min=0)
 
     @system_property
     def dh(self) -> float:
@@ -175,8 +174,7 @@ class Fill(System):
 
     h: float = field(default=0.0)
     q: float = field(default=0.3)
-    fill = Time.integrate("h", "dh")
-    fill.add_var_constraint(1.0, kind="max")
+    fill = Time.integrate("h", "dh", max=1.0)
 
     @system_property
     def dh(self) -> float:
@@ -190,8 +188,7 @@ class Floored(System):
     h: float = field(default=1.0)
     q: float = field(default=0.3)
     floor: float = field(default=0.45)
-    drain = Time.integrate("h", "dh")
-    drain.add_var_constraint(lambda s: s.floor, kind="min")
+    drain = Time.integrate("h", "dh", min=lambda s, p: s.floor)
 
     @system_property
     def dh(self) -> float:
@@ -205,7 +202,7 @@ class Tagged(System):
     h: float = field(default=1.0)
     q: float = field(default=0.3)
     drain = Time.integrate("h", "dh")
-    drain.add_var_constraint(0, kind="min", tag="floor")
+    bottom = Solver.limit("h", min=0, tag="floor")
 
     @system_property
     def dh(self) -> float:
@@ -334,8 +331,8 @@ class TestAnUnknownThatIsAState(unittest.TestCase):
 
 
 class TestLimits(unittest.TestCase):
-    """an integrator's limits (`add_var_constraint`) saturate its state: past a limit the rate that
-    pushes it further is 0, and the state is held within them"""
+    """the limits of a state saturate it: past one the rate that pushes it further is 0, and the state is
+    held within them"""
 
     def test_a_draining_tank_holds_at_its_min(self):
         t, h = level(Drain().simulate(0.25, 5.0)().dataframe)
@@ -356,7 +353,7 @@ class TestLimits(unittest.TestCase):
         for tags in ("default", "*,!floor"):
             t, h = level(Tagged().simulate(0.25, 5.0, tags=tags)().dataframe)
             np.testing.assert_allclose(h, 1.0 - 0.3 * t, rtol=0, atol=1e-9)
-        for tags in ("floor", "h.min", "limits"):
+        for tags in ("floor", "bottom.min", "limits"):
             t, h = level(Tagged().simulate(0.25, 5.0, tags=tags)().dataframe)
             np.testing.assert_allclose(h, np.maximum(1.0 - 0.3 * t, 0.0), rtol=0, atol=1e-9)
 

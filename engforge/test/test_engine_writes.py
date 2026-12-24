@@ -66,9 +66,7 @@ class Rig(System):
     g: Gauge = Slot.define(Gauge)
 
     copy_a = Signal.define("g.p", "a")  # g.p <- a, before each evaluation
-    av = Solver.declare_var("a", tag="fit")
-    av.add_var_constraint(-10.0, "min", tag="fit")
-    av.add_var_constraint(10.0, "max", tag="fit")
+    av = Solver.declare_var("a", min=-10.0, max=10.0, tag="fit")
     r = Solver.con_eq("resid", 0.0, tag="fit")  # 2 g.p = 3: a = 1.5 through the signal
 
     @system_property

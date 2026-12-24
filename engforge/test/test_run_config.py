@@ -38,9 +38,8 @@ class TestRunConfig(unittest.TestCase):
         @forge
         class S(System):
             x: float = field(default=1.0)
-            v = Solver.declare_var("x")
-            v.add_var_constraint(0.0, "min")
-            eq = Solver.constraint_equality("resid", 0)
+            v = Solver.declare_var("x", min=0.0)
+            eq = Solver.con_eq("resid", 0)
 
             @system_property
             def resid(self) -> float:

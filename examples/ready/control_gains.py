@@ -60,12 +60,8 @@ class PI(Component):
     kp: float = field(default=2.0)
     ki: float = field(default=1.0)
 
-    tune_kp = Solver.declare_var("kp", tag="tune")
-    tune_kp.add_var_constraint(0.0, "min")
-    tune_kp.add_var_constraint(20.0, "max")
-    tune_ki = Solver.declare_var("ki", tag="tune")
-    tune_ki.add_var_constraint(0.0, "min")
-    tune_ki.add_var_constraint(20.0, "max")
+    tune_kp = Solver.declare_var("kp", min=0.0, max=20.0, tag="tune")
+    tune_ki = Solver.declare_var("ki", min=0.0, max=20.0, tag="tune")
 
 
 @forge

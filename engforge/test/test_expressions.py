@@ -79,9 +79,7 @@ class Lag(System):
     J: float = field(default=0.0)
     kp: float = field(default=1.0)
     rho: float = field(default=0.1)
-    kv = Solver.declare_var("kp", tag="tune")
-    kv.add_var_constraint(0.0, "min", tag="tune")
-    kv.add_var_constraint(10.0, "max", tag="tune")
+    kv = Solver.declare_var("kp", min=0.0, max=10.0, tag="tune")
     plant = Time.integrate("x", "dx")
     cost = Time.integrate("J", "dJ")
 
@@ -125,9 +123,7 @@ class Builder(System):
     """its step code runs a Lag it does not hold, at the gain k"""
 
     k: float = field(default=1.0)
-    kv = Solver.declare_var("k", tag="b")
-    kv.add_var_constraint(0.0, "min", tag="b")
-    kv.add_var_constraint(10.0, "max", tag="b")
+    kv = Solver.declare_var("k", min=0.0, max=10.0, tag="b")
 
     @Solver.procedure(mode="each", tag="b")
     def runs(self):
@@ -149,9 +145,7 @@ class Outer(System):
 
     inner: Inner = Slot.define(Inner)
     x: float = field(default=0.0)
-    xv = Solver.declare_var("x", tag="kids")
-    xv.add_var_constraint(-5.0, "min", tag="kids")
-    xv.add_var_constraint(5.0, "max", tag="kids")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0, tag="kids")
 
 
 def spots():

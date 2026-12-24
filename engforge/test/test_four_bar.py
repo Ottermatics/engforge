@@ -9,35 +9,24 @@ class FourBar(System):
     r1: float = 0.02
     gamma_zero: float = 10 * 3.1415 / 180  # radians
     gamma: float = 0
-    r1_slv = Solver.declare_var("r1", tag="indep,r1")
-    r1_slv.add_var_constraint(0.0, kind="min", tag="lim")
-    r1_slv.add_var_constraint(0.05, kind="max", tag="lim")
+    r1_slv = Solver.declare_var("r1", min=0.0, max=0.05, tag="indep,r1")
 
-    gz_slv = Solver.declare_var("gamma_zero", tag="indep,zero")
-    gz_slv.add_var_constraint(0.0, kind="min", tag="lim")
-    gz_slv.add_var_constraint(15 * 3.1415 / 180, kind="max", tag="lim")
+    gz_slv = Solver.declare_var("gamma_zero", min=0.0, max=15 * 3.1415 / 180, tag="indep,zero")
 
-    gam_slv = Solver.declare_var("gamma", tag="indep,gamma")
-    gam_slv.add_var_constraint(0.0, kind="min", tag="lim")
+    gam_slv = Solver.declare_var("gamma", min=0.0, tag="indep,gamma")
     gam_sig = Signal.define("gamma", "gamma_zero", tag="gam_sig")
 
     # arm
     theta: float = 0  # radians
     ra: float = 0.03
-    theta_slv = Solver.declare_var("theta", tag="indep,theta")
-    theta_slv.add_var_constraint(0.0, kind="min", tag="lim")
-    theta_slv.add_var_constraint(3.14159, kind="max", tag="lim")
+    theta_slv = Solver.declare_var("theta", min=0.0, max=3.14159, tag="indep,theta")
 
     # r2
     x2: float = 0.05
     h2: float = 0.0
-    x2_slv = Solver.declare_var("x2", tag="indep,x2")
-    x2_slv.add_var_constraint(0.025, kind="min", tag="lim")
-    x2_slv.add_var_constraint(0.05, kind="max", tag="lim")
+    x2_slv = Solver.declare_var("x2", min=0.025, max=0.05, tag="indep,x2")
 
-    h2_slv = Solver.declare_var("h2", tag="indep,h2")
-    h2_slv.add_var_constraint(-0.01, kind="min", tag="lim")
-    h2_slv.add_var_constraint(0.01, kind="max", tag="lim")
+    h2_slv = Solver.declare_var("h2", min=-0.01, max=0.01, tag="indep,h2")
 
     len_slv = Solver.con_eq("l3_zero", "l3_gamma", tag="goal,leneq")
     goal_slv = Solver.objective("gamma_goal", kind="max", tag="goal,gamma")
@@ -87,4 +76,4 @@ if __name__ == "__main__":
     fb = FourBar()
     df = fb.solve(tags="*")().dataframe
 
-    fb.solve(tags="goal,gamma,theta,lim", theta=np.linspace(0, 3.14159))()
+    fb.solve(tags="goal,gamma,theta", theta=np.linspace(0, 3.14159))()

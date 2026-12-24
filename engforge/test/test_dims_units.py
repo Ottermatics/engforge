@@ -44,7 +44,7 @@ class MoverMode(System):
     x: float = field(default=0.0)
     v: float = field(default=1.0)
 
-    move = Time.integrate("x", "v", mode="euler")
+    move = Time.integrate("x", "v")
 
 
 @forge

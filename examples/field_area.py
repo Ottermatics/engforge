@@ -20,12 +20,10 @@ class SimpleField(System):
     cost_per_x: float = field(default=2)
     cost_per_y: float = field(default=1)
 
-    xvar = Solver.declare_var("x")
-    xvar.add_var_constraint(0)
-    yvar = Solver.declare_var("y")
-    yvar.add_var_constraint(0)
+    xvar = Solver.declare_var("x", min=0)
+    yvar = Solver.declare_var("y", min=0)
 
-    cost = Solver.constraint_inequality("remaining_budget", 0)
+    cost = Solver.limit("remaining_budget", min=0)
 
     obj = Solver.objective("area", kind="max")
     perim = Solver.objective("perimeter", kind="max", tag="fence")

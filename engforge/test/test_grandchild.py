@@ -26,10 +26,10 @@ class M7(System):
     g: float = field(default=0.0)
     c: float = field(default=1.0)
 
-    va = Solver.declare_var("a", tag="opt"); va.add_var_constraint(-99.0, "min", tag="opt"); va.add_var_constraint(99.0, "max", tag="opt")
-    vb = Solver.declare_var("b", tag="opt"); vb.add_var_constraint(-99.0, "min", tag="opt"); vb.add_var_constraint(99.0, "max", tag="opt")
-    vd = Solver.declare_var("d", tag="opt"); vd.add_var_constraint(-99.0, "min", tag="opt"); vd.add_var_constraint(99.0, "max", tag="opt")
-    vg = Solver.declare_var("g", tag="opt"); vg.add_var_constraint(-99.0, "min", tag="opt"); vg.add_var_constraint(99.0, "max", tag="opt")
+    va = Solver.declare_var("a", min=-99.0, max=99.0, tag="opt")
+    vb = Solver.declare_var("b", min=-99.0, max=99.0, tag="opt")
+    vd = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
+    vg = Solver.declare_var("g", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -43,7 +43,7 @@ class Unfollowed(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -58,7 +58,7 @@ class Declared(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", tag="opt,eq"); dv.add_var_constraint(-99.0, "min", tag="opt,eq"); dv.add_var_constraint(99.0, "max", tag="opt,eq")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt,eq")
     best = Solver.objective("q", tag="opt")
     zero = Solver.con_eq("r", 0.0, tag="eq")
 
@@ -164,9 +164,9 @@ class Dflt(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d"); dv.add_var_constraint(-99.0, "min"); dv.add_var_constraint(99.0, "max")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0)
     best = Solver.objective("q")
-    lim = Solver.con_ineq("cap")
+    lim = Solver.limit("cap", min=0)
 
     @system_property
     def q(self) -> float:
@@ -184,7 +184,7 @@ class TwoKids(System):
     d: float = field(default=0.0)
     c: float = field(default=1.0)
     e: float = field(default=0.0)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -213,7 +213,7 @@ class Host(System):
     d: float = field(default=0.0)
     k1: Kb = Slot.define(Kb, default_ok=False)
     k2: Kb = Slot.define(Kb, default_ok=False)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -228,8 +228,8 @@ class Twice(System):
     d: float = field(default=0.0)
     g: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
-    gv = Solver.declare_var("g", tag="mid"); gv.add_var_constraint(-99.0, "min", tag="mid"); gv.add_var_constraint(99.0, "max", tag="mid")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
+    gv = Solver.declare_var("g", min=-99.0, max=99.0, tag="mid")
 
     @system_property
     def q(self) -> float:
@@ -248,7 +248,7 @@ class Branchy(System):
     d: float = field(default=0.0)
     c: float = field(default=1.0)
     use: float = field(default=0.0)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -263,7 +263,7 @@ class StatedReader(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property(reads=["d"])
     def q(self) -> float:
@@ -309,7 +309,7 @@ class Followed(System):
     d: float = field(default=0.0)
     c: float = field(default=1.0)
     e: float = field(default=0.5)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -363,7 +363,7 @@ class SolvesC(System):
     c: float = field(default=1.0)
     c2: float = field(default=1.0)
     alias = Signal.define("c2", "c")
-    cv = Solver.declare_var("c", tag="opt"); cv.add_var_constraint(-99.0, "min", tag="opt"); cv.add_var_constraint(99.0, "max", tag="opt")
+    cv = Solver.declare_var("c", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q2(self) -> float:
@@ -405,7 +405,7 @@ class Reads(System):
     e: float = field(default=0.0)
     e2: float = field(default=0.0)
     k: Part = Slot.define(Part)
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
     cv = Solver.declare_var("c", tag="inner")
     zero = Solver.con_eq("zc", 0.0, tag="inner")
     eqd = Solver.con_eq("d", "c", tag="eqd")
@@ -737,7 +737,7 @@ class Pot(System):
     h: float = field(default=0.0)
     k: float = field(default=1.0)
     hi = Time.integrate("h", "dh")
-    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def dh(self) -> float:

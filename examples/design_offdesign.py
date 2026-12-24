@@ -475,7 +475,7 @@ if __name__ == "__main__":
     #
     # * Scaling up, the same two lines grow with you. Add `tag="design"` to
     #   a bleed fraction and it joins the sizing partition; add an off-design
-    #   limit with `Solver.con_ineq(..., tag="offdesign")` and it is only
+    #   limit with `Solver.limit("T4", max=..., tag="offdesign")` and it is only
     #   enforced where it is physical. Real decks also carry "windmill",
     #   "starting", "max-climb" -- each one a tag over the SAME residuals.
     #

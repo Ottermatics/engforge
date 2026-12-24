@@ -145,8 +145,7 @@ class Decay(System):
     h0: float = field(default=1.0)
     h_end: float = field(default=0.0)
     fall = Time.integrate("h", "dh")
-    start = Solver.declare_var("h0", tag="fit")
-    start.add_var_constraint(0.1, "min", tag="fit")
+    start = Solver.declare_var("h0", min=0.1, tag="fit")
     hit = Solver.con_eq("miss", 0.0, tag="fit")
 
     @system_property

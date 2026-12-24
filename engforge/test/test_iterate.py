@@ -28,9 +28,7 @@ class Tank(System):
     q: float = field(default=1.0)
     miss: float = field(default=0.0)
     fill = Time.integrate("h", "dh")
-    qv = Solver.declare_var("q", tag="fit")
-    qv.add_var_constraint(0.0, "min", tag="fit")
-    qv.add_var_constraint(5.0, "max", tag="fit")
+    qv = Solver.declare_var("q", min=0.0, max=5.0, tag="fit")
     best = Solver.objective("miss", tag="fit")
 
     @system_property

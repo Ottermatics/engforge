@@ -37,9 +37,7 @@ class WindTurbine(System):
     cf: float = field(default=0.35)  # capacity factor
     lcoe: float = field(default=0.0)  # $/kWh, written after the solve
 
-    speed = Solver.declare_var("omega")
-    speed.add_var_constraint(0.05, "min")
-    speed.add_var_constraint(5.0, "max")
+    speed = Solver.declare_var("omega", min=0.05, max=5.0)
     balance = Solver.con_eq("p_aero", "p_gen")
 
     @system_property

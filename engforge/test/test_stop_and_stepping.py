@@ -84,9 +84,7 @@ class Rooted(System):
     """g = sqrt(x - 1.2) + (x - 2)^2: nan below x = 1.2"""
 
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-5.0, "min")
-    xv.add_var_constraint(5.0, "max")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0)
 
     @system_property
     def g(self) -> float:
@@ -98,10 +96,8 @@ class Limited(System):
     """g = (x - 2)^2, and a limit cv >= 0 (selected by tags="con") where cv is nan at every x"""
 
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-5.0, "min")
-    xv.add_var_constraint(5.0, "max")
-    lim = Solver.constraint_inequality("cv", 0.0, tag="con")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0)
+    lim = Solver.limit("cv", min=0.0, tag="con")
 
     @system_property
     def g(self) -> float:
@@ -483,7 +479,7 @@ class TestStop(unittest.TestCase):
         self.assertEqual(answer, [(True, best[1], best[2])])  # (its answer step, at the least objective)
         said = [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
         self.assertEqual(len(said), 1, said)
-        self.assertIn("lim (cv >= 0.0)", said[0])  # (what gave nan: the limit)
+        self.assertIn("lim.min (cv >= 0)", said[0])  # (what gave nan: the limit)
         self.assertNotIn("in what it reads", said[0])
         out = proc.result.cases[-1].output
         self.assertEqual((out["Xans"]["x"], out["Yobj"]["g"]), best[1:])

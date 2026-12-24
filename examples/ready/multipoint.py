@@ -38,9 +38,7 @@ class Rotor(System):
     site: Site = Slot.define(Site)
 
     # the design's bounds; naming "d" at the call makes it the unknown
-    size = Solver.declare_var("d", tag="size")
-    size.add_var_constraint(1.0, kind="min")
-    size.add_var_constraint(500.0, kind="max")
+    size = Solver.declare_var("d", min=1.0, max=500.0, tag="size")
 
     @system_property
     def energy(self) -> float:

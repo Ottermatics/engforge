@@ -25,12 +25,8 @@ class Bowl(System):
 
     x: float = field(default=0.0)
     y: float = field(default=0.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-5.0, "min")
-    xv.add_var_constraint(5.0, "max")
-    yv = Solver.declare_var("y")
-    yv.add_var_constraint(-5.0, "min")
-    yv.add_var_constraint(5.0, "max")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0)
+    yv = Solver.declare_var("y", min=-5.0, max=5.0)
 
     @system_property
     def f(self) -> float:

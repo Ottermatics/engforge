@@ -27,15 +27,11 @@ def rig_class(q_tags):
         h_end: float = field(default=0.0)
         moved: float = field(default=0.0)  # how far the nested solve moved q
 
-        qv = Solver.declare_var("q", tag=q_tags)
-        qv.add_var_constraint(0.0, "min", tag=q_tags)
-        qv.add_var_constraint(5.0, "max", tag=q_tags)
+        qv = Solver.declare_var("q", min=0.0, max=5.0, tag=q_tags)
         hit = Solver.con_eq("miss", 0.0, tag="fit")
         hi = Time.integrate("h", "dh")
 
-        av = Solver.declare_var("a", tag="default")
-        av.add_var_constraint(0.0, "min")
-        av.add_var_constraint(10.0, "max")
+        av = Solver.declare_var("a", min=0.0, max=10.0, tag="default")
         bal = Solver.con_eq("res", 0.0, tag="default")
 
         @system_property
@@ -218,9 +214,7 @@ class Pump(Component):
     """an unknown on a component that two systems hold"""
 
     q: float = field(default=1.0)
-    qv = Solver.declare_var("q", tag="fit,default")
-    qv.add_var_constraint(0.0, "min", tag="fit,default")
-    qv.add_var_constraint(5.0, "max", tag="fit,default")
+    qv = Solver.declare_var("q", min=0.0, max=5.0, tag="fit,default")
 
 
 @forge
@@ -229,8 +223,7 @@ class Side(System):
 
     pump: Pump = Slot.define(Pump)
     a: float = field(default=0.5)
-    av = Solver.declare_var("a")
-    av.add_var_constraint(0.0, "min")
+    av = Solver.declare_var("a", min=0.0)
     bal = Solver.con_eq("res", 0.0)
 
     @system_property
@@ -269,9 +262,7 @@ class MainAlias(Main):
     with x, the unknown of the outer problem"""
 
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(0.0, "min", tag="fit")
-    xv.add_var_constraint(5.0, "max", tag="fit")
+    xv = Solver.declare_var("x", min=0.0, max=5.0, tag="fit")
     feed = Signal.define("pump.q", "x")
 
 
@@ -341,9 +332,7 @@ class Top(System):
     """solves k = 3; its procedure builds and solves a new Mid at each evaluation"""
 
     k: float = field(default=1.0)
-    kv = Solver.declare_var("k", tag="fit")
-    kv.add_var_constraint(0.0, "min", tag="fit")
-    kv.add_var_constraint(10.0, "max", tag="fit")
+    kv = Solver.declare_var("k", min=0.0, max=10.0, tag="fit")
     hit = Solver.con_eq("gap", 0.0, tag="fit")
 
     @system_property

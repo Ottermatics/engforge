@@ -70,10 +70,8 @@ class GapBox(System):
     """its one equation is a callable object and no right side: x is the object's goal"""
 
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(-100.0, "min", tag="fit")
-    xv.add_var_constraint(100.0, "max", tag="fit")
-    r = Solver.con_eq(GAP, None, tag="fit")
+    xv = Solver.declare_var("x", min=-100.0, max=100.0, tag="fit")
+    r = Solver.con_eq(GAP, tag="fit")
 
 
 @forge
@@ -90,17 +88,15 @@ class AimedBox(GapBox):
 @forge
 class MethodBox(System):
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(-100.0, "min", tag="fit")
-    xv.add_var_constraint(100.0, "max", tag="fit")
-    r = Solver.con_eq(METER.method, None, tag="fit")
+    xv = Solver.declare_var("x", min=-100.0, max=100.0, tag="fit")
+    r = Solver.con_eq(METER.method, tag="fit")
 
 
 @forge
 class UnnamedBox(System):
     x: float = field(default=1.0)
     xv = Solver.declare_var("x", tag="fit")
-    r = Solver.con_eq(METER.unnamed, None, tag="fit")
+    r = Solver.con_eq(METER.unnamed, tag="fit")
 
 
 class TestCallableSide(unittest.TestCase):
@@ -155,7 +151,7 @@ class TestCallableSide(unittest.TestCase):
             class Box(System):
                 x: float = field(default=1.0)
                 xv = Solver.declare_var("x", tag="fit")
-                r = Solver.con_eq(side, None, tag="fit")
+                r = Solver.con_eq(side, tag="fit")
 
             box = Box()
             self.assertAlmostEqual(answer(box)["Xans"]["x"], goal, places=4)
@@ -173,10 +169,8 @@ class TestExpressionFunction(unittest.TestCase):
             """an equation whose one side is an expression: SCALED(x) = 6"""
 
             x: float = field(default=1.0)
-            xv = Solver.declare_var("x", tag="fit")
-            xv.add_var_constraint(-100.0, "min", tag="fit")
-            xv.add_var_constraint(100.0, "max", tag="fit")
-            r = Solver.con_eq("SCALED(x) - 6.0", None, tag="fit")
+            xv = Solver.declare_var("x", min=-100.0, max=100.0, tag="fit")
+            r = Solver.con_eq("SCALED(x) - 6.0", tag="fit")
 
         self.addCleanup(graph.forget, ScaledBox)
         self.box = ScaledBox()
@@ -226,9 +220,7 @@ class Fitted(System):
     seen: float = field(default=0.0)
     probe: Probe = Slot.define(Probe)
     look = Signal.define("seen", "probe.x")
-    pv = Solver.declare_var("probe.x", tag="fit")
-    pv.add_var_constraint(-1000.0, "min", tag="fit")
-    pv.add_var_constraint(1000.0, "max", tag="fit")
+    pv = Solver.declare_var("probe.x", min=-1000.0, max=1000.0, tag="fit")
     r = Solver.con_eq("probe.x", 3.0, tag="fit")
 
     def elsewhere(self):
@@ -344,15 +336,13 @@ class Shared(System):
     put_a = Signal.define("a.x", "x", tag="handed")
     put_b = Signal.define("b.x", "x", tag="handed")
     xv = Solver.declare_var("x", tag="handed")
-    rx = Solver.con_eq("c.gap", None, tag="handed")
+    rx = Solver.con_eq("c.gap", tag="handed")
 
-    cv = Solver.declare_var("c.x", tag="fit,pair")
-    cv.add_var_constraint(-100.0, "min", tag="fit,pair")
-    cv.add_var_constraint(2.0, "max", tag="low")
+    cv = Solver.declare_var("c.x", min=-100.0, tag="fit,pair")
+    low = Solver.limit("c.x", max=2.0, tag="low")
     rc = Solver.con_eq("c.gap", 0.0, tag="fit,pair")
 
-    av = Solver.declare_var("a.x", tag="pair")
-    av.add_var_constraint(-50.0, "min", tag="pair")
+    av = Solver.declare_var("a.x", min=-50.0, tag="pair")
     ra = Solver.con_eq("a.gap", 0.0, tag="own")
 
     go = Time.integrate("c.q", "c.dq")
@@ -401,13 +391,13 @@ class TestASlotThatSharesItsObject(unittest.TestCase):
             self.assertAlmostEqual(out["Xans"][name], held.y, places=4)
 
     def test_a_call_names_it_by_either_path(self):
-        """by either one it is the declared unknown, with every bound declared on it (its max is 2)"""
+        """by either one it is the declared unknown, with the limits declared on it (a max of 2, asked for)"""
         s = Shared(a=self.one, b=self.two, c=self.two)
         for path in ("c.x", "b.x"):
             for y, solved in ((1.5, True), (8.0, False)):
                 with self.subTest(vars=path, y=y):
                     self.two.x, self.two.y = 1.0, y
-                    out = answer(s, vars=path, zeros="c.gap")
+                    out = answer(s, vars=path, zeros="c.gap", tags="low")
                     self.assertEqual(list(out["Xstart"]), ["b.x"])
                     self.assertEqual(bool(out["success"]), solved)
                     self.assertAlmostEqual(out["Xans"][path], min(y, 2.0), places=4)
@@ -630,9 +620,7 @@ class Built(System):
     q: float = field(default=1.0)
     leaf: Leaf = Slot.define(Leaf)
     feed = Signal.define("b", "a")
-    av = Solver.declare_var("a", tag="fit")
-    av.add_var_constraint(-100.0, "min", tag="fit")
-    av.add_var_constraint(100.0, "max", tag="fit")
+    av = Solver.declare_var("a", min=-100.0, max=100.0, tag="fit")
     r = Solver.con_eq("a", 6.0, tag="fit")
     go = Time.integrate("q", "dq")
 
@@ -689,15 +677,13 @@ class TestTheKeywordsOfADeclaration(unittest.TestCase):
 
     #: a declaration of each kind made with the keywords given, and the keywords it takes
     MADE = (
-        ("declare_var", lambda **kw: Solver.declare_var("x", **kw), "tag=, active=, on_missing="),
-        ("equality", lambda **kw: Solver.con_eq("x", 1.0, **kw), "tag=, active="),
-        ("inequality", lambda **kw: Solver.con_ineq("x", 1.0, **kw), "tag=, active="),
+        ("declare_var", lambda **kw: Solver.declare_var("x", **kw), "min=, max=, tag=, active=, on_missing="),
+        ("con_eq", lambda **kw: Solver.con_eq("x", 1.0, **kw), "tag=, active="),
+        ("limit", lambda **kw: Solver.limit("x", min=1.0, **kw), "min=, max=, tag=, active="),
         ("objective", lambda **kw: Solver.objective("x", **kw), "kind=, tag=, active="),
         ("procedure", lambda **kw: Solver.procedure(**kw), "tag=, mode=, reads=, writes="),
-        ("add_var_constraint", lambda **kw: Solver.declare_var("x").add_var_constraint(0.0, **kw), "tag=, active="),
-        ("add_var_constraint", lambda **kw: Time.integrate("x", "v").add_var_constraint(0.0, **kw), "tag=, active="),
         ("define", lambda **kw: Signal.define("x", "y", **kw), "mode=, tag=, active="),
-        ("integrate", lambda **kw: Time.integrate("x", "v", **kw), "mode=, tag=, active="),
+        ("integrate", lambda **kw: Time.integrate("x", "v", **kw), "min=, max=, tag=, active="),
     )
 
     def refused(self, make, given, *says):
@@ -709,7 +695,7 @@ class TestTheKeywordsOfADeclaration(unittest.TestCase):
     def test_another_keyword_is_refused_naming_those_it_takes(self):
         for name, make, takes in self.MADE:
             with self.subTest(name):
-                self.refused(make, {"limit": 1.0}, name, "limit=", takes)
+                self.refused(make, {"value": 1.0}, name, "value=", takes)
 
     def test_what_a_problem_asks_with_is_refused_naming_the_tag(self):
         for name, make, _ in self.MADE:
@@ -777,17 +763,17 @@ class TestABuiltDeclaration(unittest.TestCase):
         self.assertEqual(built.b, 0.0)
         self.still_solves()  # (another object of the class)
 
-    def test_no_bound_is_added_to_it(self):
-        for name, var in (("av", "a"), ("go", "q")):
+    def test_its_limits_are_not_written(self):
+        for name in ("av", "go"):
             with self.subTest(declaration=name):
                 decl = declaration(name)
-                held = [dict(c) for c in decl.constraints]
-                try:
-                    with self.refused(f"Built.{name}", "max", f"{var!r}", "class body"):
-                        decl.add_var_constraint(2.0, "max", tag="fit")
-                    self.assertEqual(decl.constraints, held)
-                finally:
-                    decl.constraints[:] = held
+                with self.unchanged(decl, "limits"):
+                    with self.refused(f"Built.{name}", "limits = ", "class body"):
+                        decl.limits = {"max": 2.0}
+                held = dict(decl.limits)
+                with self.assertRaises(TypeError):
+                    decl.limits["max"] = 2.0
+                self.assertEqual(dict(decl.limits), held)
         self.still_solves()
 
     def test_no_setting_of_what_declarations_are_made_from_is_written(self):

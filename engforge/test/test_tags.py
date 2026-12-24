@@ -2,6 +2,8 @@
 declaration, what an entry can name, an entry that names nothing, the tag of a slot (its whole part), the
 tags a system has, and a solve left with nothing to solve."""
 
+import copy
+import pickle
 import unittest
 import warnings
 
@@ -37,9 +39,9 @@ class Kinds(System):
     free_e = Solver.con_eq("u", 1.0)
     fit_e = Solver.con_eq("uf", 1.0, tag="fit")
     dflt_e = Solver.con_eq("ud", 1.0, tag="default")
-    free_l = Solver.con_ineq("u", 0.0)
-    fit_l = Solver.con_ineq("uf", 0.0, tag="fit")
-    dflt_l = Solver.con_ineq("ud", 0.0, tag="default")
+    free_l = Solver.limit("u", min=0.0)
+    fit_l = Solver.limit("uf", min=0.0, tag="fit")
+    dflt_l = Solver.limit("ud", min=0.0, tag="default")
     free_o = Solver.objective("size")
     fit_o = Solver.objective("size", tag="fit")
     dflt_o = Solver.objective("size", tag="default")
@@ -73,8 +75,9 @@ NAMED = {
     "states": {"h": "free", "hf": "fit", "hd": "default"},
     **{
         kind: {f"free_{x}": "free", f"fit_{x}": "fit", f"dflt_{x}": "default"}
-        for kind, x in (("equations", "e"), ("limits", "l"), ("objectives", "o"), ("signals", "s"), ("procedures", "p"))
+        for kind, x in (("equations", "e"), ("objectives", "o"), ("signals", "s"), ("procedures", "p"))
     },
+    "limits": {"free_l.min": "free", "fit_l.min": "fit", "dflt_l.min": "default"},  # (each by its side)
 }
 
 
@@ -86,7 +89,7 @@ def taken(system, **options) -> dict:
         return {
             "unknowns": table("solver.var"),
             "equations": table("solver.eq"),
-            "limits": table("solver.ineq"),
+            "limits": table("solver.limit"),
             "objectives": table("solver.obj"),
             "signals": table("signal.signal"),
             "states": set(plan.integrator_var_refs),
@@ -136,6 +139,12 @@ class TestOneRuleForEveryKind(unittest.TestCase):
         for kind, name in (("unknowns", "u"), ("states", "h"), ("signals", "free_s"), ("procedures", "free_p")):
             with self.subTest(name):
                 self.assertEqual(taken(Kinds(), tags=f"!{name}"), {**plain, kind: plain[kind] - {name}})
+        for name in ("fit_l", "fit_l.min"):  # (a limit, or a side of it)
+            with self.subTest(name):
+                self.assertEqual(taken(Kinds(), tags=f"default,{name}"), {**plain, "limits": plain["limits"] | {"fit_l.min"}})
+        for name in ("free_l", "free_l.min"):
+            with self.subTest(name):
+                self.assertEqual(taken(Kinds(), tags=f"!{name}"), {**plain, "limits": plain["limits"] - {"free_l.min"}})
 
     def test_the_tags_are_given_as_text_or_as_any_iterable(self):
         want = taken(Kinds(), tags="default,fit")
@@ -185,12 +194,11 @@ class TestMatcher(unittest.TestCase):
 # ------------------------------------------------------------------------ two wrong answers it ends
 @forge
 class Box(System):
-    """light at x = -2, where its unknown may not go: x >= 0 (a limit without a tag of its own)"""
+    """light at x = -2, where its unknown may not go: x >= 0, which goes with it; x <= 0.5 by a tag"""
 
     x: float = field(default=1.0)
-    width = Solver.declare_var("x", tag="size")
-    width.add_var_constraint(0.0, "min")
-    width.add_var_constraint(0.5, "max", tag="narrow")
+    width = Solver.declare_var("x", min=0.0, tag="size")
+    small = Solver.limit("x", max=0.5, tag="narrow")
     light = Solver.objective("cost", tag="size")
 
     @system_property
@@ -200,14 +208,14 @@ class Box(System):
 
 @forge
 class Walls(System):
-    """light at x = -2, its unknown kept above three numbers and two functions, each asked for by its tag"""
+    """light at x = -2, its unknown kept above two numbers and two functions, all but the first asked for by
+    a tag"""
 
     x: float = field(default=4.0)
-    width = Solver.declare_var("x", tag="size")
-    width.add_var_constraint(0.0, "min")
-    width.add_var_constraint(1.0, "min", tag="firm")
-    width.add_var_constraint(lambda s, p: 2.0, "min", tag="read")
-    width.add_var_constraint(lambda s, p: 1.5, "min", tag="low")
+    width = Solver.declare_var("x", min=0.0, tag="size")
+    first = Solver.limit("x", min=1.0, tag="firm")
+    second = Solver.limit("x", min=lambda s, p: 2.0, tag="read")
+    third = Solver.limit("x", min=lambda s, p: 1.5, tag="low")
     light = Solver.objective("cost", tag="size")
 
     @system_property
@@ -249,10 +257,8 @@ class Twice(System):
     """one field declared an unknown under two tags, each with a limit of its own"""
 
     x: float = field(default=1.0)
-    first = Solver.declare_var("x", tag="a")
-    first.add_var_constraint(0.0, "min")
-    second = Solver.declare_var("x", tag="b")
-    second.add_var_constraint(5.0, "min")
+    first = Solver.declare_var("x", min=0.0, tag="a")
+    second = Solver.declare_var("x", min=5.0, tag="b")
     light = Solver.objective("cost")
 
     @system_property
@@ -299,7 +305,9 @@ class TestWhatGoesTogether(unittest.TestCase):
         self.assertEqual(self.bounds(Box(), "size,narrow"), [0.0, 0.5])
         self.assertEqual(self.bounds(Box(), "size,!limits"), [None, None])
         self.assertEqual(self.bounds(Box(), "size,!x.min"), [None, None])
-        self.assertEqual(self.bounds(Box(), "size,x.max"), [0.0, 0.5])
+        self.assertEqual(self.bounds(Box(), "size,small"), [0.0, 0.5])
+        self.assertEqual(self.bounds(Box(), "size,small.max"), [0.0, 0.5])
+        self.assertEqual(self.bounds(Box(), "size,narrow,!small.max"), [0.0, None])
 
     def bounds(self, system, tags) -> list:
         with Scope(system, {"tags": tags}, root=True) as run:
@@ -312,9 +320,10 @@ class TestWhatGoesTogether(unittest.TestCase):
                 out = walls.solve(tags=tags)()["output"][0]
                 self.assertTrue(out["success"])
                 self.assertAlmostEqual(walls.x, x, places=6)
-        out = Walls().solve(tags="size,read,low")()["output"][0]  # (one entry of the report for x.min)
-        self.assertEqual(set(out["Ycon"]), {"x.min"})
-        self.assertAlmostEqual(out["Ycon"]["x.min"], 0.0, places=6)
+        out = Walls().solve(tags="size,read,low")()["output"][0]  # (each reported by its own name)
+        self.assertEqual(set(out["Ycon"]), {"second.min", "third.min"})
+        self.assertAlmostEqual(out["Ycon"]["second.min"], 0.0, places=6)
+        self.assertAlmostEqual(out["Ycon"]["third.min"], 0.5, places=6)
 
     def test_a_part_that_balances_itself_does_so_in_the_problem_around_it(self):
         plant = Plant()
@@ -331,6 +340,19 @@ class TestWhatAnEntryNames(unittest.TestCase):
         self.assertEqual(taken(Plant(), tags="pipe.design")["unknowns"], {"pipe.v", "pipe.head"})
         self.assertEqual(taken(Plant(), tags="plant,!pipe.*")["unknowns"], {"area"})
         self.assertEqual(taken(Plant(), tags="pipe.*")["unknowns"], {"pipe.v", "pipe.head"})
+
+    def test_a_side_of_a_limit_is_named_by_the_limit_and_by_the_side(self):
+        """each of the two may be a pattern; one that is no name of a side (``*x``) does not name every max"""
+        for tags, limits in (("small.max", 1), ("*.max", 1), ("small.*", 1), ("s*.m*", 1), ("sm*", 1), ("*x", 0), ("*ax", None),
+                             ("size,narrow,!*x", 1), ("size,narrow,!*.max", 0), ("size,narrow,!small.*", 0)):
+            with self.subTest(tags):
+                if limits is None:
+                    with self.assertRaises(IllegalArgument):
+                        taken(Box(), tags=tags)
+                    continue
+                self.assertEqual(taken(Box(), tags=tags)["limits"], {"small.max"} if limits else set())
+        self.assertEqual(taken(Box(), tags="*x")["unknowns"], {"x"})
+        self.assertEqual(TestWhatGoesTogether().bounds(Box(), "size,!x.*"), [None, None])
 
     def test_an_inactive_one_is_taken_by_its_whole_path(self):
         plant = Plant()
@@ -369,7 +391,7 @@ class Shop(System):
     made: float = field(default=1.0)
     part = Slot.define(Component, none_ok=True, default_ok=False)
     output = Solver.declare_var("made", tag="fit")
-    output.add_var_constraint(9.0, "max", tag="tight")
+    cap = Solver.limit("made", max=9.0, tag="tight")
     enough = Solver.con_eq("made", 4.0, tag="fit")
 
     @Solver.procedure(tag="counted")
@@ -400,7 +422,7 @@ class TestAnEntryThatNamesNothing(unittest.TestCase):
         self.refused(lambda: Plant().solve(tags="pipe.speed")(), "'pipe.speed'", "'pipe.v'")
 
     def test_what_is_always_there_to_ask_for(self):
-        for tags in ("default", "", "*", "fit,!signals", "fit,states", "tight", "fit,!made.max", "counted", "!count"):
+        for tags in ("default", "", "*", "fit,!signals", "fit,states", "tight", "tight,!cap.max", "counted", "!count"):
             with self.subTest(tags):
                 Shop().eval(tags=tags)()
 
@@ -492,9 +514,8 @@ class TestWhatATagIs(unittest.TestCase):
 
     DECLARED = (
         lambda tag: Solver.declare_var("x", tag=tag),
-        lambda tag: Solver.declare_var("x").add_var_constraint(1.0, tag=tag),
         lambda tag: Solver.con_eq("x", tag=tag),
-        lambda tag: Solver.con_ineq("x", tag=tag),
+        lambda tag: Solver.limit("x", min=0, tag=tag),
         lambda tag: Solver.objective("x", tag=tag),
         lambda tag: Signal.define("x", "y", tag=tag),
         lambda tag: Time.integrate("x", "y", tag=tag),
@@ -588,12 +609,177 @@ class TestTheTagOfASlot(unittest.TestCase):
         House().eval(tags="heater.design")()  # (a tag of what the slot holds, taken or not)
 
 
+# ------------------------------------------------------------------------ the tag of an object
+@forge
+class Station(System):
+    """slots with no tag: what is in them may have one"""
+
+    lead = Slot.define(Heater)
+    spare = Slot.define(Heater)
+    rooms = Slot.define_iterator(Heaters)
+
+
+class TestTheTagOfAnObject(unittest.TestCase):
+    """``Heater(tag="standby")``: as the tag of the slot that holds it, wherever it is held"""
+
+    OFF, ON, SIZED = (1.0, 7.0, 0.0, 0.0, 0), (3.5, 7.0, 7.0, 0.0, 1), (2.0, 4.0, 4.0, 0.0, 1)
+    state = TestTheTagOfASlot.state
+
+    def solved(self, system, tags=None, **inputs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ProblemWarning)  # (one of them has nothing to solve)
+            system.solve(**({"tags": tags} if tags is not None else {}), **inputs)()
+        return system
+
+    def test_the_whole_part_follows_it(self):
+        for tags, spare in ((None, self.OFF), ("standby", self.ON), ("spare", self.ON), ("spare.*", self.SIZED), ("*,!standby", self.OFF)):
+            with self.subTest(tags):
+                s = self.solved(Station(spare=Heater(tag="standby")), tags)
+                self.assertEqual(self.state(s.spare), spare)
+        self.assertEqual(self.state(self.solved(Station(spare=Heater(tag="standby"))).lead), self.ON)
+
+    def test_one_member_of_a_collection(self):
+        for tags, b in ((None, self.OFF), ("standby", self.ON), ("rooms.b", self.ON)):
+            with self.subTest(tags):
+                s = Station()
+                s.rooms["a"], s.rooms["b"] = Heater(), Heater(tag="standby")
+                self.solved(s, tags)
+                self.assertEqual((self.state(s.rooms["a"]), self.state(s.rooms["b"])), (self.ON, b))
+
+    def test_a_collection(self):
+        for tags, power in ((None, 1.0), ("cold", 3.5)):
+            with self.subTest(tags):
+                s = Station(rooms=Heaters(tag="cold"))
+                s.rooms["a"] = Heater()
+                self.assertEqual(round(self.solved(s, tags).rooms["a"].power, 6), power)
+
+    def test_with_the_tag_of_its_slot_either_is_asked_for(self):
+        for tags, heater in ((None, self.OFF), ("winter", self.ON), ("standby", self.ON), ("winter,!standby", self.OFF)):
+            with self.subTest(tags):
+                house = self.solved(House(heater=Heater(tag="standby")), tags)
+                self.assertEqual(self.state(house.heater), heater)
+
+    def test_a_write_of_it_is_followed(self):
+        s = self.solved(Station())
+        self.assertEqual(self.state(s.spare), self.ON)
+        s.spare.power = 1.0
+        s.spare.tag = "standby"
+        self.assertEqual(self.solved(s).spare.power, 1.0)
+        s.spare.tag = None
+        self.assertAlmostEqual(self.solved(s).spare.power, 3.5, places=6)
+
+    def test_a_write_inside_a_problem_is_followed_and_put_back(self):
+        s = Station()
+        with s.eval() as run:
+            while run.next():
+                s.spare.tag = "standby"
+                s.solve()()
+                self.assertAlmostEqual(s.lead.power, 3.5, places=6)
+                self.assertEqual(s.spare.power, 1.0)
+        self.assertEqual((s.lead.power, s.spare.power, s.spare.tag), (1.0, 1.0, ""))
+
+    def test_the_problems_of_the_object_itself_do_not_ask_for_it(self):
+        shop = Shop(tag="corner")
+        self.assertTrue(shop.solve(tags="fit")()["output"][0]["success"])
+        with self.assertRaises(IllegalArgument):
+            shop.solve(tags="corner")()
+
+    def test_a_part_an_input_puts_in(self):
+        for tags, power in ((None, 1.0), ("standby", 3.5)):
+            with self.subTest(tags):
+                put = Heater(tag="standby")
+                self.solved(Station(), tags, spare=put)
+                self.assertAlmostEqual(put.power, power, places=6)
+
+    def test_the_code_of_one_an_input_puts_in(self):
+        """(a march with no output times refuses code that runs at them: only what is in the problem runs)"""
+        clock = Clock(part=Ticking())
+        clock.simulate(dt="adaptive", duration=1.0, tags="ticks,!off", part=Ticking(tag="off"))()
+        with self.assertRaises(IllegalArgument) as refusal:
+            clock.simulate(dt="adaptive", duration=1.0, tags="off", part=Ticking(tag="off"))()
+        self.assertIn("tick", str(refusal.exception))
+
+    def test_an_input_gives_a_part_one(self):
+        """(a sweep over which of them are in)"""
+        s = Station()
+        df = s.solve(**{"spare.tag": ["", "standby"]}, revert=True)().dataframe
+        self.assertEqual([round(v, 6) for v in df["spare.power"]], [3.5, 1.0])
+        self.assertEqual(s.spare.tag, "")
+        s.rooms["a"] = Heater()  # (and a collection)
+        df = s.solve(**{"rooms.tag": ["", "cold"]}, revert=True)().dataframe
+        self.assertEqual([round(v, 6) for v in df["rooms.a.power"]], [3.5, 1.0])
+
+    def test_a_class_gives_it_to_its_objects(self):
+        Standby = forge(type("Standby", (Heater,), {"tag": "standby"}))
+        self.addCleanup(graph.forget, Standby)
+        self.assertEqual((Standby().tag, Standby(tag="other").tag, Standby(tag=None).tag, Heater().tag), ("standby", "other", "", ""))
+        self.assertEqual(self.state(self.solved(Station(spare=Standby())).spare), self.OFF)
+        with self.assertRaises(ValueError) as refusal:
+            forge(type("Odd", (Heater,), {"tag": "a.b"}))
+        self.assertIn("a.b", str(refusal.exception))
+
+    def test_it_is_a_plain_name_or_several(self):
+        for given, tag in ((None, ""), ("", ""), ("a", "a"), (" a, b ", "a,b"), (["a", "b"], "a,b")):
+            with self.subTest(given):
+                self.assertEqual(Heater(tag=given).tag, tag)
+                heater = Heater()
+                heater.tag = given
+                self.assertEqual(heater.tag, tag)
+        for given in ("a*", "!a", "turb.design", "signals"):
+            with self.subTest(given):
+                with self.assertRaises(ValueError):
+                    Heater(tag=given)
+                heater = Heater(tag="kept")
+                with self.assertRaises(ValueError):
+                    heater.tag = given
+                self.assertEqual(heater.tag, "kept")
+
+    def test_a_copy_has_it(self):
+        self.assertEqual(copy.deepcopy(Heater(tag="a")).tag, "a")
+        self.assertEqual(Station(spare=Heater(tag="a")).clone().spare.tag, "a")
+        self.assertEqual(pickle.loads(pickle.dumps(Ticking(tag="a"))).tag, "a")
+
+    def test_it_is_no_value_of_the_model(self):
+        row = Station(spare=Heater(tag="standby")).eval()().dataframe
+        self.assertEqual([c for c in row.columns if "tag" in c], [])
+        self.assertEqual(row["spare.power"].iloc[0], 1.0)  # (its values are recorded, in the problem or not)
+        with self.assertRaises(IllegalArgument) as refusal:
+            Station().eval(tag="standby")()
+        self.assertIn("tags=", str(refusal.exception))
+
+    def test_a_class_declares_nothing_else_by_that_name(self):
+        """a field of its own named tag would leave its objects out of the problems of what holds them"""
+
+        def worth(self) -> float:
+            return 1.0
+
+        for body in (
+            {"tag": field(default="P-101"), "__annotations__": {"tag": str}},
+            {"tag": "P-101", "__annotations__": {"tag": str}},
+            {"tag": system_property(worth)},
+            {"tag": property(lambda self: "P-101")},
+            {"tag": Slot.define(Heater)},
+            {"tag": Signal.define("seen", "goal")},
+            {"tag": lambda self: "P-101"},
+        ):
+            with self.subTest(type(body["tag"]).__name__), self.assertRaises(TypeError) as refusal:
+                forge(type("Pumped", (Heater,), {"__annotations__": {}, **body}))
+            for text in ("Pumped.tag", "tags=", "another name"):
+                self.assertIn(text, str(refusal.exception))
+
+    def test_it_is_listed_and_drawn(self):
+        s = Station(spare=Heater(tag="standby"))
+        self.assertEqual(s.tags["standby"], ["spare"])
+        self.assertIn("over lead.power\n", s.xdsm()["optpb"] + "\n")
+        self.assertIn("over lead.power, spare.power\n", s.xdsm(tags="standby")["optpb"] + "\n")
+
+
 class TestTheTagsOfASystem(unittest.TestCase):
     def test_what_there_is_to_ask_for(self):
         self.assertEqual(
             Plant().tags, {"design": ["pipe.head"], "plant": ["area", "enough"]}
         )
-        self.assertEqual(Shop().tags, {"counted": ["count"], "fit": ["made", "enough"], "tight": ["made.max"]})
+        self.assertEqual(Shop().tags, {"counted": ["count"], "fit": ["made", "enough"], "tight": ["cap"]})
         self.assertEqual(
             House().tags,
             {"design": ["heater.goal", "heater.sized", "fan.goal", "fan.sized"], "winter": ["heater", "rooms"]},
@@ -605,8 +791,8 @@ class TestTheTagsOfASystem(unittest.TestCase):
 class Tank(Component):
     level: float = field(default=1.0)
     want: float = field(default=3.0)
-    fill = Solver.declare_var("level", tag="fit")
-    fill.add_var_constraint(5.0, "max", tag="full")
+    fill = Solver.declare_var("level", max=7.0, tag="fit")
+    brim = Solver.limit("level", max=5.0, tag="full")
     balance = Solver.con_eq("level", "want", tag="fit")
     spare = Solver.con_eq("level", 4.0, active=False)
     most = Solver.objective("gain", kind="max", tag="fit")
@@ -691,23 +877,25 @@ class TestWhatACallNames(unittest.TestCase):
     def test_an_inactive_one_is_named_in_full(self):
         self.assertEqual(self.answer(Farm(), vars="near.level", zeros="near.spare"), {"near.level": 4.0})
 
-    def test_an_unknown_named_has_every_limit_declared_on_it(self):
-        out = Farm().solve(vars="near.level", obj="(near.level - 9.0)**2")()["output"][0]
-        self.assertAlmostEqual(out["Xans"]["near.level"], 5.0, places=6)  # (its max, tagged full)
-        out = Farm().solve(vars="near.level", obj="(near.level - 9.0)**2", tags="!near.level.max")()["output"][0]
-        self.assertAlmostEqual(out["Xans"]["near.level"], 9.0, places=5)
+    def test_an_unknown_named_has_the_limits_it_gives(self):
+        """one declared by itself is there where the call asks for it"""
+        for tags, x in ((None, 7.0), ("full", 5.0), ("near.brim", 5.0), ("!near.level.max", 9.0), ("full,!limits", 9.0)):
+            with self.subTest(tags):
+                asks = {} if tags is None else {"tags": tags}
+                out = Farm().solve(vars="near.level", obj="(near.level - 9.0)**2", **asks)()["output"][0]
+                self.assertAlmostEqual(out["Xans"]["near.level"], x, places=5)
 
     def test_an_unknown_lifted_has_them_too(self):
-        for tags, x in ((None, 5.0), ("!near.level.max", 9.0)):
+        for tags, top in ((None, 7.0), ("full", 5.0), ("!near.level.max", None)):
             with self.subTest(tags):
                 farm = Farm()
                 with farm.solve(vars="near.want", obj="SUM(runs.near.level) + (near.want - 1.0)**2", kind="max") as outer:
                     outer.eval(name="runs", lift="near.level", **({"tags": tags} if tags else {}))
-                    self.assertEqual([r.bounds for c in outer._children for r in c._lift_refs], [(None, 5.0 if tags is None else None)])
+                    self.assertEqual([r.bounds for c in outer._children for r in c._lift_refs], [(None, top)])
         with Walls().solve(vars="", obj="SUM(runs.cost)") as outer, self.assertRaises(IllegalArgument) as refusal:
-            outer.eval(name="runs", lift="x")
-        self.assertIn("lift='x'", str(refusal.exception))
-        self.assertIn("function", str(refusal.exception))
+            outer.eval(name="runs", lift="x", tags="read")
+        for text in ("lift='x'", "!second.min"):
+            self.assertIn(text, str(refusal.exception))
 
     def test_a_declared_objective_goes_by_its_own_kind(self):
         for obj in ("near.most", "near.*"):
@@ -797,7 +985,7 @@ class TestNothingToSolve(unittest.TestCase):
 
 
 def tearDownModule():
-    for cls in (Kinds, Box, Walls, Pipe, Plant, Twice, TwoRates, Cooled, Shop, Tank, Farm, Heater, Heaters, House, Ticking, Clock):
+    for cls in (Kinds, Box, Walls, Pipe, Plant, Twice, TwoRates, Cooled, Shop, Tank, Farm, Heater, Heaters, House, Ticking, Clock, Station):
         graph.forget(cls)
 
 

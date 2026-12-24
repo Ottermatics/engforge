@@ -22,9 +22,7 @@ class Square(System):
 
     x: float = field(default=1.0)
     y: float = field(default=0.0)
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(0.0, "min", tag="fit")
-    xv.add_var_constraint(10.0, "max", tag="fit")
+    xv = Solver.declare_var("x", min=0.0, max=10.0, tag="fit")
     eq = Solver.con_eq("y", 4.0, tag="fit")
     RUNS = []
     KID = []
@@ -89,9 +87,7 @@ class Watched(System):
     pot: Pot = Slot.define(Pot)
     x: float = field(default=0.0)
     SEEN = []
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(-5.0, "min", tag="fit")
-    xv.add_var_constraint(5.0, "max", tag="fit")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0, tag="fit")
 
     def cost(sys, prob=None):
         Watched.SEEN.append(sys.pot.time)
@@ -122,9 +118,7 @@ class Root2(System):
 
     x: float = field(default=-1.0)
     s: float = field(default=0.0)
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(0.0, "min", tag="fit")
-    xv.add_var_constraint(4.0, "max", tag="fit")
+    xv = Solver.declare_var("x", min=0.0, max=4.0, tag="fit")
     best = Solver.objective("miss", tag="fit")
     SEEN = []
 
@@ -218,9 +212,7 @@ class Counted(System):
     x: float = field(default=1.0)
     y: float = field(default=0.0)
     q: float = field(default=0.0)
-    xv = Solver.declare_var("x", tag="fit")
-    xv.add_var_constraint(0.0, "min", tag="fit")
-    xv.add_var_constraint(10.0, "max", tag="fit")
+    xv = Solver.declare_var("x", min=0.0, max=10.0, tag="fit")
     eq = Solver.con_eq("y", 4.0, tag="fit")
     RUNS = []
 
@@ -236,9 +228,7 @@ class Booking(System):
 
     w: float = field(default=0.0)
     x: float = field(default=0.0)
-    xv = Solver.declare_var("x", tag="side")
-    xv.add_var_constraint(-5.0, "min", tag="side")
-    xv.add_var_constraint(5.0, "max", tag="side")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0, tag="side")
 
     @Solver.procedure(tag="side")
     def side(self):
@@ -453,9 +443,7 @@ class Conditioned(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", tag="opt")
-    dv.add_var_constraint(-99.0, "min", tag="opt")
-    dv.add_var_constraint(99.0, "max", tag="opt")
+    dv = Solver.declare_var("d", min=-99.0, max=99.0, tag="opt")
 
     @system_property
     def q(self) -> float:

@@ -29,9 +29,7 @@ class Rise(System):
     m: float = field(default=0.0)
     u: float = field(default=1.0)
     h: float = field(default=0.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-5.0, "min")
-    xv.add_var_constraint(5.0, "max")
+    xv = Solver.declare_var("x", min=-5.0, max=5.0)
     fill = Time.integrate("h", "dh")
 
     @system_property

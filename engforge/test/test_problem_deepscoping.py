@@ -32,13 +32,11 @@ class TestComp(Component):
     val_var = Solver.declare_var("val")
 
     comp_val = attrs.field(default=0, type=float)
-    slv_var = Solver.declare_var("comp_val")
-    slv_var.add_var_constraint(1.0, kind="max")
-    slv_var.add_var_constraint(test_con, kind="min")
+    slv_var = Solver.declare_var("comp_val", min=test_con, max=1.0)
 
     var_obj = Solver.objective(test_obj)
-    var_ineq = Solver.con_ineq(test_zero)
-    var_2ineq = Solver.con_ineq(test_zero, test_zero)
+    var_ineq = Solver.limit(test_zero, min=0)
+    var_2ineq = Solver.limit(test_zero, min=test_zero)
     var_eq = Solver.con_eq(test_zero)
     var_2eq = Solver.con_eq(test_zero, test_zero)
 

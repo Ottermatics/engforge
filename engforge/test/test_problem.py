@@ -50,7 +50,7 @@ class TestSession(unittest.TestCase):
         atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set())
-        self.assertEqual(chk(atx, "solver.ineq"), set())
+        self.assertEqual(chk(atx, "solver.limit"), set())
         self.assertEqual(chk(atx, "solver.eq"), set())
 
         cons = pbx.plan.constraints
@@ -63,7 +63,7 @@ class TestSession(unittest.TestCase):
         atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set())
-        self.assertEqual(chk(atx, "solver.ineq"), set())
+        self.assertEqual(chk(atx, "solver.limit"), set())
         self.assertEqual(chk(atx, "solver.eq"), set())
 
         cons = pbx.plan.constraints
@@ -80,8 +80,8 @@ class TestSession(unittest.TestCase):
         )
         self.assertEqual(chk(atx, "solver.obj"), set(("cost_slv",)))
         self.assertEqual(
-            chk(atx, "solver.ineq"),
-            set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
+            chk(atx, "solver.limit"),
+            set(("crank_pos_slv.min", "gear_pos_slv.min", "motor_pos_slv.min")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(()))
 
@@ -96,8 +96,8 @@ class TestSession(unittest.TestCase):
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set(()))
         self.assertEqual(
-            chk(atx, "solver.ineq"),
-            set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
+            chk(atx, "solver.limit"),
+            set(("crank_pos_slv.min", "gear_pos_slv.min", "motor_pos_slv.min")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(()))
 
@@ -112,8 +112,8 @@ class TestSession(unittest.TestCase):
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set(("cost_slv",)))
         self.assertEqual(
-            chk(atx, "solver.ineq"),
-            set(("crank_pos_slv", "gear_pos_slv", "motor_pos_slv")),
+            chk(atx, "solver.limit"),
+            set(("crank_pos_slv.min", "gear_pos_slv.min", "motor_pos_slv.min")),
         )
         self.assertEqual(chk(atx, "solver.eq"), set(("gear_speed_slv", "range_slv")))
 

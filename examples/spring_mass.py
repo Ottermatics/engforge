@@ -20,15 +20,12 @@ class SpringMass(System):
 
     x_neutral: float = attrs.field(default=0.5)
 
-    res = Solver.constraint_equality("sumF")
+    res = Solver.con_eq("sumF")
     var_a = Solver.declare_var("a", tag="a", active=False)
-    var_b = Solver.declare_var("u", tag="u", active=False)
-    var_b.add_var_constraint(0.0, kind="min")
-    var_b.add_var_constraint(1.0, kind="max")
+    var_b = Solver.declare_var("u", min=0.0, max=1.0, tag="u", active=False)
 
     vtx = Time.integrate("v", "accl")
-    xtx = Time.integrate("x", "v")
-    xtx.add_var_constraint(0, kind="min")
+    xtx = Time.integrate("x", "v", min=0)
 
     @system_property
     def dx(self) -> float:

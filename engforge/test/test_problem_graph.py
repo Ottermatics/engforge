@@ -716,7 +716,7 @@ class PumpLoop(System):
     s = Signal.define("pump.dP", "dP")
     fan = Signal.define("bank.dP", "dP", tag="spread")
     v = Solver.declare_var("pump.w", tag="flow")
-    e = Solver.constraint_equality("pump.head", 0.0, tag="flow")
+    e = Solver.con_eq("pump.head", 0.0, tag="flow")
     hi = Time.integrate("h", "pump.head")
 
     @Solver.procedure(tag="flow")
@@ -883,8 +883,8 @@ class TestClassLayer(unittest.TestCase):
             y: float = field(default=0.0)
             vx = Solver.declare_var("x")
             vy = Solver.declare_var("y")
-            ex = Solver.constraint_equality("rx")
-            ey = Solver.constraint_equality("ry")
+            ex = Solver.con_eq("rx")
+            ey = Solver.con_eq("ry")
 
             @system_property
             def rx(self) -> float:

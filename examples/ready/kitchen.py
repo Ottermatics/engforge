@@ -39,12 +39,8 @@ class Cup(System):
     cool = Time.integrate("temp", "dtemp")
 
     # the bounds of what the solves may move: naming "room" or "k" at the call makes it the unknown
-    pick_room = Solver.declare_var("room", tag="room")
-    pick_room.add_var_constraint(0.0, "min")
-    pick_room.add_var_constraint(60.0, "max")
-    fit_k = Solver.declare_var("k", tag="fit")
-    fit_k.add_var_constraint(1e-4, "min")
-    fit_k.add_var_constraint(1.0, "max")
+    pick_room = Solver.declare_var("room", min=0.0, max=60.0, tag="room")
+    fit_k = Solver.declare_var("k", min=1e-4, max=1.0, tag="fit")
 
     @system_property
     def dtemp(self) -> float:

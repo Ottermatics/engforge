@@ -77,8 +77,7 @@ class Quad(System):
 
     load: float = field(default=4.0)
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(0.0, "min")
+    xv = Solver.declare_var("x", min=0.0)
     r = Solver.con_eq("resid", 0.0)
 
     @system_property
@@ -106,11 +105,9 @@ class Walled(System):
     """the limit x <= -5 cannot be met inside the bounds [-3, 4]: no solve converges"""
 
     x: float = field(default=3.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(-3.0, "min")
-    xv.add_var_constraint(4.0, "max")
+    xv = Solver.declare_var("x", min=-3.0, max=4.0)
     obj = Solver.objective("f")
-    fence = Solver.con_ineq("room", 0.0)
+    fence = Solver.limit("room", min=0.0)
 
     @system_property
     def f(self) -> float:
@@ -336,6 +333,31 @@ class TestSteady(unittest.TestCase):
         self.assertEqual(list(res["Yobj"]), ["drain"])  # (the equation goes by the function's name)
         res = solved(Drained().solve(steady={"x": 1.0}, revert=True)())
         self.assertAlmostEqual(res["Xans"]["x"], 2.0, places=6)
+
+    def test_two_rates_given_as_functions_are_two_equations(self):
+        """whatever they are called: two lambdas of one class are two rates, one function of two states is one"""
+
+        @forge
+        class Pour(System):
+            x: float = field(default=0.0)
+            y: float = field(default=0.0)
+            one = Time.integrate("x", lambda s, p: 3.0 - s.x, tag="apart")
+            two = Time.integrate("y", lambda s, p: s.x - 1.0 - 2.0 * s.y, tag="apart")
+            both = lambda s, p: 1.0 - s.x - s.y
+            three = Time.integrate("x", both, tag="same")
+            four = Time.integrate("y", both, tag="same")
+
+        self.addCleanup(graph.forget, Pour)
+        for steady, x, y in ((True, 3.0, 1.0), ({"x": 1.0}, 2.0, 0.5), ({"x": 1.0, "y": 0.5}, 2.0, 0.25)):
+            with self.subTest(steady):
+                res = solved(Pour().solve(steady=steady, tags="apart")())
+                self.assertTrue(res["success"])
+                self.assertAlmostEqual(res["Xans"]["x"], x, delta=1e-12)
+                self.assertAlmostEqual(res["Xans"]["y"], y, delta=1e-12)
+                self.assertEqual(len(res["Yobj"]), 2)
+        with self.assertRaises(IllegalArgument) as caught:
+            Pour().solve(steady={"x": 1.0}, tags="same")()
+        self.assertIn("one rate has one value", str(caught.exception))
 
     def test_the_state_at_rest_is_a_root_of_the_rates(self):
         res = solved(Spill().solve(steady=True, revert=True)())

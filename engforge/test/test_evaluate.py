@@ -35,8 +35,7 @@ class Pushed(System):
 
     leaf = Slot.define(Leaf)
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(lambda comp, prob: 0.5, kind="min")
+    xv = Solver.declare_var("x", min=lambda comp, prob: 0.5)
     eq = Solver.con_eq("resid", 0.0)
 
     @Solver.procedure
@@ -54,8 +53,7 @@ class Rod(Component):
 
     d: float = field(default=2.5)
     load: float = field(default=4.0)
-    size = Solver.declare_var("d")
-    size.add_var_constraint(lambda comp, prob: 0.5, kind="min")
+    size = Solver.declare_var("d", min=lambda comp, prob: 0.5)
     sized = Solver.con_eq("stress", 1.0)
 
     @system_property
@@ -67,7 +65,7 @@ class Rod(Component):
 class Frame(System):
     rod = Slot.define(Rod)
     room: float = field(default=3.0)
-    fits = Solver.con_ineq("room", "rod.d")
+    fits = Solver.limit("rod.d", max="room")
 
 
 @forge
@@ -577,7 +575,7 @@ class TestOneEvaluationPerX(unittest.TestCase):
 
     def test_equations_and_limits_go_by_their_names(self):
         out = Frame(rod=Rod()).solve()()["output"][0]
-        right = {"rod.sized": 0.0, "rod.d.min": 1.5, "fits": 1.0}
+        right = {"rod.sized": 0.0, "rod.d.min": 1.5, "fits.max": 1.0}
         self.assertEqual(set(out["Ycon"]), set(right))
         for name, margin in right.items():
             self.assertAlmostEqual(out["Ycon"][name], margin, places=6)

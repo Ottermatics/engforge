@@ -30,11 +30,9 @@ class HingePin(System):
     rho: float = field(default=7850.0)  # steel, kg/m3
 
     # the driver's problem, declared where the pin is
-    size_d = Solver.declare_var("d", tag="size")
-    size_d.add_var_constraint(1e-3, "min")
-    size_d.add_var_constraint(0.1, "max")
+    size_d = Solver.declare_var("d", min=1e-3, max=0.1, tag="size")
     light = Solver.objective("mass", kind="min", tag="size")
-    holds = Solver.con_ineq("margin", 0.0, tag="size")
+    holds = Solver.limit("margin", min=0.0, tag="size")
 
     @system_property
     def area(self) -> float:

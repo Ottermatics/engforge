@@ -33,12 +33,9 @@ class Field(System):
     x: float = field(default=1.0)
     y: float = field(default=1.0)
     budget: float = field(default=100.0)
-    xv = Solver.declare_var("x")
-    xv.add_var_constraint(0.0)
-    yv = Solver.declare_var("y")
-    yv.add_var_constraint(0.0)
-    yv.add_var_constraint(80.0, "max")
-    cost = Solver.constraint_inequality("remaining", 0.0)
+    xv = Solver.declare_var("x", min=0.0)
+    yv = Solver.declare_var("y", min=0.0, max=80.0)
+    cost = Solver.limit("remaining", min=0.0)
     obj = Solver.objective("area", kind="max")
 
     @Solver.procedure
@@ -113,7 +110,7 @@ class TestXDSM(unittest.TestCase):
         )
         self.assertEqual(edges(doc), {("solver", "system"): "d", ("system", "solver"): "g"})
         self.assertEqual(doc["workflow"], ["solver", ["system", "p_size"]])
-        self.assertEqual(doc["optpb"], "over d\ng: gap = 0.0\nunknowns - equations = 0")
+        self.assertEqual(doc["optpb"], "over d\ng: gap = 0\nunknowns - equations = 0")
 
     def test_a_sweep_draws_the_doe_around_the_driver(self):
         doc = Plant(sizer=Sizer()).xdsm(tags="outer", d=[2.0, 3.0])
@@ -132,7 +129,7 @@ class TestXDSM(unittest.TestCase):
             [
                 "max area",
                 "over 0 <= x, 0 <= y <= 80",
-                "cost: remaining >= 0.0",
+                "cost: 0 <= remaining",
                 "unknowns - equations = 2",
             ],
         )

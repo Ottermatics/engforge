@@ -27,8 +27,7 @@ def make(policy):
         base: float = field(default=1.0)
         leg: Leg = Slot.define(Leg, none_ok=True)
 
-        v = Solver.declare_var("leg.x", tag="s", on_missing=policy)
-        v.add_var_constraint(0.0, "min", tag="s")
+        v = Solver.declare_var("leg.x", min=0.0, tag="s", on_missing=policy)
 
         @system_property
         def resid(self) -> float:

@@ -161,7 +161,7 @@ class DualScope(System):
 
     hw = Solver.declare_var("A", tag="design")
     op = Solver.declare_var("N", tag="offdesign")
-    bal = Solver.constraint_equality("resid", 0, tag="design,offdesign")
+    bal = Solver.con_eq("resid", 0, tag="design,offdesign")
 
     @system_property
     def resid(self) -> float:

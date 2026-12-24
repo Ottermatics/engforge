@@ -30,9 +30,7 @@ class Bowl(System):
     x: float = field(default=0.0)
     w: float = field(default=5.0)
 
-    xv = Solver.declare_var("x", tag="pick")
-    xv.add_var_constraint(-3.0, "min", tag="pick")
-    xv.add_var_constraint(4.0, "max", tag="pick")
+    xv = Solver.declare_var("x", min=-3.0, max=4.0, tag="pick")
     best = Solver.objective("f", tag="pick")
 
     @system_property

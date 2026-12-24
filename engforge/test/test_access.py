@@ -605,7 +605,7 @@ class Declares(System):
     feed = Signal.define("comp.x", "mid")
     fan = Signal.define("comp.x,comp.y", "a")
     unknown = Solver.declare_var("a")
-    balance = Solver.constraint_equality("mid", "b")
+    balance = Solver.con_eq("mid", "b")
     cost = Solver.objective("RSS(a, comp.x)")
     march = Time.integrate("b", "mid")
 

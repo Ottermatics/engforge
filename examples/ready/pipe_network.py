@@ -34,8 +34,7 @@ class Leg(Component):
     w: float = field(default=1.0)  # its flow
     dP: float = field(default=1.0)  # the header pressure across it, from the manifold
 
-    flow = Solver.declare_var("w")
-    flow.add_var_constraint(0.0, "min")
+    flow = Solver.declare_var("w", min=0.0)
     loss = Solver.con_eq("drop", "dP")
 
     @system_property
@@ -56,8 +55,7 @@ class Pump(Component):
     kf: float = field(default=0.4)
     w: float = field(default=5.0)  # its flow
 
-    delivered = Solver.declare_var("w")
-    delivered.add_var_constraint(0.0, "min")
+    delivered = Solver.declare_var("w", min=0.0)
 
     @system_property
     def head(self) -> float:
@@ -72,8 +70,7 @@ class Manifold(System):
     pump: Pump = Slot.define(Pump)
     dP: float = field(default=30.0)  # the header pressure
 
-    header = Solver.declare_var("dP")
-    header.add_var_constraint(0.0, "min")
+    header = Solver.declare_var("dP", min=0.0)
     feed = Signal.define("legs.dP", "dP")  # every leg sees the header, legs added later too
 
     continuity = Solver.con_eq("pump.w", "drawn")

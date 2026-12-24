@@ -104,12 +104,8 @@ class BothEnds(System):
     part: Square = Slot.define(Square)
     u: float = field(default=1.0)
     s = Signal.define("part.u", "u")
-    v1 = Solver.declare_var("u")
-    v1.add_var_constraint(-10.0, "min")
-    v1.add_var_constraint(10.0, "max")
-    v2 = Solver.declare_var("part.u")
-    v2.add_var_constraint(-5.0, "min")
-    v2.add_var_constraint(0.0, "max")  # only the negative root
+    v1 = Solver.declare_var("u", min=-10.0, max=10.0)
+    v2 = Solver.declare_var("part.u", min=-5.0, max=0.0)  # only the negative root
     e = Solver.con_eq("part.err", 0.0)
 
 
@@ -200,10 +196,8 @@ class Disjoint(System):
     part: Part = Slot.define(Part)
     u: float = field(default=1.0)
     s = Signal.define("part.u", "u")
-    v1 = Solver.declare_var("u")
-    v1.add_var_constraint(2.0, "min")
-    v2 = Solver.declare_var("part.u")
-    v2.add_var_constraint(0.0, "max")
+    v1 = Solver.declare_var("u", min=2.0)
+    v2 = Solver.declare_var("part.u", max=0.0)
     e = Solver.con_eq("part.err", 0.0)
 
 

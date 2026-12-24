@@ -9,6 +9,7 @@ import numpy as np
 
 from engforge import Component, Signal, Slot, System, Time, Trace, field, forge
 from engforge.problem import IllegalArgument
+from engforge.problem.graph import graph
 from engforge.properties import system_property
 
 
@@ -225,7 +226,7 @@ class TestTheConcepts(unittest.TestCase):
 
 
 class TestLimits(unittest.TestCase):
-    """Trace.rate(..., min=, max=): the limits of the integrator it declares"""
+    """Trace.rate(..., min=, max=): the sides its field is held within (`engforge.limits`)"""
 
     def test_a_rate_held_at_its_min(self):
         res = Pool(level=2.0).simulate(dt=0.5, duration=4.0, level=Trace.rate("-0.5", min=1.0))()
@@ -233,17 +234,35 @@ class TestLimits(unittest.TestCase):
         np.testing.assert_allclose(column(res, "level"), np.maximum(2.0 - 0.5 * t, 1.0), rtol=0, atol=1e-9)
 
     def test_a_rate_held_at_its_max_given_as_a_function_of_the_system(self):
-        given = Trace.rate(lambda t: 1.0, max=lambda s: s.inflow + 1.5)
+        given = Trace.rate(lambda t: 1.0, max=lambda s, p: s.inflow + 1.5)
         res = Pool(level=2.0, inflow=1.0).simulate(dt=0.25, duration=2.0, level=given)()
         t = column(res, "time")
         np.testing.assert_allclose(column(res, "level"), np.minimum(2.0 + t, 2.5), rtol=0, atol=1e-9)
 
-    def test_a_limit_is_a_number_or_a_function_and_belongs_to_a_rate(self):
-        with self.assertRaises(IllegalArgument) as cm:
-            Trace.rate("1.0", min="zero")
-        self.assertIn("min=", str(cm.exception))
+    def test_a_limit_belongs_to_a_rate(self):
         with self.assertRaises(TypeError):
             Trace.input("1.0", min=0.0)
+
+    def test_a_limit_that_names_nothing_is_refused(self):
+        for low in ("zero", "2*zero"):
+            with self.subTest(low), self.assertRaises(IllegalArgument) as refusal:
+                Pool(level=2.0).simulate(dt=0.5, duration=1.0, level=Trace.rate("-0.5", min=low))()
+            for text in ("level=", "min", "'zero'", "Pool"):
+                self.assertIn(text, str(refusal.exception))
+            self.assertFalse(graph.active)
+
+    def test_its_paths_start_from_the_system_that_runs(self):
+        """whatever part holds the field"""
+        @forge
+        class Yard(System):
+            brim: float = field(default=1.3)
+            cell = Slot.define(Cell)
+
+        try:
+            res = Yard().simulate(dt=0.25, duration=2.0, **{"cell.r": Trace.rate("1.0", max="brim")})()
+            np.testing.assert_allclose(column(res, "cell.r"), np.minimum(column(res, "time"), 1.3), rtol=0, atol=1e-9)
+        finally:
+            graph.forget(Yard)
 
 
 class TestRate(unittest.TestCase):

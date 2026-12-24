@@ -1,4 +1,4 @@
-"""`time` and `simulate` belong to every model. The state-space (A/B/C/D) mixin is the engforge-3dyn
+"""`time` and `simulate` belong to every model. The state-space (A/B/C/D) mixin is the engforge-control
 package's; the core marches and solves a state-space part through the attributes
 `engforge.binding.STATE_SPACE` names, and refuses a class that declares states without being one."""
 

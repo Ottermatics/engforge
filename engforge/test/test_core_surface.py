@@ -30,6 +30,7 @@ MODULES = {
     "expressions",
     "fields",
     "inputs",
+    "limits",
     "logging",
     "properties",
     "results",
@@ -304,7 +305,7 @@ class TestCoreSurface(unittest.TestCase):
             self.assertIs(vars(problem).get(name, value), value, name)
 
     def test_the_state_space_mixin_is_not_the_cores(self):
-        """the state-space mixin is the engforge-3dyn package's (`engforge_3dyn.DynamicsMixin`): no module
+        """the state-space mixin is the engforge-control package's (`engforge_control.DynamicsMixin`): no module
         of the core is named for it and none holds a name for it"""
         import importlib
         import sys

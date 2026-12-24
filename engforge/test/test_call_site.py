@@ -17,9 +17,8 @@ class Bowl(System):
     y: float = field(default=0.0)
     w: float = field(default=5.0)  # no declaration names it
 
-    xv = Solver.declare_var("x", tag="pick")
-    xv.add_var_constraint(-3.0, "min", tag="tight")
-    xv.add_var_constraint(4.0, "max", tag="tight")
+    xv = Solver.declare_var("x", min=-3.0, max=4.0, tag="pick")
+    tight = Solver.limit("x", max=3.5, tag="tight")
     best = Solver.objective("f", tag="pick")
 
     @system_property
@@ -65,9 +64,7 @@ class Plain(System):
     c: float = field(default=0.0)
     h: float = field(default=0.0)
 
-    av = Solver.declare_var("a")
-    av.add_var_constraint(0.0, "min")
-    av.add_var_constraint(2.5, "max")
+    av = Solver.declare_var("a", min=0.0, max=2.5)
     bal = Solver.con_eq("gap", 0.0)
     rise = Time.integrate("h", "rate")
 
@@ -132,10 +129,12 @@ class TestNamedAtTheCall(unittest.TestCase):
         self.assertAlmostEqual(b.w, 1.5, places=5)
         self.assertEqual(b.x, 0.0)  # not an unknown of this problem
 
-    def test_a_named_unknown_keeps_its_declared_bounds_whatever_their_tags(self):
+    def test_a_named_unknown_has_the_limits_it_gives(self):
         b = Bowl()
-        b.solve(vars="x", obj="far")()  # far pulls x to 10; the bound tagged "tight" is 4
+        b.solve(vars="x", obj="far")()  # far pulls x to 10; the unknown's own max is 4
         self.assertAlmostEqual(b.x, 4.0, places=6)
+        b.solve(vars="x", obj="far", tags="tight")()  # (one declared by itself: where it is asked for)
+        self.assertAlmostEqual(b.x, 3.5, places=6)
 
     def test_an_equation(self):
         b = Bowl()
