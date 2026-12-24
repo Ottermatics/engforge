@@ -6,8 +6,9 @@ gives
   what inputs are written through (each object reports its own with `internal_references`, the hook
   a component overrides to report what it has just computed);
 - `numbers`: the same with the number fields only (unknowns named by path);
-- `solver`: the declarations the selection takes, ``{"comps", "attrs", "type", "skipped",
-  "missing", "dynamic_comps"}``, the dynamics of the tree among them.
+- `solver`: what the problem has of what those objects declare (`Declared`: `declared`), by its
+  ``tags=`` (`selection.Selection`), as its plan reads it (`_Tables`), the dynamics of the tree
+  among them.
 
 The references are the graph's (`graph.ref`, `graph.locate`): one per attribute while an open
 problem holds the object, kept on it only that long. Nothing is cached on the objects otherwise."""
@@ -15,6 +16,7 @@ problem holds the object, kept on it only that long. Nothing is cached on the ob
 from typing import NamedTuple
 
 from engforge.problem.graph import WIDE, graph
+from engforge.selection import DEFAULT, KINDS, Selection, names_it
 from engforge.system_reference import Ref
 
 #: the attribute names a sub-component's records leave out
@@ -56,17 +58,18 @@ class Binding(NamedTuple):
     solver: dict
 
 
-def parts(system, empty=False):
+def parts(system, empty=False, others=None):
     """``(dotted prefix, object)`` for every object a problem on `system` answers for: what it
     reaches through its slots, and the members of its wide collections with what they hold (a
     member is part of the problem like a component a slot holds), each once under its name
     (`graph.paths`). A one-at-a-time collection's members are not walked: the collection reports
     its current member itself. With
-    `empty`, an empty slot is yielded as ``(prefix, None)``. Two objects under one name (a
+    `empty`, an empty slot is yielded as ``(prefix, None)``; `others` takes the rest of what holds
+    each (`graph.paths`). Two objects under one name (a
     collection's slot and a member with that key, or a member's slot and a member whose key holds
     a dot), or an empty slot and a member, raise IllegalArgument."""
     named = {}  # prefix -> what is there (None: an empty slot)
-    for prefix, obj in graph.walk(system, members=WIDE, empty=empty):
+    for prefix, obj in graph.walk(system, members=WIDE, empty=empty, others=others):
         other = named.setdefault(prefix, obj)
         if other is not obj:
             _two_under_one_name(named, prefix, other, obj)
@@ -100,18 +103,168 @@ def _two_under_one_name(named, prefix, first, second):
     )
 
 
-def bind(system, selection=None, *, check_dynamics=True, records=True) -> Binding:
-    """the references of a problem on `system` for the options `selection` (``combos=``): ONE
-    walk of its parts (`parts`), empty slots included. Without
-    `records` only the declarations are taken (a drawing of the problem): no component is asked
-    for its references, so nothing it computes to report them runs."""
-    from engforge.solver_utils import combo_filter
+class Declared(NamedTuple):
+    """one thing a system has that a problem asks for by name: something declared, a limit of an unknown
+    or of a state, or a part"""
 
-    kw = selection if selection is not None else {}
+    path: str  #: its name in the problem: an unknown's and a state's is its field's path, a limit's that
+    #: with ``.min`` or ``.max``, a part's its own, any other's the path of its declaration
+    kind: str  #: one of `selection.KINDS`
+    tags: tuple = ()
+    active: bool = True
+    name: str = ""  #: the path of the declaration itself (a part's: empty)
+    owner: object = None  #: the object that declares it (a part: what is there, None in an empty slot)
+    inst: object = None  #: the instance of the declaration (a procedure's: its mode)
+    limit: dict = None  #: a limit, as its declaration keeps it (``type``, ``value``)
+    of: "Declared" = None  #: the declaration a limit is written on
+
+
+_SOLVED = {"var": "unknowns", "eq": "equations", "ineq": "limits", "obj": "objectives"}
+
+
+def limits_on(one):
+    """the limits declared on `one` (`Declared`: an unknown or a state), each named by its path and its kind"""
+    for con in one.inst.class_attr.constraints:
+        yield Declared(f"{one.path}.{con['type']}", "limits", con["tags"], con["active"], one.name, one.owner, one.inst, con, one)
+
+
+def declared_by(prefix, obj):
+    """what `obj`, the object at the dotted prefix `prefix`, declares (`Declared`): its signals, what it
+    solves for and its integrators, each limit after what it is a limit of, and its procedures"""
+
+    for name, inst in (getattr(obj, "signals", None) or {}).items():
+        at = f"{prefix}{name}"
+        yield Declared(at, "signals", inst.tags, inst.is_active(), at, obj, inst)
+    for name, inst in (getattr(obj, "solvers", None) or {}).items():
+        decl, at = inst.solver, f"{prefix}{name}"
+        path = f"{prefix}{decl.var}" if decl.slvtype == "var" else at
+        one = Declared(path, _SOLVED[decl.slvtype], inst.tags, inst.is_active(), at, obj, inst)
+        yield one
+        yield from limits_on(one)
+    for name, inst in (getattr(obj, "transients", None) or {}).items():
+        at = f"{prefix}{name}"
+        one = Declared(f"{prefix}{inst.var}", "states", inst.tags, inst.is_active(), at, obj, inst)
+        yield one
+        yield from limits_on(one)
+    procedures = getattr(type(obj), "procedures_classdef", None)
+    for name, (tags, mode) in (procedures() if procedures is not None else {}).items():
+        at = f"{prefix}{name}"
+        yield Declared(at, "procedures", tags, True, at, obj, mode)
+
+
+def declared(system, under=""):
+    """everything `system` has that a problem asks for by name (`Declared`), in the order of its walk
+    (`parts`): each part, an empty slot's too, then what it declares; last each other slot or member
+    that holds one of the parts. `under`: what goes before each name (``"pump."``: a component an input
+    puts in the slot `pump`)"""
+    at, others = {}, []
+
+    def part(path, obj):
+        holder, _, name = path.rpartition(".")
+        return Declared(under + path, "parts", _part_tags(at.get(holder), name), owner=obj)
+
+    for prefix, obj in parts(system, empty=True, others=others):
+        at[prefix[:-1]] = obj
+        if prefix:
+            yield part(prefix[:-1], obj)
+        if obj is not None:
+            yield from declared_by(under + prefix, obj)
+            if getattr(obj, "_state_space", False) and obj.is_dynamic:
+                for name in obj.dynamic_state_vars:
+                    yield Declared(f"{under}{prefix}{name}", "states", owner=obj)
+    for path, obj in others:
+        yield part(path, obj)
+
+
+def _part_tags(holder, name) -> tuple:
+    """the tags of the slot `name` of the object `holder` (a member has none of its own)"""
+    return graph.schema(type(holder)).slot_tags.get(name, ()) if holder is not None else ()
+
+
+def left_out(system, selection, prefix="") -> frozenset:
+    """the parts of `system` a problem that asks for `selection` leaves out, by their names in the walk
+    (after `prefix`): those no slot or collection that is in the problem holds by a name the problem has
+    (`Selection.holds`), but for those the call names something in (`Selection.brought`)"""
+    names = graph.paths(system, members=WIDE)
+    inside, todo = {id(system)}, [system]
+    while todo:
+        holder = todo.pop()
+        at = names[id(holder)]
+        at = f"{prefix}{at}." if at else prefix
+        for name, obj in graph.held(holder, WIDE):
+            if id(obj) in inside:
+                continue
+            path, tags = f"{at}{name}", _part_tags(holder, name)
+            brought = prefix + names[id(obj)] in selection.brought and not selection.leaves(path, tags, "parts")
+            if brought or selection.holds(path, tags):
+                inside.add(id(obj))
+                todo.append(obj)
+    return frozenset(prefix + path for i, path in names.items() if i not in inside)
+
+
+def excluded(system, selection) -> dict:
+    """what an exclusion of `selection` names of what `system` has: ``{its path: the exclusion}``. A field
+    two declarations name is excluded where each of them is"""
+    if not selection.leave:
+        return {}
+    out, kept = {}, set()
+    for one in declared(system):
+        by = selection.leaves(one.path, one.tags, one.kind)
+        if by is None:
+            kept.add(one.path)
+        else:
+            out.setdefault(one.path, by)
+    return {path: by for path, by in out.items() if path not in kept}
+
+
+def slot_out(system, selection, path) -> bool:
+    """whether the slot at `path` (filled or not) is left out of a problem on `system` that asks for
+    `selection`: what an input puts there is not in the problem"""
+    names = {prefix[:-1]: obj for prefix, obj in parts(system)}
+    holder, _, name = path.rpartition(".")
+    if holder not in names:
+        return False
+    return holder in left_out(system, selection) or not selection.holds(path, _part_tags(names[holder], name))
+
+
+def unmatched(selection, there) -> tuple:
+    """the entries of `selection` that name none of `there` (`Declared`), as they were written (an exclusion
+    with its ``!``). ``default``, a kind and ``*`` are always there to ask for"""
+    known = (DEFAULT, "*", *KINDS)
+    wanted = [(e, e) for e in selection.take if e not in known]
+    wanted += [(f"!{e}", e) for e in selection.leave if e not in known]
+    if not wanted:
+        return ()
+    there = list(there)
+    return tuple(
+        written for written, e in wanted if not any(names_it(e, d.path, d.tags, d.kind) for d in there)
+    )
+
+
+def taken_limits(limits, selection, named=False) -> tuple:
+    """``(mins, maxes)``, each a number or a function of its system: of the limits declared on one unknown
+    or state (`limits`, `Declared`) those a problem has that asks for `selection`: where it has the
+    declaration a limit is written on, the limits of it that `selection` takes. With `named` (the unknown
+    is named at the call) every one whatever its tags, but those an exclusion names or that are not
+    active"""
+    takes = lambda one, tags: selection.takes(one.path, tags, one.kind, one.active)
+    lows, highs = [], []
+    for one in limits:
+        if takes(one, ()) if named else takes(one.of, one.of.tags) and takes(one, one.tags):
+            (lows if one.limit["type"] == "min" else highs).append(one.limit["value"])
+    return tuple(lows), tuple(highs)
+
+
+def bind(system, selection=None, *, check_dynamics=True, records=True) -> Binding:
+    """the references of a problem on `system` that asks for `selection` (a `selection.Selection`; None: a
+    plain call's): ONE walk of its parts (`parts`), empty slots included. A part it leaves out (`left_out`)
+    is recorded as every other. Without `records` only what is declared is taken (a drawing of the
+    problem): no component is asked for its references, so nothing it computes to report them runs."""
+    selection = selection if selection is not None else Selection()
     records = {"attributes": {}, "properties": {}, "components": {}} if records else None
     numbers = {"attributes": {}, "properties": {}, "components": {}} if records is not None else None
-    declared = _Declarations(kw, combo_filter)
-    dynamics = ({name: {} for name in DYNAMICS}, {}) if check_dynamics else None
+    out = left_out(system, selection)
+    tables = _Tables(selection)
     at = {}  # dotted key -> the object there
     for prefix, comp in parts(system, empty=True):
         key = prefix[:-1]
@@ -127,11 +280,13 @@ def bind(system, selection=None, *, check_dynamics=True, records=True) -> Bindin
         if records is not None:
             _add(records, key, comp.internal_references(recache=True, numeric_only=False))
             _add(numbers, key, comp.internal_references(recache=True, numeric_only=True))
-        declared.add(prefix, comp)
-        if dynamics is not None and getattr(comp, "_state_space", False) and comp.is_dynamic:
-            _add_dynamics(dynamics, prefix, comp)
-    solver = declared.finish(dynamics)
-    return Binding(records, numbers, solver)
+        if key in out:
+            continue
+        tables.add(prefix, comp)
+        if check_dynamics and getattr(comp, "_state_space", False) and comp.is_dynamic:
+            tables.add_dynamics(prefix, comp)
+    left = unmatched(selection, declared(system))
+    return Binding(records, numbers, {**tables.finish(), "out": out, "unmatched": left})
 
 
 def _slot_holder(at, key):
@@ -176,144 +331,113 @@ def _add(table, key, own):
         properties[f"{key}.{name}"] = ref
 
 
-class _Declarations:
-    """the declarations of the objects of a walk that the selection takes (collect_solver_refs)"""
+class _Tables:
+    """what a problem that asks for `selection` has of what each part that is in it declares, as its plan
+    reads it (`finish`):
 
-    def __init__(self, kw, check):
-        self.kw, self.check = kw, check
-        self.comps, self.attrs, self.types, self.skipped, self.missing = {}, {}, {}, {}, {}
+    - ``attrs``: the references of what it has, by table (``solver.var`` ...), each under its name;
+    - ``type``: the declarations' instances: every signal, unknown, equation, limit and objective
+      declared, whether it has it or not (one named at the call need not be asked for), and the
+      integrators it has;
+    - ``limits``: the limits of each unknown and state, by its path (`Declared`), whether it has them or
+      not (`taken_limits` says);
+    - ``procedures``: ``{name: (object, method name, mode)}`` of those it runs;
+    - ``missing``: what it has that reaches into an empty slot, with its ``on_missing`` policy;
+    - ``dynamic_comps``: the state-space parts it has."""
 
-    def add(self, key, conf):
-        """the declarations of `conf`, at the dotted prefix `key` ("" for the system)"""
-        from engforge.attr_dynamics import IntegratorInstance
-        from engforge.attributes import ATTR_BASE, AttributeInstance
-        from engforge.engforge_attributes import AttributedBaseMixin
-        from engforge.solver_utils import switched_off
-        from engforge.problem.options import IllegalArgument  # (the problem package imports this module)
+    def __init__(self, selection):
+        self.selection = selection
+        ends = ("signal.target", "signal.source", "signal.signal", "time.var", "time.rate")
+        solved = (f"solver.{end}" for end in _SOLVED)
+        self.attrs = {table: {} for table in (*solved, *ends, *DYNAMICS)}
+        self.types = {"solver": {}, "signal": {}, "time": {}}
+        self.limits, self.procedures, self.missing, self.dynamic_comps = {}, {}, {}, {}
 
-        check, check_kw = self.check, self.kw
-        attr_dict, cls_dict, skipped, missing = self.attrs, self.types, self.skipped, self.missing
-        # both tables from one list of the kinds of declaration: a kind a forgotten class made can be
-        # collected between two reads of the list (the list holds them weakly)
-        kinds = ATTR_BASE.subclasses()
-        atrs = conf.collect_inst_attributes(kinds)
-        rawattr = conf.collect_inst_attributes(kinds, handle_inst=False)
-        self.comps[key] = conf
-        for atype, aval in atrs.items():
-            ck_type = rawattr[atype]
-            if atype not in cls_dict:
-                cls_dict[atype] = {}
-            if not (isinstance(aval, dict) and aval):
-                if atype not in attr_dict or not attr_dict[atype]:
-                    attr_dict[atype] = {}
-                continue
-            for k, pre, val in ATTR_BASE.unpack_atrs(aval, atype):
-                if isinstance(val, (AttributedBaseMixin, ATTR_BASE)):
-                    continue  # a component (slots)
-                if val is None:
-                    # a declared unknown, equation, limit or objective whose own reference
-                    # resolved into an empty slot: the problem applies its on_missing policy
-                    # (k == its own kind guards against the other, unused entries of an instance)
-                    decl = pre.split(".")[-1]
-                    slv = getattr(getattr(conf, decl, None), "solver", None)
-                    kind = getattr(slv, "slvtype", None)
-                    policy = getattr(slv, "on_missing", "warn")
-                    if kind == "var" and k == "var":
-                        missing[f"{key}{slv.var}"] = policy
-                    elif kind is not None and k == kind:
-                        name = f"{key}{decl}"  # an equation, limit or objective, when selected
-                        taken = graph.takes(check_kw, type(conf), decl) if check else None
-                        if not check or check(
-                            f"{atype}.{k}", name, rawattr[atype][decl], check_kw, taken=taken
-                        ):
-                            missing[name] = policy
-                    continue
+    def add(self, prefix, comp):
+        """what `comp`, the part at the dotted prefix `prefix`, declares"""
+        for one in declared_by(prefix, comp):
+            has = self.selection.takes(one.path, one.tags, one.kind, one.active)
+            if one.of is not None:
+                self.limits.setdefault(one.of.path, []).append(one)
+            elif one.kind == "procedures":
+                if has:
+                    self.procedures[one.path] = (comp, one.path[len(prefix) :], one.inst)
+            elif one.kind == "signals":
+                self._ends("signal", one, has, typed=True)
+            elif one.kind == "states":
+                self._ends("time", one, has, typed=has)
+            else:
+                self._solved(one, has)
 
-                slv_type = None
-                pre_var = pre.split(".")[-1]
-                if hasattr(conf, pre_var):
-                    _var = getattr(conf, pre_var)
-                    if isinstance(_var, AttributeInstance):
-                        slv_type = _var
-                val_type = ck_type[pre_var]
-                var_name = slv_type.get_alias(pre) if slv_type else pre_var
-                scope_name = f"{key}{var_name}"  # the declaration's name in the problem
-                if isinstance(val_type, IntegratorInstance) and switched_off(scope_name, val_type, check_kw):
-                    continue  # (an integrator switched off is none of this problem's: a march leaves it)
-                cls_dict[atype][scope_name] = val_type
+    def _ends(self, family, one, has, typed):
+        """a signal's or an integrator's references. One with an end in an empty slot is out until the slot
+        is filled (an integrator says so, as an unknown does)"""
+        refs = one.inst.as_ref_dict()
+        if any(ref is None for ref in refs.values()):
+            if has and family == "time":
+                self.missing[one.path] = "warn"
+            return
+        if typed:
+            self.types[family][one.name] = one.inst
+        if has:
+            for end, ref in refs.items():
+                self.attrs[f"{family}.{end}"][one.name] = ref
 
-                pre = f"{atype}.{k}"
-                if pre not in attr_dict:
-                    attr_dict[pre] = {}
-                if isinstance(val, Ref) and val.allow_set:
-                    # a var skipped in this table is skipped by its target (not its bare name:
-                    # `turb.A_t` and a root `A_t` are different targets)
-                    if val.address in set(skipped.get(pre, ())):
-                        continue
-                # the combos the map tags it with (graph.takes); its name and activity per object
-                taken = graph.takes(check_kw, type(conf), pre_var) if check else None
-                if check and not check(pre, scope_name, val_type, check_kw, taken=taken):
-                    skipped.setdefault(pre, [])
-                    if isinstance(val, Ref) and val.allow_set:
-                        skipped[pre].append(val.address)
-                    else:
-                        skipped[pre].append(scope_name)
-                    continue
-                if val:
-                    if isinstance(val, Ref) and val.allow_set:
-                        # two declarers may compose to one name: the same target merges, a
-                        # different target is a naming conflict
-                        prior = attr_dict[pre].get(scope_name)
-                        if isinstance(prior, Ref) and prior.address != val.address:
-                            raise IllegalArgument(
-                                f"solver var name collision: {scope_name!r} resolves to two "
-                                f"different targets ({prior.comp}.{prior.key} and "
-                                f"{val.comp}.{val.key})"
-                            )
-                    attr_dict[pre].update({scope_name: val})
-                elif not attr_dict[pre]:
-                    attr_dict[pre] = {}
+    def _solved(self, one, has):
+        """an unknown's, an equation's, a limit's or an objective's reference. Two declarations of one field
+        are one unknown, that the problem has where it has either"""
+        # (here, not at the top: the problem package imports this module)
+        from engforge.problem.options import IllegalArgument
 
-    def finish(self, dynamics) -> dict:
-        """the tables, with the dynamics of the tree (`dynamics`: each dynamic component's states,
-        inputs, outputs and rates under its path, and the components; None: none taken)"""
-        out = {
-            "comps": self.comps,
+        kind = one.inst.solver.slvtype
+        ref = one.inst.as_ref_dict()[kind]
+        if ref is None:  # (it reaches into an empty slot)
+            if has:
+                self.missing[one.path] = getattr(one.inst.solver, "on_missing", "warn")
+            return
+        table = self.attrs[f"solver.{kind}"]
+        prior = table.get(one.path)
+        if kind == "var" and isinstance(prior, Ref) and prior.address != ref.address:
+            raise IllegalArgument(
+                f"solver var name collision: {one.path!r} resolves to two different targets "
+                f"({prior.comp}.{prior.key} and {ref.comp}.{ref.key})"
+            )
+        if one.path not in self.types["solver"] or (has and prior is None):
+            self.types["solver"][one.path] = one.inst
+        if has and prior is None:
+            table[one.path] = ref
+
+    def add_dynamics(self, prefix, comp):
+        """a state-space part's states, each with its rate, and its inputs and outputs, under its path
+        (`STATE_SPACE`)"""
+        rates = comp.dXtdt_ref
+        for name, ref in comp.Xt_ref.items():
+            if self.selection.takes(f"{prefix}{name}", (), "states"):
+                self.attrs["dynamics.state"][f"{prefix}{name}"] = ref
+                self.attrs["dynamics.rate"][f"{prefix}{name}"] = rates[name]
+        for table, refs in (("dynamics.input", comp.Ut_ref), ("dynamics.output", comp.Yt_ref)):
+            self.attrs[table].update((f"{prefix}{name}", ref) for name, ref in refs.items())
+        self.dynamic_comps[prefix[:-1]] = comp
+
+    def finish(self) -> dict:
+        """the tables. A state two integrators march, or an integrator and a state-space part, is refused:
+        it has one rate"""
+        from engforge.problem.options import IllegalArgument
+
+        by = {ref.address: (path, None) for path, ref in self.attrs["dynamics.state"].items()}
+        for name, ref in self.attrs["time.var"].items():
+            path, other = by.setdefault(ref.address, (f"{self.types['time'][name].var}", name))
+            if other != name:
+                also = f"the integrator {other}" if other is not None else "a state-space part"
+                raise IllegalArgument(
+                    f"the state {path!r} is marched by the integrator {name} and by {also}: a state has one "
+                    f"rate. Give each a tag (tag=) and ask for one of them (tags=)"
+                )
+        return {
             "attrs": self.attrs,
             "type": self.types,
-            "skipped": self.skipped,
+            "limits": self.limits,
+            "procedures": self.procedures,
             "missing": self.missing,
+            "dynamic_comps": self.dynamic_comps,
         }
-        attr_dict, skipped, check, check_kw = self.attrs, self.skipped, self.check, self.kw
-        if dynamics is None:
-            for name in DYNAMICS:
-                attr_dict[name] = {}
-            return out
-        dyn_refs, out["dynamic_comps"] = dynamics
-        if not (check or any(v for v in skipped.values())):
-            attr_dict.update(dyn_refs)  # nothing to check: every one of them
-            return out
-        for pre, refs in dyn_refs.items():
-            skipped.setdefault(pre, [])
-            attr_dict.setdefault(pre, {})
-            for var, ref in refs.items():
-                if not isinstance(ref, Ref):
-                    continue
-                if not ref.allow_set:  # a rate: no selection
-                    attr_dict[pre][var] = ref
-                    continue
-                if check and isinstance(var, str) and check(pre, var, ref.comp, check_kw):
-                    attr_dict[pre][var] = ref
-                elif check:
-                    skipped[pre].append(var)
-        return out
-
-
-def _add_dynamics(dynamics, prefix, conf):
-    """a state-space part's state, input, output and rate references, under its path (`STATE_SPACE`)"""
-    tables, comps = dynamics
-    tables["dynamics.state"].update({f"{prefix}{k}": v for k, v in conf.Xt_ref.items()})
-    tables["dynamics.input"].update({f"{prefix}{k}": v for k, v in conf.Ut_ref.items()})
-    tables["dynamics.output"].update({f"{prefix}{k}": v for k, v in conf.Yt_ref.items()})
-    tables["dynamics.rate"].update({f"{prefix}{k}": v for k, v in conf.dXtdt_ref.items()})
-    comps[prefix[:-1]] = conf

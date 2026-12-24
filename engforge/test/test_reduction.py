@@ -271,7 +271,7 @@ class TestByOnTheRecord(unittest.TestCase):
         self.assertEqual(got, max(means.values()))
 
 
-class TestTheWarmStartWrittenTheOldWay(unittest.TestCase):
+class TestAWarmStartReadOverEveryRow(unittest.TestCase):
     """the GUIDE's warm-start block with the objective over the runs' column (every row of each run)"""
 
     def run_it(self, obj):

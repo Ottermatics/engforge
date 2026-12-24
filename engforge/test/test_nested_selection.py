@@ -14,11 +14,11 @@ from engforge.properties import system_property
 EXACT_Q = 1 / (1 - 1 / math.e)  # h(1) = q (1 - 1/e) = 1
 
 
-def rig_class(q_combos):
+def rig_class(q_tags):
     @forge
     class Rig(System):
-        """the inner problem (no combos): a^2 = q. The outer problem ("fit"): choose q so the tank,
-        filled at a^2 from empty, holds h(1) = 1."""
+        """the inner problem ("default", a plain call's): a^2 = q. The outer problem ("fit"): choose q so
+        the tank, filled at a^2 from empty, holds h(1) = 1."""
 
         h: float = field(default=0.0)
         q: float = field(default=1.0)
@@ -27,16 +27,16 @@ def rig_class(q_combos):
         h_end: float = field(default=0.0)
         moved: float = field(default=0.0)  # how far the nested solve moved q
 
-        qv = Solver.declare_var("q", combos=q_combos)
-        qv.add_var_constraint(0.0, "min", combos=q_combos)
-        qv.add_var_constraint(5.0, "max", combos=q_combos)
-        hit = Solver.con_eq("miss", 0.0, combos="fit")
+        qv = Solver.declare_var("q", tag=q_tags)
+        qv.add_var_constraint(0.0, "min", tag=q_tags)
+        qv.add_var_constraint(5.0, "max", tag=q_tags)
+        hit = Solver.con_eq("miss", 0.0, tag="fit")
         hi = Time.integrate("h", "dh")
 
-        av = Solver.declare_var("a")
+        av = Solver.declare_var("a", tag="default")
         av.add_var_constraint(0.0, "min")
         av.add_var_constraint(10.0, "max")
-        bal = Solver.con_eq("res", 0.0)
+        bal = Solver.con_eq("res", 0.0, tag="default")
 
         @system_property
         def res(self) -> float:
@@ -50,7 +50,7 @@ def rig_class(q_combos):
         def miss(self) -> float:
             return self.h_end - 1.0
 
-        @Solver.procedure(combos="fit")
+        @Solver.procedure(tag="fit")
         def inner(self):
             q = self.q
             self.solve()()  # the default selection, on the same system
@@ -67,7 +67,7 @@ Shared = rig_class("fit,default")  # q is also in the default selection
 class TestNestedSelection(unittest.TestCase):
     def test_a_nested_default_solve_leaves_the_outer_unknown_alone(self):
         r = Shared()
-        with r.solve(combos="fit") as outer:
+        with r.solve(tags="fit") as outer:
             inner = r.solve()()
             self.assertEqual(set(inner["output"][0]["Xans"]), {"a"})
             self.assertEqual(r.q, 1.0)
@@ -80,7 +80,7 @@ class TestNestedSelection(unittest.TestCase):
 
     def test_a_nested_problem_that_names_the_outer_unknown_moves_it(self):
         r = Shared()
-        with r.solve(combos="fit"):
+        with r.solve(tags="fit"):
             inner = r.solve(vars="q,a", zeros="res")()  # the compositional choice
             self.assertEqual(set(inner["output"][0]["Xans"]), {"q", "a"})
 
@@ -88,7 +88,7 @@ class TestNestedSelection(unittest.TestCase):
         counts = {}
         for cls in (FitOnly, Shared):
             r = cls()
-            res = r.solve(combos="fit")()
+            res = r.solve(tags="fit")()
             out = res["output"][0]
             self.assertTrue(out["success"])
             self.assertAlmostEqual(r.q, EXACT_Q, places=5)
@@ -98,13 +98,13 @@ class TestNestedSelection(unittest.TestCase):
 
     def test_an_unrelated_problem_inside_is_not_narrowed(self):
         r, other = Shared(), Shared()
-        with r.solve(combos="fit"):
+        with r.solve(tags="fit"):
             res = other.solve()()  # another system: q there is not the outer problem's
             self.assertEqual(set(res["output"][0]["Xans"]), {"q", "a"})
 
     def test_nothing_is_left_open(self):
         r = Shared()
-        r.solve(combos="fit")()
+        r.solve(tags="fit")()
         self.assertFalse(bool(graph.active))
 
 
@@ -116,7 +116,7 @@ class TestParentProblem(unittest.TestCase):
         from engforge.test.test_verbs import Plant, Sizer
 
         p = Plant(sizer=Sizer())
-        res = p.solve(combos="outer")()
+        res = p.solve(tags="outer")()
         children = res.cases[0].children
         self.assertEqual(len(children), 1)  # the latest pass's: the answer's
         self.assertAlmostEqual(p.d, 9.0, places=5)
@@ -127,25 +127,25 @@ class TestParentProblem(unittest.TestCase):
         class Sweep(System):
             load: float = field(default=4.0)
             x: float = field(default=1.0)
-            xv = Solver.declare_var("x", combos="inner")
-            r = Solver.con_eq("resid", 0.0, combos="inner")
+            xv = Solver.declare_var("x", tag="inner")
+            r = Solver.con_eq("resid", 0.0, tag="inner")
 
             @system_property
             def resid(self) -> float:
                 return self.x**2 - self.load
 
-            @Solver.procedure(combos="outer")
+            @Solver.procedure(tag="outer")
             def size(self):
-                self.solve(combos="inner")()
+                self.solve(tags="inner")()
 
         s = Sweep()
-        res = s.eval(load=[4.0, 9.0, 16.0], combos="outer")()  # the eval puts the load back after
+        res = s.eval(load=[4.0, 9.0, 16.0], tags="outer")()  # the eval puts the load back after
         found = [[round(c.dataframe["x"].iloc[-1], 6) for c in case.children] for case in res.cases]
         self.assertEqual(found, [[2.0], [3.0], [4.0]])  # not the refresh after the revert
 
     def test_a_nested_solve_left_with_no_unknown_evaluates(self):
         r = Shared(a=0.7)
-        with r.solve(combos="fit"):
+        with r.solve(tags="fit"):
             with r.solve():  # its unknown is a: q is the outer problem's
                 before = (r.q, r.a)
                 with self.assertLogs(options.log.logger, "WARNING") as said:
@@ -153,14 +153,14 @@ class TestParentProblem(unittest.TestCase):
                 self.assertEqual(set(res["output"][0]["Xans"] or {}), set())
                 self.assertEqual(len(res.dataframe), 1)
                 self.assertEqual((r.q, r.a), before)
-        # it says so, naming who solves each (the S3 review: it evaluated silently)
+        # it says so, naming who solves each
         said = " ".join(said.output)
         self.assertIn("every unknown of this solve is solved by a problem around it", said)
         self.assertIn(f"q (the solve on {type(r).__name__})", said)
         self.assertIn(f"a (the solve on {type(r).__name__})", said)
 
     def test_a_nested_solve_left_with_no_unknown_says_so_once_to_each_solve_around_it(self):
-        # the S4 review: it said so at every evaluation of the solve around it (28 times in one)
+        # (once, not at every evaluation of the solve around it)
         runs = []
 
         @forge
@@ -169,10 +169,10 @@ class TestParentProblem(unittest.TestCase):
 
             q: float = field(default=1.0)
             a: float = field(default=0.5)
-            qv = Solver.declare_var("q", combos="fit,default")
-            av = Solver.declare_var("a", combos="fit,default")
-            r1 = Solver.con_eq("res", 0.0, combos="fit")
-            r2 = Solver.con_eq("res2", 0.0, combos="fit")
+            qv = Solver.declare_var("q", tag="fit,default")
+            av = Solver.declare_var("a", tag="fit,default")
+            r1 = Solver.con_eq("res", 0.0, tag="fit")
+            r2 = Solver.con_eq("res2", 0.0, tag="fit")
 
             @system_property
             def res(self) -> float:
@@ -182,7 +182,7 @@ class TestParentProblem(unittest.TestCase):
             def res2(self) -> float:
                 return self.q - 4.0
 
-            @Solver.procedure(combos="fit")
+            @Solver.procedure(tag="fit")
             def nested(self):
                 self.solve()()
                 runs.append(1)
@@ -191,7 +191,7 @@ class TestParentProblem(unittest.TestCase):
         for _ in range(2):  # two solves around it: once each
             runs.clear()
             with self.assertLogs(options.log.logger, "WARNING") as said:
-                out = b.solve(combos="fit")()["output"][0]
+                out = b.solve(tags="fit")()["output"][0]
             self.assertTrue(out["success"])
             self.assertGreater(len(runs), 1)
             left = [m for m in said.output if "solved by a problem around it" in m]
@@ -218,9 +218,9 @@ class Pump(Component):
     """an unknown on a component that two systems hold"""
 
     q: float = field(default=1.0)
-    qv = Solver.declare_var("q", combos="fit,default")
-    qv.add_var_constraint(0.0, "min", combos="fit,default")
-    qv.add_var_constraint(5.0, "max", combos="fit,default")
+    qv = Solver.declare_var("q", tag="fit,default")
+    qv.add_var_constraint(0.0, "min", tag="fit,default")
+    qv.add_var_constraint(5.0, "max", tag="fit,default")
 
 
 @forge
@@ -247,14 +247,14 @@ class Main(System):
 
     pump: Pump = Slot.define(Pump)
     a_seen: float = field(default=0.0)
-    hit = Solver.con_eq("miss", 0.0, combos="fit")
+    hit = Solver.con_eq("miss", 0.0, tag="fit")
     INNER = []
 
     @system_property
     def miss(self) -> float:
         return self.a_seen - 1.5
 
-    @Solver.procedure(combos="fit")
+    @Solver.procedure(tag="fit")
     def inner(self):
         side = SIDES[id(self)]
         before = self.pump.q
@@ -269,16 +269,15 @@ class MainAlias(Main):
     with x, the unknown of the outer problem"""
 
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(0.0, "min", combos="fit")
-    xv.add_var_constraint(5.0, "max", combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(0.0, "min", tag="fit")
+    xv.add_var_constraint(5.0, "max", tag="fit")
     feed = Signal.define("pump.q", "x")
 
 
 class TestUnknownsOfSharedComponents(unittest.TestCase):
-    """the S3 review: a nested problem on a system the outer problem does not hold still moved the
-    outer's unknown on a component both hold. An unknown is left to the problem around that solves
-    it, whichever system the nested problem is on."""
+    """an unknown is left to the problem around that solves it, whichever system the nested problem
+    is on: on a component both hold, too"""
 
     def test_the_inner_solve_leaves_the_outer_unknown_on_a_shared_component(self):
         pump = Pump()
@@ -286,7 +285,7 @@ class TestUnknownsOfSharedComponents(unittest.TestCase):
         SIDES[id(m)] = Side(pump=pump)
         Main.INNER.clear()
         try:
-            out = m.solve(combos="fit")()["output"][0]
+            out = m.solve(tags="fit")()["output"][0]
         finally:
             SIDES.pop(id(m), None)
         self.assertTrue(out["success"])
@@ -296,14 +295,13 @@ class TestUnknownsOfSharedComponents(unittest.TestCase):
             self.assertEqual((xans, moved), (["a"], 0.0))
 
     def test_the_inner_solve_leaves_an_unknown_the_outer_solves_through_a_signal(self):
-        # the S4 review: pump.q is merged into the outer's x; the inner solve still took pump.q,
-        # moved it, and the outer did not settle
+        # pump.q is merged into the outer's x: the inner solve leaves it alone
         pump = Pump()
         m = MainAlias(pump=pump)
         SIDES[id(m)] = Side(pump=pump)
         Main.INNER.clear()
         try:
-            out = m.solve(combos="fit")()["output"][0]
+            out = m.solve(tags="fit")()["output"][0]
         finally:
             SIDES.pop(id(m), None)
         self.assertTrue(out["success"])
@@ -327,13 +325,13 @@ class Mid(System):
     """solves pump.q = 2; its procedure solves a Bare on the same pump, which leaves q to it"""
 
     pump: Pump = Slot.define(Pump)
-    hit = Solver.con_eq("miss", 0.0, combos="fit")
+    hit = Solver.con_eq("miss", 0.0, tag="fit")
 
     @system_property
     def miss(self) -> float:
         return self.pump.q - 2.0
 
-    @Solver.procedure(combos="fit")
+    @Solver.procedure(tag="fit")
     def inner(self):
         Bare(pump=self.pump).solve()()
 
@@ -343,25 +341,25 @@ class Top(System):
     """solves k = 3; its procedure builds and solves a new Mid at each evaluation"""
 
     k: float = field(default=1.0)
-    kv = Solver.declare_var("k", combos="fit")
-    kv.add_var_constraint(0.0, "min", combos="fit")
-    kv.add_var_constraint(10.0, "max", combos="fit")
-    hit = Solver.con_eq("gap", 0.0, combos="fit")
+    kv = Solver.declare_var("k", tag="fit")
+    kv.add_var_constraint(0.0, "min", tag="fit")
+    kv.add_var_constraint(10.0, "max", tag="fit")
+    hit = Solver.con_eq("gap", 0.0, tag="fit")
 
     @system_property
     def gap(self) -> float:
         return self.k - 3.0
 
-    @Solver.procedure(combos="fit")
+    @Solver.procedure(tag="fit")
     def mid(self):
-        Mid(pump=Pump()).solve(combos="fit")()
+        Mid(pump=Pump()).solve(tags="fit")()
 
 
 class TestLeftOutSaidOnce(unittest.TestCase):
     def test_three_levels_say_it_once_for_the_outermost_problem(self):
-        # the verification round: said once per middle problem, a new one at each evaluation
+        # (once, whichever middle problem asks: a new one runs at each evaluation)
         with self.assertLogs(options.log.logger, "WARNING") as said:
-            out = Top().solve(combos="fit")()["output"][0]
+            out = Top().solve(tags="fit")()["output"][0]
         self.assertTrue(out["success"])
         lines = [s for s in said.output if "solved by a problem around it" in s]
         self.assertEqual(len(lines), 1)

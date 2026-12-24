@@ -1,12 +1,13 @@
 """What a declaration names is what a problem reads and writes, as it is now: a callable side is the
 object given, an expression calls the function registered last, a path through a slot reaches the
 object the slot holds, and nothing is kept from a build whose structure moved. A built declaration
-belongs to its class and is not written again. An unknown goes by the path the records reach its
-field by."""
+belongs to its class, is an attribute of it by its name and is not written again. An unknown goes
+by the path the records reach its field by."""
 
 import contextlib
 import functools
 import math
+import pickle
 import unittest
 from unittest import mock
 
@@ -25,8 +26,8 @@ from engforge.test.test_state_space_mixin import Decay
 
 
 def answer(system, **options) -> dict:
-    """what one solve of `system` reports (``combos="fit"`` unless options are given)"""
-    return system.solve(**(options or {"combos": "fit"}))()["output"][0]
+    """what one solve of `system` reports (``tags="fit"`` unless options are given)"""
+    return system.solve(**(options or {"tags": "fit"}))()["output"][0]
 
 
 # ---------------------------------------------------------------- a callable given as a side
@@ -69,10 +70,10 @@ class GapBox(System):
     """its one equation is a callable object and no right side: x is the object's goal"""
 
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(-100.0, "min", combos="fit")
-    xv.add_var_constraint(100.0, "max", combos="fit")
-    r = Solver.con_eq(GAP, None, combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(-100.0, "min", tag="fit")
+    xv.add_var_constraint(100.0, "max", tag="fit")
+    r = Solver.con_eq(GAP, None, tag="fit")
 
 
 @forge
@@ -89,17 +90,17 @@ class AimedBox(GapBox):
 @forge
 class MethodBox(System):
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(-100.0, "min", combos="fit")
-    xv.add_var_constraint(100.0, "max", combos="fit")
-    r = Solver.con_eq(METER.method, None, combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(-100.0, "min", tag="fit")
+    xv.add_var_constraint(100.0, "max", tag="fit")
+    r = Solver.con_eq(METER.method, None, tag="fit")
 
 
 @forge
 class UnnamedBox(System):
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", combos="fit")
-    r = Solver.con_eq(METER.unnamed, None, combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    r = Solver.con_eq(METER.unnamed, None, tag="fit")
 
 
 class TestCallableSide(unittest.TestCase):
@@ -153,8 +154,8 @@ class TestCallableSide(unittest.TestCase):
             @forge
             class Box(System):
                 x: float = field(default=1.0)
-                xv = Solver.declare_var("x", combos="fit")
-                r = Solver.con_eq(side, None, combos="fit")
+                xv = Solver.declare_var("x", tag="fit")
+                r = Solver.con_eq(side, None, tag="fit")
 
             box = Box()
             self.assertAlmostEqual(answer(box)["Xans"]["x"], goal, places=4)
@@ -172,10 +173,10 @@ class TestExpressionFunction(unittest.TestCase):
             """an equation whose one side is an expression: SCALED(x) = 6"""
 
             x: float = field(default=1.0)
-            xv = Solver.declare_var("x", combos="fit")
-            xv.add_var_constraint(-100.0, "min", combos="fit")
-            xv.add_var_constraint(100.0, "max", combos="fit")
-            r = Solver.con_eq("SCALED(x) - 6.0", None, combos="fit")
+            xv = Solver.declare_var("x", tag="fit")
+            xv.add_var_constraint(-100.0, "min", tag="fit")
+            xv.add_var_constraint(100.0, "max", tag="fit")
+            r = Solver.con_eq("SCALED(x) - 6.0", None, tag="fit")
 
         self.addCleanup(graph.forget, ScaledBox)
         self.box = ScaledBox()
@@ -225,10 +226,10 @@ class Fitted(System):
     seen: float = field(default=0.0)
     probe: Probe = Slot.define(Probe)
     look = Signal.define("seen", "probe.x")
-    pv = Solver.declare_var("probe.x", combos="fit")
-    pv.add_var_constraint(-1000.0, "min", combos="fit")
-    pv.add_var_constraint(1000.0, "max", combos="fit")
-    r = Solver.con_eq("probe.x", 3.0, combos="fit")
+    pv = Solver.declare_var("probe.x", tag="fit")
+    pv.add_var_constraint(-1000.0, "min", tag="fit")
+    pv.add_var_constraint(1000.0, "max", tag="fit")
+    r = Solver.con_eq("probe.x", 3.0, tag="fit")
 
     def elsewhere(self):
         """an eval with another probe in the slot, and the slot put back"""
@@ -295,11 +296,11 @@ class TestABuildThatMovesTheStructure(unittest.TestCase):
                 DURING.append(bench.fitted.elsewhere)
                 with mock.patch.object(compiled, "VERIFY_JIT", False):
                     with mock.patch.object(compiled, "bind", wraps=compiled.bind) as bind:
-                        answer(bench, combos="fit", **options)
+                        answer(bench, tags="fit", **options)
                         self.assertEqual(DURING, [])  # (it ran)
                         self.assertEqual(self.binds(bench, bind), 2)
                         self.assertAlmostEqual(probe.x, 3.0, places=4)
-                        answer(bench, combos="fit", **options)
+                        answer(bench, tags="fit", **options)
                         self.assertEqual(self.binds(bench, bind), 2)
 
     def test_a_check_of_the_kept_binding_is_made_against_a_tree_that_stands(self):
@@ -340,19 +341,19 @@ class Shared(System):
     b: Leaf = Slot.define(Leaf)
     c: Leaf = Slot.define(Leaf)
 
-    put_a = Signal.define("a.x", "x", combos="handed")
-    put_b = Signal.define("b.x", "x", combos="handed")
-    xv = Solver.declare_var("x", combos="handed")
-    rx = Solver.con_eq("c.gap", None, combos="handed")
+    put_a = Signal.define("a.x", "x", tag="handed")
+    put_b = Signal.define("b.x", "x", tag="handed")
+    xv = Solver.declare_var("x", tag="handed")
+    rx = Solver.con_eq("c.gap", None, tag="handed")
 
-    cv = Solver.declare_var("c.x", combos="fit,pair")
-    cv.add_var_constraint(-100.0, "min", combos="fit,pair")
-    cv.add_var_constraint(2.0, "max", combos="low")
-    rc = Solver.con_eq("c.gap", 0.0, combos="fit,pair")
+    cv = Solver.declare_var("c.x", tag="fit,pair")
+    cv.add_var_constraint(-100.0, "min", tag="fit,pair")
+    cv.add_var_constraint(2.0, "max", tag="low")
+    rc = Solver.con_eq("c.gap", 0.0, tag="fit,pair")
 
-    av = Solver.declare_var("a.x", combos="pair")
-    av.add_var_constraint(-50.0, "min", combos="pair")
-    ra = Solver.con_eq("a.gap", 0.0, combos="own")
+    av = Solver.declare_var("a.x", tag="pair")
+    av.add_var_constraint(-50.0, "min", tag="pair")
+    ra = Solver.con_eq("a.gap", 0.0, tag="own")
 
     go = Time.integrate("c.q", "c.dq")
 
@@ -370,22 +371,22 @@ class TestASlotThatSharesItsObject(unittest.TestCase):
         self.assertEqual(list(out["Xstart"]), ["b.x"])
         self.assertAlmostEqual(out["Xans"]["b.x"], 8.0, places=4)
         self.assertAlmostEqual(out["Xans"]["c.x"], 8.0, places=4)  # (by its declared name too)
-        self.assertAlmostEqual(s.solve(combos="fit")().dataframe["b.x"].iloc[-1], 8.0, places=4)
+        self.assertAlmostEqual(s.solve(tags="fit")().dataframe["b.x"].iloc[-1], 8.0, places=4)
 
     def test_its_bounds_are_the_ones_declared(self):
         s = Shared(a=self.one, b=self.two, c=self.one)
-        out = s.solve(combos="fit,low")()["output"][0]
+        out = s.solve(tags="fit,low")()["output"][0]
         self.assertLessEqual(self.one.x, 2.0 + 1e-9)  # (c.gap = 0 is at 3)
         self.assertFalse(out["success"])
 
     def test_two_names_of_one_field_are_one_unknown(self):
         s = Shared(a=self.one, b=self.two, c=self.one)
-        out = answer(s, combos="pair")
+        out = answer(s, tags="pair")
         self.assertEqual(list(out["Xstart"]), ["a.x"])
         self.assertAlmostEqual(out["Xans"]["a.x"], 3.0, places=4)
         self.assertAlmostEqual(out["Xans"]["c.x"], 3.0, places=4)
         s.c = self.two  # (two fields: two unknowns, an equation for each)
-        out = answer(s, combos="pair,own")
+        out = answer(s, tags="pair,own")
         self.assertEqual(sorted(out["Xstart"]), ["a.x", "b.x"])
         self.assertAlmostEqual(out["Xans"]["a.x"], 3.0, places=4)
         self.assertAlmostEqual(out["Xans"]["b.x"], 8.0, places=4)
@@ -430,9 +431,9 @@ class TestASlotThatSharesItsObject(unittest.TestCase):
     def test_a_point_starts_where_any_of_its_names_says(self):
         """not at the answer of the point before"""
         s = Shared(a=self.one, b=self.two, c=self.two)
-        one_quantity = dict(vars="x,a.x", zeros="c.gap", combos="handed")  # (a signal makes a.x x)
+        one_quantity = dict(vars="x,a.x", zeros="c.gap", tags="handed")  # (a signal makes a.x x)
         for given, name, options in (
-            ("b.x", "b.x", {"combos": "fit"}), ("c.x", "b.x", {"combos": "fit"}), ("a.x", "x", one_quantity),
+            ("b.x", "b.x", {"tags": "fit"}), ("c.x", "b.x", {"tags": "fit"}), ("a.x", "x", one_quantity),
         ):
             with self.subTest(given=given):
                 out = s.solve(**{given: [4.0, -4.0]}, **options)()["output"]
@@ -441,7 +442,7 @@ class TestASlotThatSharesItsObject(unittest.TestCase):
     def test_a_march_solves_it_at_its_rates(self):
         self.two.y = 1.5
         s = Shared(a=self.one, b=self.two, c=self.two)
-        options = dict(dt=0.5, duration=1.0, run_solver=True, combos="default,fit,!handed")
+        options = dict(dt=0.5, duration=1.0, run_solver=True, tags="default,fit,!handed")
         rows = s.simulate(**options)().dataframe
         for x in rows["b.x"]:
             self.assertAlmostEqual(x, 1.5, places=4)
@@ -451,7 +452,7 @@ class TestASlotThatSharesItsObject(unittest.TestCase):
         s = Shared(a=self.one, b=self.two, c=self.one)
         for held in (self.one, self.two, self.one):
             s.c, s.x = held, 1.0
-            out = answer(s, combos="handed")
+            out = answer(s, tags="handed")
             self.assertAlmostEqual(out["Xans"]["x"], held.y, places=4)
             self.assertAlmostEqual(out["Yobj"]["rx"], 1.0, places=6)
 
@@ -629,10 +630,10 @@ class Built(System):
     q: float = field(default=1.0)
     leaf: Leaf = Slot.define(Leaf)
     feed = Signal.define("b", "a")
-    av = Solver.declare_var("a", combos="fit")
-    av.add_var_constraint(-100.0, "min", combos="fit")
-    av.add_var_constraint(100.0, "max", combos="fit")
-    r = Solver.con_eq("a", 6.0, combos="fit")
+    av = Solver.declare_var("a", tag="fit")
+    av.add_var_constraint(-100.0, "min", tag="fit")
+    av.add_var_constraint(100.0, "max", tag="fit")
+    r = Solver.con_eq("a", 6.0, tag="fit")
     go = Time.integrate("q", "dq")
 
     @system_property
@@ -643,6 +644,77 @@ class Built(System):
 def declaration(name):
     """the declaration class `name` of `Built`"""
     return attrs.fields_dict(Built)[name].type
+
+
+@forge
+class Basin(System):
+    """dh/dt = q, where q solves q = need"""
+
+    h: float = field(default=0.0)
+    q: float = field(default=1.0)
+    need: float = field(default=2.0)
+    leaf = Slot.define(Leaf)
+    flow = Solver.declare_var("q")
+    drawn = Solver.con_eq("q", "need")
+    level = Time.integrate("h", "q")
+    half = Signal.define("leaf.level", "need")
+
+
+@forge
+class DeepBasin(Basin):
+    """`Basin`, and an equation of its own"""
+
+    deep = Solver.con_eq("h", 1.0, tag="deep")
+
+
+class TestWhereADeclarationIsFound(unittest.TestCase):
+    """a declaration is an attribute of the class that declares it, by its name: another process finds
+    it there"""
+
+    def test_on_the_class_that_declares_it(self):
+        for name in ("flow", "drawn", "level", "half", "leaf"):
+            with self.subTest(name):
+                made = getattr(Basin, name)
+                self.assertTrue(issubclass(made, ATTR_BASE))
+                self.assertEqual((made.__module__, made.__qualname__), (__name__, f"Basin.{name}"))
+                self.assertEqual(made.__name__, name)
+                self.assertIs(pickle.loads(pickle.dumps(made)), made)
+                self.assertIs(getattr(DeepBasin, name), made)  # (inherited)
+        self.assertEqual(DeepBasin.deep.__qualname__, "DeepBasin.deep")
+        self.assertFalse(hasattr(Basin, "deep"))
+
+
+class TestTheKeywordsOfADeclaration(unittest.TestCase):
+    """a declaration takes the keywords it names: another one is refused where it is written"""
+
+    #: a declaration of each kind made with the keywords given, and the keywords it takes
+    MADE = (
+        ("declare_var", lambda **kw: Solver.declare_var("x", **kw), "tag=, active=, on_missing="),
+        ("equality", lambda **kw: Solver.con_eq("x", 1.0, **kw), "tag=, active="),
+        ("inequality", lambda **kw: Solver.con_ineq("x", 1.0, **kw), "tag=, active="),
+        ("objective", lambda **kw: Solver.objective("x", **kw), "kind=, tag=, active="),
+        ("procedure", lambda **kw: Solver.procedure(**kw), "tag=, mode=, reads=, writes="),
+        ("add_var_constraint", lambda **kw: Solver.declare_var("x").add_var_constraint(0.0, **kw), "tag=, active="),
+        ("add_var_constraint", lambda **kw: Time.integrate("x", "v").add_var_constraint(0.0, **kw), "tag=, active="),
+        ("define", lambda **kw: Signal.define("x", "y", **kw), "mode=, tag=, active="),
+        ("integrate", lambda **kw: Time.integrate("x", "v", **kw), "mode=, tag=, active="),
+    )
+
+    def refused(self, make, given, *says):
+        with self.assertRaises(TypeError) as refusal:
+            make(**given)
+        for text in says:
+            self.assertIn(text, str(refusal.exception))
+
+    def test_another_keyword_is_refused_naming_those_it_takes(self):
+        for name, make, takes in self.MADE:
+            with self.subTest(name):
+                self.refused(make, {"limit": 1.0}, name, "limit=", takes)
+
+    def test_what_a_problem_asks_with_is_refused_naming_the_tag(self):
+        for name, make, _ in self.MADE:
+            with self.subTest(name):
+                self.refused(make, {"tags": "fit"}, name, "tags=", "tag='fit'")
 
 
 class TestABuiltDeclaration(unittest.TestCase):
@@ -691,7 +763,7 @@ class TestABuiltDeclaration(unittest.TestCase):
 
     def test_no_attribute_of_it_is_deleted(self):
         with self.unchanged(declaration("feed"), "mode"):
-            with self.refused("Built.feed", "del mode", "select one with combos="):
+            with self.refused("Built.feed", "del mode", "select one with tags="):
                 del declaration("feed").mode
         self.still_solves()
 
@@ -712,7 +784,7 @@ class TestABuiltDeclaration(unittest.TestCase):
                 held = [dict(c) for c in decl.constraints]
                 try:
                     with self.refused(f"Built.{name}", "max", f"{var!r}", "class body"):
-                        decl.add_var_constraint(2.0, "max", combos="fit")
+                        decl.add_var_constraint(2.0, "max", tag="fit")
                     self.assertEqual(decl.constraints, held)
                 finally:
                     decl.constraints[:] = held
@@ -735,6 +807,17 @@ class TestABuiltDeclaration(unittest.TestCase):
         with self.unchanged(Solver, "on_missing"):
             with self.refused("Solver.on_missing"):
                 del Solver.on_missing
+        self.still_solves()
+
+    def test_what_python_keeps_on_a_class_is_written(self):
+        # (a tool that reads a class writes there: a documentation build, its annotations)
+        for one in (Integrator, declaration("feed")):
+            with self.subTest(one=one.__name__):
+                held = vars(one).get("__annotations__")
+                one.__annotations__ = given = dict(held or {})
+                self.assertIs(vars(one)["__annotations__"], given)
+                if held is None:
+                    del one.__annotations__
         self.still_solves()
 
     def test_it_belongs_to_one_class(self):

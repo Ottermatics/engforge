@@ -825,12 +825,12 @@ class NestedSolve(System):
 
     x: float = field(default=0.0)
     y: float = field(default=0.0)
-    xv = Solver.declare_var("x", combos="inner")
-    eq = Solver.con_eq("x", 3.0, combos="inner")  # x = 3
+    xv = Solver.declare_var("x", tag="inner")
+    eq = Solver.con_eq("x", 3.0, tag="inner")  # x = 3
 
-    @Solver.procedure(combos="outer")
+    @Solver.procedure(tag="outer")
     def inner_solve(self):
-        self.solve(combos="inner")()
+        self.solve(tags="inner")()
         self.y = self.x + 1.0
 
 
@@ -959,14 +959,14 @@ class TestMapping(unittest.TestCase):
 
     def test_a_solve_a_procedure_runs_writes_nothing_of_the_procedures(self):
         with mapping() as tally:
-            NestedSolve().eval(combos="outer")()
+            NestedSolve().eval(tags="outer")()
         learned = tally.row(NestedSolve, "inner_solve")
         self.assertEqual((learned.reads, learned.writes), ({"x": 1.0}, {"y": 1.0}))  # (x: the solve's)
         self.assertEqual(tally.disagreements(), {})
 
     def test_the_engines_reads_are_no_context_and_no_read(self):
         with mapping() as tally:
-            NestedSolve().eval(combos="outer")()
+            NestedSolve().eval(tags="outer")()
         engine = {"signals", "solvers", "transients", "converged"}
         self.assertFalse(engine & {name for _, name in tally.rows})
         self.assertFalse(engine & {p for learned in tally.rows.values() for p in learned.reads})
@@ -1237,6 +1237,73 @@ class TestStatements(unittest.TestCase):
 
 
 @forge
+class Whole(System):
+    """`total` reads whatever the object holds, by name, and says so; `twice` reads it"""
+
+    a: float = field(default=1.0)
+    b: float = field(default=2.0)
+    leaf: Bud = Slot.define(Bud)
+    buds: Buds = Slot.define_iterator(Buds)
+
+    @system_property(reads="*")
+    def total(self) -> float:
+        return sum(self.__dict__[n] for n in ("a", "b")) + sum(b.x for b in self.buds.values())
+
+    @system_property
+    def twice(self) -> float:
+        return 2.0 * self.total
+
+
+@forge
+class Reader(System):
+    """x = total, where a child is given `a` and puts it back"""
+
+    a: float = field(default=1.0)
+    x: float = field(default=0.0)
+    xv = Solver.declare_var("x")
+    eq = Solver.con_eq("miss")
+
+    @system_property(reads="*")
+    def total(self) -> float:
+        return self.__dict__["a"]
+
+    @system_property
+    def miss(self) -> float:
+        return self.x - self.total
+
+
+class TestReadsAnything(unittest.TestCase):
+    """``reads="*"``: a getter says it reads anything. Nothing asks what it reads; what needs to know
+    takes it to read everything"""
+
+    def test_it_is_not_warned_of(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", MapWarning)
+            res = Whole(leaf=Bud(), buds=Buds()).eval(a=5.0)()
+        self.assertEqual(res.dataframe["twice"].iloc[-1], 14.0)
+        self.assertEqual(row_of(Whole, "total").reason, "anything")
+        self.assertIn('reads="*"', str(row_of(Whole, "total")))
+
+    def test_an_answer_that_reads_it_reads_what_a_child_put_back(self):
+        pb = Reader().solve()
+        pb.eval(a=3.0)
+        with self.assertRaises(IllegalArgument) as caught:
+            pb()
+        for part in ("the a it is given", "the equation 'eq'", 'reads="*"'):
+            self.assertIn(part, str(caught.exception))
+
+    def test_it_goes_alone_and_on_a_getter(self):
+        for reads in ("*, a", ["*", "a"], "a.*"):
+            with self.assertRaises(ValueError) as caught:
+                system_property(reads=reads)
+            self.assertIn('reads="*"', str(caught.exception))
+        for given in (dict(reads="*", writes=["a"]), dict(reads=["a"], writes="*")):
+            with self.assertRaises(ValueError) as caught:
+                Solver.procedure(**given)
+            self.assertIn("getter", str(caught.exception))
+
+
+@forge
 class Unfollowed(System):
     a: float = field(default=1.0)
 
@@ -1409,7 +1476,7 @@ class TestTheClassAlert(unittest.TestCase):
                 try:
                     cls = importlib.import_module(label).Edited
                     with open(path, "w") as f:
-                        f.write(later(EDITED))  # (the class in memory is no longer what the file holds)
+                        f.write(later(EDITED))  # (the file holds another source than the class in memory)
                     linecache.checkcache(path)
                     self.assertEqual(row_of(cls, "g").reason, "no-source")
                     with warnings.catch_warnings():

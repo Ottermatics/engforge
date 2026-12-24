@@ -159,9 +159,9 @@ class DualScope(System):
     A: float = field(default=1.0)
     N: float = field(default=1.0)
 
-    hw = Solver.declare_var("A", combos="design")
-    op = Solver.declare_var("N", combos="offdesign")
-    bal = Solver.constraint_equality("resid", 0, combos="design,offdesign")
+    hw = Solver.declare_var("A", tag="design")
+    op = Solver.declare_var("N", tag="offdesign")
+    bal = Solver.constraint_equality("resid", 0, tag="design,offdesign")
 
     @system_property
     def resid(self) -> float:
@@ -170,13 +170,13 @@ class DualScope(System):
 
 class TestChildRescope(unittest.TestCase):
     def test_nested_root_rescopes_same_system(self):
-        """a nested root=True on the same system with a different combo derives
+        """a nested root=True on the same system with a different tag derives
         its OWN scope (per-child re-scoping), and the outer scope is restored
         when it exits."""
         s = DualScope()
-        with Scope(s, {"combos": "design"}) as outer:
+        with Scope(s, {"tags": "design"}) as outer:
             self.assertEqual(set(outer.root.plan.Xref), {"A"})
-            with Scope(s, {"combos": "offdesign"}, root=True) as inner:
+            with Scope(s, {"tags": "offdesign"}, root=True) as inner:
                 self.assertTrue(inner.is_root)
                 self.assertEqual(set(inner.root.plan.Xref), {"N"})  # different unknown
             self.assertEqual(set(outer.root.plan.Xref), {"A"})  # restored

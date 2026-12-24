@@ -6,6 +6,110 @@ are recorded, transients and their axes, units, the access map, responses, the c
 audit, a diagram of the problem, and input-set files. For the concepts and a hello-world, see the [README](../README.md); for runnable walkthroughs,
 the [examples](../examples) folder; for the ideas designed but not built yet, [IDEAS.md](IDEAS.md).
 
+## The model in this guide
+
+The examples of this guide are one script: each uses what the ones before it made. They run on a heated
+room with a thermostat, and the places it can stand in.
+
+```python
+from engforge import Component, Signal, Slot, Solver, System, Time, Trace, field, forge
+from engforge.component_collections import ComponentIterator
+from engforge.properties import system_property
+
+
+@forge
+class Heater(Component):
+    size: float = field(default=1.0)  # kW
+    duty: float = field(default=0.5)  # the part of it that is on, 0 to 1
+
+    @system_property
+    def heat(self) -> float:
+        return self.size * self.duty
+
+
+@forge
+class Control(Component):
+    kp: float = field(default=0.2)  # duty per degree below the target
+
+    gain = Solver.declare_var("kp", tag="tune")
+    gain.add_var_constraint(0.0, "min")
+    gain.add_var_constraint(5.0, "max")
+
+
+@forge
+class Site(Component):
+    outside: float = field(default=0.0)  # degrees
+    days: float = field(default=1.0)  # how often it is like this
+
+
+@forge
+class Sites(ComponentIterator):
+    component_type: type = field(default=Site)
+
+
+@forge
+class Room(System):
+    """a heated room, dT/dt = (heat - loss) / mass, in hours, kW and degrees"""
+
+    heater: Heater = Slot.define(Heater)
+    control: Control = Slot.define(Control)
+    site: Site = Slot.define(Site)  # where it stands
+    sites: Sites = Slot.define_iterator(Sites, wide=True)  # where it can stand
+
+    T: float = field(default=15.0)
+    target: float = field(default=20.0)
+    wall: float = field(default=0.1)  # m of insulation
+    mass: float = field(default=0.1)  # kWh per degree
+    J: float = field(default=0.0)  # discomfort and fuel, added up over time
+
+    # with no tag, always there: the room is as warm as its heat covers
+    settle = Solver.declare_var("T")
+    balance = Solver.con_eq("heater.heat", "loss")
+    warming = Time.integrate("T", "dT")
+    counting = Time.integrate("J", "dJ")
+
+    # with a tag, there when it is asked for: the heater that holds the target, and the thermostat
+    size = Solver.declare_var("heater.size", tag="design")
+    hold = Solver.con_eq("T", "target", tag="design")
+    thermostat = Signal.define("heater.duty", "demand", tag="controlled")
+
+    @system_property
+    def loss(self) -> float:
+        return 0.0032 / self.wall * (self.T - self.site.outside)
+
+    @system_property
+    def dT(self) -> float:
+        return (self.heater.heat - self.loss) / self.mass
+
+    @system_property
+    def dJ(self) -> float:
+        return (self.T - self.target) ** 2 + 20 * self.heater.heat**2
+
+    @system_property
+    def demand(self) -> float:
+        return min(max(self.control.kp * (self.target - self.T), 0.0), 1.0)
+
+    @system_property
+    def quality(self) -> float:  # over the year: lower is better
+        return self.site.days * self.J
+
+    @system_property
+    def cost(self) -> float:  # of the wall and of the heat it loses, over the year
+        return 100 * self.wall + 30 * self.loss
+
+
+def room():
+    """a room as it is by default, and two places to stand in"""
+    sites = Sites()
+    sites.extend([Site(name="mild", outside=8.0, days=200.0), Site(name="cold", outside=-5.0, days=60.0)])
+    return Room(heater=Heater(), control=Control(), site=Site(), sites=sites)
+
+
+s = room()
+```
+
+A comment `# -> value` is what the line gives.
+
 ## The verbs
 
 Every verb is a method on a `System` and builds a problem. Nothing runs until the problem is called
@@ -13,12 +117,15 @@ or opened (and stepped in its block); calling it runs every point of its input m
 `Result`.
 
 ```python
-res = s.solve(x=[1, 2, 3])()      # build the problem and run it
-design = s.solve(combos="design") # or keep the problem ...
-design()                          # ... run it,
-s.turb.eff = 0.9
-design()                          # run it again from the system as it is now,
-design(theta=2.0)                 # and with an input changed for that run
+res = s.solve(wall=[0.10, 0.12, 0.14])()    # build the problem and run it: three walls
+res.dataframe["T"].tolist()                 # -> [15.625, 18.75, 21.875]
+
+design = s.solve(tags="design")             # or keep the problem ...
+design()                                    # ... run it,
+s.heater.duty = 0.8
+design()                                    # run it again from the system as it is now,
+design(target=22.0)                         # and with an input changed for that run
+s.heater.size                               # -> 0.6286
 ```
 
 What the system holds after a run is yours to choose when the problem is built: `revert=` says what
@@ -29,12 +136,12 @@ guess. The table gives the defaults.
 | verb | at each point | where a point starts | after the run (`revert`) |
 |---|---|---|---|
 | `eval(**inputs)` | set the inputs, run the signals and procedures, record a row. No solver. | the run's start | fields put back |
-| `solve(**inputs)` | set the inputs, solve the selected unknowns, apply the answer, record a row | the run's start; the unknowns from the last answer | **answer stays** |
+| `solve(**inputs)` | set the inputs, solve the problem's unknowns, apply the answer, record a row | the run's start; the unknowns from the last answer | **answer stays** |
 | `search(**inputs)` | as `solve`, with differential evolution over the unknowns' bounds | as `solve` | **answer stays** |
 | `simulate(dt, duration, **inputs)` | one transient per point, a row every `dt` (no `dt`: 100 equal intervals; `"adaptive"`: each step the stepper accepts) and at the end | the run's start, state and time | fields and time put back |
 
 Every verb takes: its inputs as keywords or `inputs=` (a dict of factors, or a list of dicts: the
-rows), `combos=` (the selection), `revert=`, `after=`, `on_fail=`, `settle_tol=`, `name=` and `lift=`.
+rows), `tags=` (what it asks for), `revert=`, `after=`, `on_fail=`, `settle_tol=`, `name=` and `lift=`.
 `solve` and `search` take `vars=`, `obj=`, `kind=`, `zeros=` and `config=`; `solve` takes `steady=`.
 `simulate` takes `dt`, `duration`, `max_dt=`, `integrator=`, `run_solver=` and `config=`. These names are the
 verbs' own: a field or a slot named like one of them is refused when its class is built, naming it
@@ -79,13 +186,15 @@ no option and no field or slot of the system raises `IllegalArgument`, naming it
   raised, and leaving its block later raises `IllegalArgument`.
 
 ```python
-s.solve(x=[1, 2, 3])()                          # each point's unknowns start from the last answer; the last stays
-s.solve(x=[1, 2, 3], revert=True)()             # the same rows; the system is put back
-s.eval(x=[1, 2, 3])()                           # each point from the starting state, then put back
-s.simulate(0.1, 10, revert=False)()             # keep the state and the clock ...
-s.simulate(0.1, 10, revert=False)()             # ... and continue from t = 10 to 20
-warm = s.simulate(0.1, 10)                      # or: a problem whose end another starts from
-s.simulate(0.1, 10, after=warm)()               # from warm's end state, t = 10 to 20; both put back
+s = room()
+s.solve(wall=[0.10, 0.12, 0.14])()                 # each point's unknowns start from the last answer; the last stays
+s.solve(wall=[0.10, 0.12, 0.14], revert=True)()    # the same rows; the system is put back
+s.eval(wall=[0.10, 0.12, 0.14])()                  # each point from the starting state, then put back
+s.simulate(0.1, 2, revert=False)()                 # keep the state and the clock ...
+s.simulate(0.1, 2, revert=False)()                 # ... and continue from t = 2 to 4
+warm = s.simulate(0.1, 2)                          # or: a problem whose end another starts from
+res = s.simulate(0.1, 2, after=warm)()             # warm goes from t = 4 to 6, and this one on; both put back
+res.dataframe["time"].iloc[-1]                     # -> 8.0
 ```
 
 **A problem is called, or opened and stepped in its block.**
@@ -93,7 +202,7 @@ s.simulate(0.1, 10, after=warm)()               # from warm's end state, t = 10 
 - **`pb()`** opens the problem, runs every point and closes it. It returns the `Result`, which is
   also `pb.result`. Each call is a run of its own: it starts from the system as it is then and has
   its own `Result`. Keywords are inputs that replace the ones the problem was built with, for that
-  run; the options (the selection, `revert=`, `after=`, ...) belong to the problem as it was built,
+  run; the options (`tags=`, `revert=`, `after=`, ...) belong to the problem as it was built,
   and one given at a call raises `IllegalArgument`, as does an input a row of `inputs=[...]` sets.
 - **A problem holds what it was built with.** Its inputs are checked when it is built
   (`s.eval(lod=3)` raises there when the system has no field `lod`; so does a path through a slot
@@ -114,9 +223,10 @@ s.simulate(0.1, 10, after=warm)()               # from warm's end state, t = 10 
   run of its own before the block).
 
   ```python
-  with s.eval(x=[1, 2, 3]) as p:    # eval puts back what changed
-      s.gain = 4.0                  # the three points run with this gain
-  p.result.dataframe                # three rows; s.gain is back
+  with s.eval(wall=[0.10, 0.12, 0.14]) as p:    # eval puts back what changed
+      s.heater.duty = 1.0                       # the three points run with this duty
+  p.result.dataframe["heater.duty"].tolist()    # -> [1.0, 1.0, 1.0]
+  s.heater.duty                                 # -> 0.5
   ```
 
 - **`while p.next():`** in the block steps the problem: the loop body runs at each of its steps (see
@@ -131,10 +241,12 @@ s.simulate(0.1, 10, after=warm)()               # from warm's end state, t = 10 
   solve or a search) and false for a candidate, which is put back.
 
   ```python
-  with s.search(vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])") as p:
+  s = room()
+  with s.solve(vars="control.kp", obj="SUM(runs.quality[-1])") as p:
       for i, state in p:
-          for c in s.env.conditions:                    # your Python, at every candidate
-              s.simulate(site=c, duration=10.0, dt=0.2, combos="sine_input", name="runs")()
+          for place in s.sites:               # your Python, at every candidate
+              s.simulate("adaptive", 2, site=place, tags="controlled", name="runs")()
+  s.control.kp                                # -> 0.35
   ```
 
   A problem the body runs is a result of the step: its declarations read it by its label (`name=`,
@@ -224,22 +336,61 @@ s.simulate(0.1, 10, after=warm)()               # from warm's end state, t = 10 
   its end: a candidate, a point or an output time left). Its `Result.outcome` says the same.
 - While problems are open inside one another, only the innermost runs its points.
 
-**The selection** is `combos=`, on every verb: which declarations a problem has (unknowns,
-equations, limits, objectives, signals, procedures, integrators). An entry takes what is tagged with
-it (`combos="design"`) or what is named so, by its name in the problem (`"x"`, `"comp.costA"`);
-`*` makes a pattern of either. `!x` leaves out what is tagged or named `x`, whatever else takes it,
-an untagged signal or procedure included (`combos="design,!heater"`); exclusions alone leave them
-out of the default selection (`combos="!heater"`). A declaration declared `active=False` is taken
-only where an entry names it in full (no pattern: `combos="*"` turns none on). A march integrates
-every state but one switched off (its integrator declared `active=False` and not named in full, or
-left out by an exclusion): a tag does not narrow what a march integrates.
+**Tags say what a problem has.** What a system declares (unknowns and their limits, equations,
+objectives, signals, integrated states, procedures) and the parts its slots hold may each carry a tag,
+or several (`tag="design"`, `tag="design,trim"`). One rule holds for all of them: **what has no tag is
+always there; what has one is there when the problem asks for it**, with `tags=`, on every verb.
+
+```python
+s = room()
+s.tags                    # -> {"design": ["heater.size", "hold"], "controlled": ["thermostat"], "tune": ["control.kp"]}
+
+s.solve()()                              # what has no tag: T, for the heat to cover the loss
+s.T                                      # -> 15.625
+s.solve(tags="design")()                 # and what is tagged "design": the size, for T to be the target
+s.T, s.heater.size                       # -> (20.0, 1.28)
+
+s.simulate(0.1, 2, tags="controlled")()      # a march with the thermostat
+s.simulate(0.1, 2, tags="controlled,!J")()   # ... that does not add up J
+```
+
+| an entry of `tags=` | names |
+|---|---|
+| `design` | everything with that tag |
+| `control.tune` | everything with that tag inside the part `control` |
+| `heater.size` | one thing, by its path: an unknown or a state by its field; an equation, a limit, an objective, a signal or a procedure by its name; a part by its slot |
+| `control.kp.max` | a limit of an unknown or of a state |
+| `signals` | every one of a kind: `unknowns`, `limits`, `equations`, `objectives`, `signals`, `states`, `procedures`, `parts` |
+| `control.*`, `th*` | a pattern of any of these: a `*` is any text |
+| `!entry` | leaves out what `entry` names, whatever else asks for it; a part with everything in it |
+
+- A call without `tags=` asks for `default`; `tags=""` asks for nothing (what has no tag). Exclusions
+  alone are taken from what a plain call has (`tags="!heater"`).
+- An entry that names nothing the system has, with what the call puts in its slots, raises
+  `IllegalArgument` before anything runs, with the nearest name there is.
+- A limit goes with its unknown: one with no tag is there wherever the unknown is, one with a tag where
+  it is asked for as well. Two limits of one kind that are both there both hold.
+- What is declared `active=False` is there only where an entry is its path in full (no pattern:
+  `tags="*"` turns none on).
+- A field may be declared an unknown under two tags, each with limits of its own, and a state may have
+  two rates, each with a tag; a problem that asks for both rates of one state is refused.
+- **The tag of a slot** (`heater = Slot.define(Heater, tag="winter")`) covers what the part declares: a
+  problem that does not ask for it has none of the part's unknowns, equations, signals, states and
+  procedures (its values are recorded all the same), and the part's own tags count only where the part
+  is there. An entry that names something in the part by the part's name brings it (`heater.design`,
+  `heater.*`).
+- A tag is a plain name: one with a dot, a `*` or a `!`, or that is the name of a kind, is refused where
+  it is given.
+
+A solve left with no unknown evaluates, and says so with a `ProblemWarning` that names the unknowns it
+could have asked for; `vars=""` says that it solves for nothing on purpose.
 
 **A declaration is written in the class body that declares it**, its bounds and limits
 (`add_var_constraint`) with it, and belongs to that class, under one name. Once the class is built,
 these raise `SchemaError`, naming the declaration and what to do: a write of one of its attributes, a
 bound added to it, the same declaration in the body of a second class, and a write of a setting every
-declaration inherits (`Solver.on_missing = "error"`). A variant is a declaration of its own, selected
-with `combos=`; a bound that changes is a function of the system.
+declaration inherits (`Solver.on_missing = "error"`). A variant is a declaration of its own, with a tag;
+a bound that changes is a function of the system.
 
 **A class is forged, once, before an object of it is made**, a subclass that only changes a default
 too (`Light = forge(type("Light", (Gas,), {"constant": 4124.2}))` makes one in a line). A base class
@@ -276,44 +427,73 @@ breaks a limit it is put back, like any failed point.
 **Naming the problem at the call.** `solve` and `search` take the problem by path:
 
 ```python
-s.solve(vars="control.kp,control.ki", obj="quality")()     # unknowns and an objective to minimize
-s.solve(vars="d", obj="score", kind="max")()                # ... or to maximize
-s.solve(vars="room", zeros="late_miss")()                   # an equation: late_miss = 0
-s.solve(vars="x", combos="design")()                        # the named unknown, the rest by combo
-s.solve(vars="x", obj="RSS(p1, p2, p3 + p4, cfg.y)")()      # an objective written as an expression
+s = room()
+s.solve(vars="wall", zeros="loss - 0.4")()                         # an unknown, and an equation: loss - 0.4 = 0
+s.wall                                                             # -> 0.12
+s.solve(vars="T,heater.size", zeros="balance,hold")()              # declared ones, by their names ...
+s.solve(vars="T,*.size", zeros="bal*,hold")()                      # ... or by patterns of them
+s.solve(vars="T", tags="design")()                                 # the unknown named, the rest by tag
+
+s = room()
+limits = {"wall": {"min": 0.01, "max": 1.0}}                       # an unknown with limits
+s.solve(vars=limits, obj="cost")()                                 # an objective to minimize ...
+s.solve(vars=limits, obj="-cost", kind="max")()                    # ... or to maximize
+s.wall                                                             # -> 0.12
+s.solve(vars=limits, obj="RSS(loss - 0.4, 10*(wall - 0.2))")()     # an objective written as an expression
 ```
 
 `obj=` and `zeros=` take expressions as well as paths (see "Expressions" below); names given in one
 string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two objectives).
 
-- A problem named this way has only what is named, plus what a `combos=` given with it selects.
-  The declarations a plain `solve()` selects by default are not in it, nor are the signals and
-  procedures tagged with combos: it has the untagged ones, which are in every problem, and those
-  the `combos=` given with it selects.
-- A named unknown is the one declared on that field and keeps every bound declared on it, whatever
-  their combos; a field is named by any path that reaches it (its object held by two slots: either
-  one). A field no declaration names is an unknown without bounds, or with those a dict
-  gives (`vars={"w": {"min": 0.0, "max": 2.0}}`; a declared unknown given bounds is refused). A
-  pattern names every active declared unknown whose path it matches (`vars="comp.*"`); one that
-  matches none is refused.
+- A problem named this way has no other unknown, equation, objective or limit; a `tags=` given with it
+  adds those it asks for (a named part replaces that part: `vars=` the unknowns, `obj=` the
+  objectives, `zeros=` the equations). Its signals, states and procedures are those with no tag, and
+  those the `tags=` asks for.
+- An entry of `zeros=` or `obj=` is the declared equation or objective of that name
+  (`zeros="turb.balance"`), a pattern of declared ones, or an expression. In a pattern the `*` stands
+  for a name or for the start or the end of one (`pipes.*.balance`, `*.balance`, `bal*`); a `*` between
+  two names is a product. A declared objective goes by its own kind, minimized or maximized.
+- A pattern names the active declared ones of the parts that are there, and one that matches none is
+  refused. A path in full names its one thing whatever its tags, and brings the part that has it. What
+  `tags=` leaves out (`!entry`) is not there to be named: refused.
+- A named unknown is the one declared on that field and keeps every limit declared on it, whatever
+  their tags (`tags="!x.max"` leaves one out); a field is named by any path that reaches it (its object
+  held by two slots: either one). A field no declaration names is an unknown without limits, or with
+  those a dict gives (`vars={"w": {"min": 0.0, "max": 2.0}}`; a declared unknown given limits is
+  refused).
 - Names that leave no unknown raise `IllegalArgument`, and so do names that leave nothing to solve
   it for (name an `obj=` or `zeros=`: a value of the system, a field the loop body writes, or a
   problem run at each step by its label, `obj="SUM(runs.q[-1])"`); so does a path that is not on the
-  system, and an integrated state (its steady value is solved with `steady=True`).
+  system.
 
-**A steady solve.** `solve(steady=True)` makes every state the selection has (integrated fields and
+**A steady solve.** `solve(steady=True)` makes every state the problem has (integrated fields and
 state-space states) an unknown and every rate an equation equal to 0; `steady={"x": 1.0}` holds the
 rate of the state `x` at 1.0 (an equation) and the others at 0. A key that is no state is refused,
 and so is one rate held at two values (two states of one rate). An integrated state goes by its
 field's path (`tank.h`), its equation by its rate's (`tank.dh`; a rate given as a function, by the
 function's name).
 
+**An unknown that is a state.** A field may be both. A solve without `steady=` moves it as any unknown:
+it finds the value a march starts from. A simulate marches it by its rate.
+
+```python
+s = room()
+with s.solve(vars="T", zeros="runs.T[-1] - 16") as pb:    # T now, for it to be 16 two hours on
+    pb.simulate(0.1, 2, name="runs")
+s.T                                                       # -> 16.3
+```
+
+A problem that would move it twice is refused as it opens: a steady solve, whose unknowns the states
+are already, and a simulate with `run_solver=True`. Give the declared unknown and what it is solved for a
+tag, and ask for them in the solves they are for.
+
 **How a solve is solved.** The engine chooses the method from the problem's shape — no `method=` or
 `config` needed:
 - **A square set of equations with no objective** (as many `con_eq` / `zeros=` as unknowns, no
   inequality and no finite bound) is a root-find: `scipy.optimize.root` drives the residual vector to
   zero, reaching the root where a least-squares objective stalls near it
-  (`examples/ready/spool.py` off-design, `examples/ready/fixed_point.py`).
+  (`examples/ready/spool.py` off-design, `examples/ready/fixed_point.py`). The rates of a steady solve
+  are such equations, and so are the ones a march solves at its rates (`run_solver=True`).
 - **A single-unknown smooth objective with no constraints** is solved gradient-free (Nelder-Mead),
   which reaches a flat optimum that a finite-difference gradient floors short of
   (`examples/ready/multipoint.py`). It is a *local* search from the state the solve opens from: on a
@@ -332,7 +512,10 @@ A root that does not converge falls back to the minimizer, and so does a root so
 in (warned, naming the error); the engine's refusal (`IllegalArgument`) there raises at once. A
 system with more than one root, or a local optimizer with more than one optimum, reaches the one
 nearest the state the solve opens from,
-so a warm start or a physical initial guess selects the branch. A solve with an objective succeeds
+so a warm start or a physical initial guess selects the branch. A steady solve whose rates are 0 at
+places side by side (a body nothing holds is at rest anywhere; so is a distance that is only counted)
+answers with the one nearest that state, and warns, naming the states that can move: where something
+else decides them (a mass that is conserved), the model has to say it. A solve with an objective succeeds
 where its solver converges, whatever the objective's value there; it is held to a threshold only
 where one is given (`config={"success_thresh": ...}`, or a `success_thresh` of the system's): the
 value minimized must end below it (for `kind="max"`, the objective's negative). A threshold of 0 or
@@ -342,7 +525,7 @@ warns once (`RuntimeWarning`), naming what it reads: what it reads did not chang
 (a value put back before it is read, a field the loop body does not write).
 
 **Problems nest.** A problem run while another is open (from a procedure, or in the block of a
-`with`) has its own selection and `Result`, and the outer problem resumes when it returns.
+`with`) has its own `tags=` and `Result`, and the outer problem resumes when it returns.
 - It leaves alone the unknowns the problems around it solve: an unknown on an object that an open
   problem around it holds and solves is that problem's, whatever system the inner problem is on (two
   systems may hold one component). It moves one only when it names it (`vars=`): where an unknown is
@@ -370,12 +553,14 @@ pass, a rate evaluation or the refresh after a revert:
 - the problem's children. A verb called on an open problem builds a child and attaches it:
 
   ```python
-  with s.search(vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])") as pb:
-      for c in s.env.conditions:
-          pb.simulate(site=c, duration=10.0, dt=0.2, combos="sine_input", name="runs")  # laid out, not run here
+  s = room()
+  with s.solve(vars="control.kp", obj="SUM(runs.quality[-1])") as pb:
+      for place in s.sites:                   # laid out, not run here
+          pb.simulate("adaptive", 2, site=place, tags="controlled", name="runs")
+  s.control.kp                                # -> 0.35
   ```
 
-  The block runs once and lays out; leaving it runs the search, and every candidate (and the
+  The block runs once and lays out; leaving it runs the solve, and every candidate (and the
   answer) runs each child from the state the step leaves. The objective reads the children by their
   label (`obj="SUM(runs.quality[-1])"`, see "Expressions"). A child's own `with` block runs nothing:
   it lays out the child's children (`with pb.solve(...) as fit: fit.simulate(...)`). A child's
@@ -466,16 +651,17 @@ only that part's time: the rest keeps the time the transient left it at.
 An expression writes a value a problem combines, in its definition strings:
 
 ```python
-s.solve(vars="x", obj="RSS(p1, p2, p3 + p4, cfg.y)")()      # paths of the system
+s = room()
+s.solve(vars="wall", zeros="SUM(heater.heat, 0.1) - loss")()       # paths of the system
 
-with s.search(vars="control.kp,control.ki", obj="SUM(runs.quality[-1])") as pb:
-    for c in s.env.conditions:
-        pb.simulate(site=c, duration=10.0, dt=0.2, name="runs")   # the runs labelled runs
+with s.solve(vars="heater.size", zeros="MEAN(runs.T[-1]) - 16") as pb:
+    for place in s.sites:
+        pb.simulate("adaptive", 2, site=place, name="runs")        # the runs labelled runs
 
-total = Solver.con_eq("SUM(a.w, b.w)", "pump.w")                # a declaration
+spare = Solver.con_ineq("heater.size", "MAX(loss, 0.5)")           # a declaration
 ```
 
-- **A path** (`cfg.y`) is a field or a property of the problem's system, through its slots, read as
+- **A path** (`heater.size`) is a field or a property of the problem's system, through its slots, read as
   the system is at the step. In a declaration, a path is read from the object that declares it.
 - **The record of the runs.** Every run (one call of a verb: a simulate, an eval, a solve, a search)
   made inside a problem run outermost is kept in that problem's record, a block for each point of the
@@ -654,22 +840,37 @@ fan-out over a collection, a call into an external program, or a nested problem.
 
 ```python
 @forge
+class Sizer(System):
+    load: float = field(default=4.0)
+    x: float = field(default=1.0)
+    grow = Solver.declare_var("x", tag="inner")
+    carry = Solver.con_eq("square", "load", tag="inner")
+
+    @system_property
+    def square(self) -> float:
+        return self.x**2
+
+
+@forge
 class Plant(System):
     sizer: Sizer = Slot.define(Sizer)
     d: float = field(default=2.0)
-    dv = Solver.declare_var("d", combos="outer")
-    gap_eq = Solver.con_eq("gap", 0.0, combos="outer")
+    dv = Solver.declare_var("d", tag="outer")
+    gap_eq = Solver.con_eq("gap", 0.0, tag="outer")
 
-    @Solver.procedure(combos="outer")
+    @Solver.procedure(tag="outer")
     def size(self):
         self.sizer.load = self.d
-        self.sizer.solve(combos="inner")()    # a nested problem
+        self.sizer.solve(tags="inner")()    # a nested problem
 
     @system_property
     def gap(self) -> float:
         return self.sizer.x - 3.0
 
-Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**2 = load
+
+plant = Plant(sizer=Sizer())
+plant.solve(tags="outer")()
+plant.d                                     # -> 9.0
 ```
 
 - **When it runs** is its `mode`. `mode="pre"` (the default) runs with the pre signals every time
@@ -685,8 +886,8 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
   post procedure writes in the same phase. The post phase runs once per state, so a post procedure
   or a post signal may book or count (`self.total += ...`). `mode="both"` runs in both phases.
   `mode="each"` is step code: it runs once per step of its problem (see "A problem's steps").
-- An untagged procedure runs in every problem; `@Solver.procedure(combos="design")` runs only
-  when that combo is selected.
+- A procedure with no tag runs in every problem; `@Solver.procedure(tag="design")` runs where that
+  tag is asked for.
 - The pre signals and the pre procedures run in an order their rows give (what each reads and
   writes: the access map's rows, `engforge.access`, resolved on the objects the system holds when
   its problem is built): each after every signal or procedure that writes what it reads, each once
@@ -738,7 +939,7 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
   When a solve fails, the last x it tried are checked too, so a read-ahead that shows only there is
   reported and the solve is made again repeating passes.
 - A procedure that starts a problem selecting it again is refused (`IllegalArgument`): tag it with
-  a combo the inner problem does not select.
+  a tag the inner problem does not select.
 - `update()` is an ordinary method: the engine never calls it. Tag it `@Solver.procedure` to run it
   on every evaluation.
 
@@ -747,9 +948,8 @@ Plant(sizer=Sizer()).solve(combos="outer")()  # d -> 9 when the sizer solves x**
 `Signal.define(target, source, mode="pre")` copies `source` onto `target` in the pre phase (every
 evaluation), the post phase, or both.
 
-- **Which are on.** A signal without `combos=` is part of every problem, like an untagged procedure.
-  With `combos=` it is on when one of them is selected, and in the default problem.
-  `combos="!name"` (dotted for a signal declared below: `"!sub.name"`) drops either kind; `vars=`
+- **Which are on.** One with no tag, always; one with a tag, where it is asked for, as every
+  declaration. `tags="!name"` (dotted for a signal declared below: `"!sub.name"`) drops either; `vars=`
   never adds or drops a signal.
 - **One quantity.** A pre (or both) signal from a field to a field makes the target its source
   under another name: an unknown declared on any name of it is one unknown (bounds of every name
@@ -777,7 +977,7 @@ state-space dynamics, what they hold in their own slots, and their procedures. A
 its unknown and its equation (`examples/ready/pipe_network.py`, `examples/ready/conduction_rod.py`),
 and an input named by a member's path (`legs.coarse.K`) is written to that member. A component
 reached two ways goes by its shortest path, once (breadth first, a holder's slots before its
-members), and so does an unknown declared through another one (`combos=` selects it by the declared
+members), and so does an unknown declared through another one (`tags=` names it by the declared
 path, `Xans` reports it by both); a collection's slot and a member with the same name are refused, by
 name. A path to a field of every member of a wide collection (`legs.K`) is a signal target only, not
 an input. A one-at-a-time collection (`wide=False`) brings to the row its own fields and its current
@@ -795,14 +995,16 @@ Every verb takes an input matrix. Inputs can sweep:
   remaining factors — a *partial* factorial:
 
   ```python
-  res = system.solve(**{"kp,ki": [(2, 1), (8, 4)], "x": [1, 2, 3]})()
-  len(res.cases)   # 6 — two tuned gain-sets × three x-values, NOT 12
+  s = room()
+  res = s.eval(**{"target,control.kp": [(20, 0.2), (18, 0.4)], "wall": [0.10, 0.12, 0.14]})()
+  len(res.cases)    # -> 6
   ```
 
   Subkeys may be dotted, tying a system field to a component field:
 
   ```python
-  system.eval(**{"x,comp.y": [(1, 10), (2, 20)]})()   # 2 points: (1,10) and (2,20)
+  res = s.eval(**{"T,site.outside": [(15, -5), (20, 5)]})()    # 2 points: (15, -5) and (20, 5)
+  res.dataframe["loss"].tolist()                               # -> [0.64, 0.48]
   ```
 
 - **Rows, `inputs=[{...}, {...}]`**, are crossed innermost and override on key collision.
@@ -816,19 +1018,25 @@ Calling a problem returns a `Result` (`engforge.results.Result`) — the explici
 (a problem opened with `with` has it as `p.result`):
 
 ```python
-res = system.solve(x=[1, 2, 3])()
+res = s.solve(wall=[0.10, 0.12, 0.14])()
 
 res.cases                 # list[Case], one per input point
 res.cases[0].dataframe    # just that point's rows
 res.dataframe             # the whole run, combined
 ```
 
-`Result` is also a `Mapping` over two reserved keys so the legacy shape keeps working:
+`Result` is also a `Mapping` over two reserved keys, each by input point:
 
 ```python
-res["output"][0]          # the solver output of input-point 0
-res["input_sets"][0]      # -> {'x': 1}
+res["output"][0]["success"]    # -> True
+res["input_sets"][0]           # -> {'wall': 0.1}
 ```
+
+A point's solver output says whether it converged (`success`), where the solve started and ended
+(`Xstart`, `Xans`: the unknowns by path), its objective or its residuals (`Yobj`) and every equation
+and limit it held (`Ycon`), each by the name it is declared by: `turb.balance` (left side less right),
+`stress` (a `con_ineq`), `x.min` (a limit of the unknown `x`). A limit's value is how far it is from
+being broken, negative where it is.
 
 `Result.__getitem__` is deliberately **not** column-like (`res["x"]` raises `KeyError`, because
 `output` is a legitimate variable name in real models) — reach for `res.dataframe["x"]`.
@@ -845,13 +1053,16 @@ and of each row, `row` (its place in its run); its columns the values recorded (
 while the problem runs; the expressions read the runs themselves. Segmenting is pandas':
 
 ```python
-with s.search(vars="kp", obj="MEAN(sims.quality[-1])", name="outer") as p:
+s = room()
+with s.solve(vars="heater.size", zeros="MEAN(sims.T[-1]) - 16", name="outer") as p:
     for i, state in p:
-        s.simulate(duration=2.0, dt=0.1, name="sims")()
+        for place in s.sites:
+            s.simulate("adaptive", 2, site=place, name="sims")()
 df = p.result.record
-df.xs("sims", level="label")                                       # every run labelled sims
-df.xs(3, level="outer")                                            # every run of outer's step 3
-df.groupby(level=["label", "outer", "nth", "case"]).quality.last() # each run's end value
+df.xs("sims", level="label")                                   # every run labelled sims
+df.xs(3, level="outer")                                        # every run of outer's step 3
+ends = df.groupby(level=["label", "outer", "nth", "case"])["T"].last()    # each run's end value
+ends.xs(i, level="outer").mean()                               # -> 16.0
 ```
 
 The `Result` of a run made inside another is that run's own; its `record` raises, naming the
@@ -859,8 +1070,7 @@ outermost problem's, and its `id` is None (its rows are in the outermost record,
 
 ## Transients
 
-`simulate(dt, duration, **inputs)()` marches every integrated state (but one switched off: see "The
-selection") for `duration` from the time the system reads (or from the end of `after=`), once per
+`simulate(dt, duration, **inputs)()` marches every integrated state the problem has (see "Tags") for `duration` from the time the system reads (or from the end of `after=`), once per
 point of the input matrix, and returns a `Result`: one `Case` per point whose rows are the time
 series (`res.cases[i].dataframe`; `res.dataframe` combines them). Scalar inputs set the starting
 state; lists sweep.
@@ -886,7 +1096,7 @@ naming `dt="adaptive"`. The rate hooks of a state-space part are handed `dt` (th
 duration over 100); under `"adaptive"`, the length of the step the march last accepted: at a row, the
 step that ends there; while the stepper tries a step, the step before it (0 during the first).
 
-A simulate that runs code at each output time (its selected step code, its post signals and post
+A simulate that runs code at each output time (its step code, its post signals and post
 procedures, those of a component an input puts in a slot, a child laid out on it, a loop body
 stepping it) runs that code as often as its output times come, so it is given a float `dt`. It
 raises as early as the code is known, naming `dt=` when it is given no `dt` and a float `dt` when it
@@ -920,11 +1130,12 @@ Two ways to use them, both right where they are meant:
   transients, each putting back what it did, so each starts from the warm state:
 
   ```python
-  with s.solve(vars="q", obj="(SUM(runs.h[-1]) - 1.5)**2") as p:
-      s.simulate(duration=1.0, dt=0.5, revert=False)()          # the warm start, kept: t = 1
+  s = room()
+  with s.solve(vars="heater.size", zeros="MEAN(runs.T[-1]) - 16") as p:
+      s.simulate(0.5, 1, revert=False)()          # the warm start, kept: t = 1
       while p.next():
-          for _ in range(2):
-              s.simulate(duration=0.5, dt=0.25, name="runs")()  # each from t = 1 and its state, put back
+          for place in s.sites:
+              s.simulate(0.25, 0.5, site=place, name="runs")()  # each from t = 1 and its state, put back
   ```
 
   The warm start runs once, in the block before the steps (a run there that puts back is refused:
@@ -932,8 +1143,9 @@ Two ways to use them, both right where they are meant:
 - **Chaining** (kept): a transient that keeps, then another that goes on from its end:
 
   ```python
-  s.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")()
-  s.simulate(duration=0.5, dt=0.25, revert=False, name="leg2")()   # from leg1's end: time and state go on
+  s.simulate(0.25, 0.5, revert=False, name="leg1")()
+  s.simulate(0.25, 0.5, revert=False, name="leg2")()   # from leg1's end: time and state go on
+  s.time                                               # -> 2.0
   ```
 
   in a loop body, in step code (yielded one after the other), or in the block before the steps.
@@ -950,25 +1162,25 @@ of a number property, or a function `f(sys, prob)` of the system and the open pr
 (`fill = Time.integrate("h", "dh")`, then `fill.add_var_constraint(0, kind="min")`) holds its state
 within the limit: where the state is at or past its min and its rate is negative, or at or past its
 max and its rate is positive, the rate is 0, and the march writes the state into its field within
-its limits. A limit is a number or a function of the integrator's system (`lambda s: s.floor`). A
-problem takes a limit by its combos (with `default` and `lim`) and `active` as it takes an unknown's
-bounds: `combos="default,!lim"` leaves the limits out.
+its limits. A limit is a number or a function of the integrator's system (`lambda s: s.floor`). It
+goes with its state as an unknown's does with its unknown, by its tag and `active`: `tags="!h.min"`
+leaves this one out, `tags="!limits"` every one.
 
 **Values over time (`Trace`).** A simulate takes a value over time where it takes an input value (a
 keyword, a key of `inputs=`), by a number field's name or path:
 
 ```python
-from engforge import Trace
-
-X.simulate(duration=60, throttle=Trace.input(t, vals))                  # a table: times, values
-X.simulate(duration=60, throttle=Trace.input(t, vals, step=True))       # each held until the next time
-X.simulate(duration=60, throttle=Trace.input(lambda t: 0.5 + 0.1 * t))  # a function of the clock
-X.simulate(duration=60, throttle=Trace.input("0.5 + 0.1*time"))         # an expression
-X.simulate(duration=60, throttle=Trace.input("0.2*pump.flow + 0.1*time"))      # ... reading the system
-X.simulate(duration=60, throttle=Trace.input(lambda t, s: 0.2 * s.pump.flow))  # a function of (t, system)
-X.simulate(duration=60, level=Trace.rate("pump.flow - 0.1*level"))      # the field marches by this rate
-X.simulate(duration=60, level=Trace.rate("pump.flow", min=0, max=2))     # ... held within its limits
-X.simulate(duration=60, throttle=[Trace.input(t, a), Trace.input(t, b)])  # two profiles: two points
+s = room()
+t, night = [0, 1, 2], [20, 16, 20]                                           # hours, degrees
+s.simulate(0.1, 2, target=Trace.input(t, night))()                           # a table: times, values
+s.simulate(0.1, 2, target=Trace.input(t, night, step=True))()                # each held until the next time
+s.simulate(0.1, 2, target=Trace.input(lambda t: 20 - 2 * t))()               # a function of the clock
+s.simulate(0.1, 2, target=Trace.input("20 - 2*time"))()                      # an expression
+s.simulate(0.1, 2, target=Trace.input("T + 1 - 0.1*time"))()                 # ... reading the system
+s.simulate(0.1, 2, target=Trace.input(lambda t, s: s.T + 1 - 0.1 * t))()     # a function of (t, system)
+s.simulate(0.1, 2, target=Trace.rate("0.5*loss"))()                          # the field marches by this rate
+s.simulate(0.1, 2, target=Trace.rate("1.0", min=0, max=21))()                # ... held within its limits
+s.simulate(0.1, 2, target=[Trace.input(t, night), Trace.input(t, [18, 18, 18])])()    # two profiles: two points
 ```
 
 The times are the march's clock (with `after=p` it goes on from `p`'s end). A table is interpolated
@@ -1015,9 +1227,11 @@ mismatch is a `SchemaError` naming both ends and their units; nothing converts (
 is a mismatch). A value with no unit declared is never checked.
 
 ```python
-x: float = field(default=0.0, units="m")
-v: float = field(default=0.0, units="m/s")
-move = Time.integrate("x", "v")            # checked: [m] = [m/s]·[s]
+@forge
+class Cart(System):
+    x: float = field(default=0.0, units="m")
+    v: float = field(default=1.0, units="m/s")
+    move = Time.integrate("x", "v")            # checked: [m] = [m/s]·[s]
 ```
 
 `result.units` maps each recorded column to the unit declared on it, and `result.dataframe` carries
@@ -1055,16 +1269,28 @@ source: `reads=` on a getter, `reads=` and `writes=` on a procedure (with one of
 rule must follow the source for the other):
 
 ```python
-@system_property(reads=["a", "comp.x"])     # a getter the rule cannot follow
-def odd(self) -> float: ...
+@forge
+class Odd(System):
+    a: float = field(default=1.0)
+    b: float = field(default=0.0)
 
-@Solver.procedure(reads=["a"], writes=["b"])
-def stash(self): ...
+    @system_property(reads=["a"])              # a getter the rule cannot follow
+    def odd(self) -> float:
+        return 2 * getattr(self, "a")
+
+    @Solver.procedure(reads=["a"], writes=["b"])
+    def stash(self):
+        setattr(self, "b", getattr(self, "a"))
 ```
 
 A stated path that names nothing, or a stated write of a property, is refused when a problem
 starts; a path may fan out over a collection's members, and `reads=["time"]` states a read of the
 clock.
+
+`reads="*"` on a getter says that it reads anything (a table, a mesh, whatever the object holds).
+Nothing warns of it then. What needs to know what it reads takes it to be everything: the pass that
+runs it keeps its declared order, an answer that reads it reads every input a child put back, and
+cached, its value is computed again after any write, on any object.
 
 A property class with a `__get__` of its own (a subclass of `system_property` that scales or looks up
 what its getter returns) states what that reads of the object besides its getter's reads, as paths
@@ -1144,8 +1370,8 @@ getter that writes behaves the same with the audit on. Off, a hit costs what it 
 writes it as JSON to `path` when given. It is read from the declarations: nothing runs.
 
 ```python
-spool.xdsm("design.json", combos="design")      # the solver drives turb.A_t, turb.S_t
-spool.xdsm("offdesign.json", combos="offdesign")  # the same model, driving comp.N, comp.W
+s.xdsm("settled.json")                    # the solver drives T
+s.xdsm("design.json", tags="design")      # the same model, driving T and heater.size
 ```
 
 An objective makes the driver an optimizer, equations alone a solver; a list among the inputs draws
@@ -1187,7 +1413,8 @@ engine's part, in the order it is paid:
   A value that reads the clock is computed again at another time. A write to anything else keeps
   it, inside a problem or not, and a hit costs about what a plain getter's read does. A getter
   whose row the rule cannot follow cannot be cached: its first read raises a `TypeError` that
-  names the line and asks for `reads=` (a statement may fan over a collection: `reads=["legs.dP"]`).
+  names the line and asks for `reads=` (a statement may fan over a collection: `reads=["legs.dP"]`;
+  with `reads="*"` the value is kept until anything at all is written).
   A list or an array changed in place is no write, and a value kept on an object or a module
   outside its fields is not followed. Any other getter is computed at every read.
 

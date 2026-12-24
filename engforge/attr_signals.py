@@ -6,7 +6,8 @@
 
 
 import uuid
-from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.attributes import ATTR_BASE, AttributeInstance, takes_keywords
+from engforge.selection import own_tags
 
 VALID_MODES = ["pre", "post", "both"]
 
@@ -70,21 +71,17 @@ class Signal(ATTR_BASE):
     config_cls: "System"
     attr_prefix = "SIGNAL"
     instance_class = SignalInstance
-    #: defined with combos=: on when one of them is selected, and in the default problem ("default"
-    #: and "signals" are always among a signal's combos). Untagged: part of every problem
-    tagged = False
 
     @classmethod
-    def define(cls, target: str, source: str, mode="pre", **kw):
-        """taking a component or system class as possible input valid input is later validated as an instance of that class or subclass
+    @takes_keywords
+    def define(cls, target: str, source: str, *, mode="pre", tag=None, active=True):
+        """a signal: `target` (a field, or several: ``"comp.W,turb.W"``) is set from `source` (a field or a
+        property) in each pass
 
-        Without ``combos=`` the signal is part of every problem, like an untagged procedure; with
-        ``combos=`` it is on when one of them is selected, and in the default problem."""
+        :param mode: ``pre``, before anything is read; ``post``, after the answer; ``both``
+        :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
+            problem"""
         assert mode in VALID_MODES, f"invalid mode: {mode}"
-
-        active = kw.get("active", True)
-        combo_dflt = "default,signals"
-        combos = kw.get("combos", None)
 
         # Create A New Signals Class
         new_name = f"Signal_{mode}_{source}_to_{target}".replace(" ", "")
@@ -96,8 +93,7 @@ class Signal(ATTR_BASE):
             target=target,
             source=source,
             active=active,
-            tagged=combos is not None,
-            combos=cls.process_combos(combos, combo_dflt, combo_dflt),
+            tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         new_sig = cls._setup_cls(new_name, new_dict)

@@ -34,6 +34,7 @@ MODULES = {
     "properties",
     "results",
     "run_config",
+    "selection",
     "solveable",
     "solver",
     "solver_utils",
@@ -55,8 +56,8 @@ PROBLEM_MODULES = {
 #: the modules of the problem package: what must be in none of the engine's is in none of them
 PACKAGE = (options, compiled, settle, kernel, scope, drivers, problem)
 
-#: the repeat scope (``while p.next():``): the methods of a problem's that became functions of the problem,
-#: and the loop's own names
+#: the repeat scope (``while p.next():``): its functions of the problem (no method of `Problem`), and the
+#: loop's own names
 STEPPING_METHODS = ("_next", "_check_opener", "_left_open", "_put_back_refused", "_run_stepped", "_refuse_before_the_steps")
 STEPPING_NAMES = (
     "Step", "_Next", "_Stepping", "_not_innermost", "_with_frame", "_running", "_left_open_around", "_paused_at_step",
@@ -64,7 +65,7 @@ STEPPING_NAMES = (
 )
 
 #: what a problem checks of its children, its expressions, `dt`, transients and the inputs a reverting child
-#: put back: the methods that became functions of the problem, and the helpers
+#: put back: functions of the problem (no method of `Problem`), and the helpers
 CHECKS_METHODS = (
     "_check_expressions", "_check_children", "_check_dt", "_prepare_watch", "_watch", "_check_transient",
     "_transient_message", "_transient_term", "_check_kept_names", "_system_terms", "_term_reading", "_trap_message",
@@ -143,7 +144,7 @@ class TestCoreSurface(unittest.TestCase):
                 pass
 
         s = Pushed(leaf=Leaf())
-        s.log_level = 20  # (a solve point wrote "." at this level and above)
+        s.log_level = 20
         out = Writes()
         with contextlib.redirect_stdout(out):
             s.solve()()
@@ -162,7 +163,7 @@ class TestCoreSurface(unittest.TestCase):
         for problem in (
             Pushed(leaf=Leaf()).solve(),
             TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0)).simulate(dt=0.1, duration=0.5),
-            Plant(sizer=Sizer()).solve(combos="outer"),
+            Plant(sizer=Sizer()).solve(tags="outer"),
         ):
             with problem as pb:
                 runs.append(pb._open)
@@ -337,8 +338,8 @@ class TestCoreSurface(unittest.TestCase):
         self.assertFalse(hasattr(Scope, "cls_is_active"))
 
     def test_a_run_knows_its_verb_and_a_scope_takes_no_label_or_row_option(self):
-        """a problem's run knows its problem's verb (what a level name said); a scope takes no
-        level name and records no row as it closes (`level_name=`, `save_on_exit=`: refused)"""
+        """a problem's run knows its problem's verb; a scope takes no level name and records no row as
+        it closes (`level_name=`, `save_on_exit=`: refused)"""
         from engforge.problem import IllegalArgument, Scope
         from engforge.test.test_evaluate import Leaf, Pushed
 
@@ -354,8 +355,7 @@ class TestCoreSurface(unittest.TestCase):
 
     def test_a_runs_options_are_named_once_and_their_defaults_are_the_scopes(self):
         """the options a run takes are names (`options.RUN_OPTIONS`): what a run reads when one is not
-        given is `Scope`'s (a second table of defaults said success_thresh was 10 where a run read
-        1e6); a block takes none of them but how it closes"""
+        given is `Scope`'s, the one table of defaults; a block takes none of them but how it closes"""
         from engforge.problem import Scope
         from engforge.test.test_evaluate import Leaf, Pushed
 
@@ -367,7 +367,7 @@ class TestCoreSurface(unittest.TestCase):
             self.assertEqual(run.success_thresh, Scope.success_thresh)
 
     def test_no_view_nothing_reads(self):
-        """a run's and a plan's views are read by the engine: those nothing read went"""
+        """every view of a run and of a plan is one the engine reads"""
         from engforge.problem import Scope
         from engforge.problem.compiled import Plan
 
@@ -434,7 +434,7 @@ class TestCoreSurface(unittest.TestCase):
         with Scope(p, {}, root=True):
             graph.ref(p, "d")  # (a problem holds it: its reference is kept, by the graph)
             self.assertNotIn("_problem_refs", vars(p))
-        p.solve(combos="outer")()
+        p.solve(tags="outer")()
         self.assertNotIn("_problem_input_names", vars(Plant))
 
     def test_the_settle_is_governed_by_these_constants(self):
@@ -500,7 +500,7 @@ class TestCoreSurface(unittest.TestCase):
         self.assertNotIn("tally", inspect.signature(ProblemGraph.access_rows).parameters)
 
     def test_a_verb_takes_these_options(self):
-        every = {"inputs", "combos", "revert", "after", "on_fail", "settle_tol", "name", "lift"}
+        every = {"inputs", "tags", "revert", "after", "on_fail", "settle_tol", "name", "lift"}
         solves = {"vars", "obj", "kind", "zeros", "config"}
         self.assertEqual(set(options.VERB_OPTIONS["eval"]), every)
         self.assertEqual(set(options.VERB_OPTIONS["solve"]), every | solves | {"steady"})

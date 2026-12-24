@@ -34,10 +34,14 @@ log = PropertyLog()
 
 _basic_valild_types = (int, str, float)  # check for return_type
 
+#: a getter's ``reads="*"``: it reads anything
+ANYTHING = ("*",)
 
-def _as_paths(value):
+
+def _as_paths(value, anything=False):
     """stated reads or writes (``reads=``, ``writes=``) as a tuple of paths: a comma string or an
-    iterable of strings; None when nothing is stated"""
+    iterable of strings; None when nothing is stated. `anything`: ``"*"`` alone may stand for every
+    path (`ANYTHING`: a getter's reads)"""
     if value is None:
         return None
     given_as_text = isinstance(value, str)
@@ -50,7 +54,13 @@ def _as_paths(value):
             out.append(item.strip())
         elif not given_as_text:  # (a comma string may end in a comma; a listed path is meant)
             raise ValueError(f"reads= and writes= take paths: {item!r} names nothing")
-    return tuple(out)
+    out = tuple(out)
+    if any("*" in path for path in out) and not (anything and out == ANYTHING):
+        raise ValueError(
+            f'reads= and writes= take paths, got {value!r}: "*" is no pattern in them. reads="*", alone and '
+            f"on a getter (@system_property), says that it reads anything"
+        )
+    return out
 
 
 def _units(value):
@@ -229,12 +239,14 @@ class system_property(engforge_prop):
       system): kept until something it reads is written: a field its row reads, the slot it reads
       a component through, or what a property it reads reads (`engforge.access`); a value that
       reads the clock is computed again at another time. A getter whose row the map cannot follow
-      cannot be cached: its first read raises and asks for ``reads=``.
+      cannot be cached: its first read raises and asks for ``reads=``. One that reads anything
+      (``reads="*"``) is kept until anything is written, on any object.
     - ``save=True`` (default): recorded in every row, so its return annotation is int, float or
       str. ``save=False``: any value, kept out of rows (a property of the class all the same:
       `properties_of`).
     - ``units=``: the unit of the value; ``reads=``: the paths the getter reads, stated: its row
-      (`engforge.access`); ``label=`` and ``desc=``: its label and description.
+      (`engforge.access`), or ``"*"``: it reads anything; ``label=`` and ``desc=``: its label and
+      description.
 
     The keywords are given by name: ``@system_property(cache=True)``."""
 
@@ -264,7 +276,7 @@ class system_property(engforge_prop):
         """the decorator, bare (``@system_property``) or with its keywords
         (``@system_property(cache=True, units="Pa")``)."""
         self.units = _units(units)
-        self.reads = _as_paths(reads)
+        self.reads = _as_paths(reads, anything=True)
         self.cache = bool(cache)
         self.save = bool(save)
         self.fget = None
@@ -341,6 +353,8 @@ class system_property(engforge_prop):
         _followed(self, obj)
         graph = _the_graph or _graph()
         u = graph.uid(obj)
+        if self.reads == ANYTHING:
+            return self._kept_until_a_write(obj, graph, u)
         reads = kept_reads(obj, self.gname, u)
         if isinstance(reads, Refusal):
             raise TypeError(
@@ -350,6 +364,19 @@ class system_property(engforge_prop):
         val = self.fget(obj)
         time = graph.time(obj) if reads_clock(type(obj), self.gname) else None
         graph.keep(u, self.gname, val, time, reads)
+        return val
+
+    def _kept_until_a_write(self, obj, graph, u):
+        """the value of a getter that reads anything: kept while nothing is written on any object, what
+        each object holds stands and so does the clock"""
+        kept, key = graph._kept.get(u), (self.gname, "*")
+        entry = kept.get(key) if kept is not None else None
+        if entry is not None and entry[1] == (graph.stamp, graph.structure, graph.time(obj)):
+            if _audit_hit is not None:
+                _audit_hit(self, obj, entry[0])
+            return entry[0]
+        val = self.fget(obj)
+        graph._kept.setdefault(u, {})[key] = (val, (graph.stamp, graph.structure, graph.time(obj)))
         return val
 
     def __set__(self, obj, value):

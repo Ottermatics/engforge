@@ -1,4 +1,5 @@
-"""What a problem checks: the names its expressions read of its children and of the problems its loop
+"""What a problem checks: that what its ``tags=`` ask for is there (`_check_tags`), the names its
+expressions read of its children and of the problems its loop
 body runs (`_check_expressions`, `_check_children`, `_check_read_by`), the spacing of its output times
 (`_check_dt`), a value over time a child marched (`_check_transient`), what kept problems of one name
 changed (`_check_kept_names`), and what a reverting child put back that its answer reads (`_prepare_watch`,
@@ -11,43 +12,113 @@ import re
 import attrs
 
 from engforge import configuration
+from engforge.binding import declared, declared_by, excluded, left_out, parts, slot_out, unmatched
 from engforge.expressions import split_top
-from engforge.problem import compiled
 from engforge.problem.compiled import (
-    _is_value_of, _names_nothing, _read_option, _step_code_term, arrangement_map,
+    _declared_named, _is_value_of, _names_nothing, _read_option, _step_code_term, arrangement_map,
 )
 from engforge.problem.graph import graph
-from engforge.problem.options import IllegalArgument
+from engforge.problem.options import asked, IllegalArgument
 from engforge.results import RECORD_KEYS
-from engforge.solver_utils import str_list_f
+from engforge.selection import matcher, names, nearest
 from engforge.system_reference import Ref
 
 
+def _components_given(system, matrices, rows=()) -> list:
+    """``(path, component)`` of each component the input matrices `matrices` and the rows of inputs `rows`
+    put in, each once, by the path of its input"""
+    from engforge.inputs import is_group_key, split_group_key
+
+    given = [pair for row in rows for pair in row.items()]
+    for inputs in matrices:
+        for key, values in system.parse_run_kwargs(**inputs).items():
+            if is_group_key(key):
+                given += [pair for row in values for pair in zip(split_group_key(key), row)]
+            else:
+                given += [(key, value) for value in values]
+    found = {(key, id(v)): (key, v) for key, v in given if isinstance(v, configuration.Configuration)}
+    return list(found.values())
+
+
+def _check_tags(run, matrices=(), rows=()):
+    """each entry of the ``tags=`` of a run as it opens names something: of what its system declares and
+    holds, or of a component its inputs put in (`_components_given`). One that names nothing is refused
+    before anything runs"""
+    left = run.plan._sys_refs["unmatched"]
+    if left:
+        _refuse_unmatched(run.system, run.selection, left, _components_given(run.system, matrices, rows))
+
+
+def _refuse_unmatched(system, selection, left, given=()):
+    """refuse the first of the entries `left` of `selection` that names nothing of the components `given`
+    either (``(path, component)``), with the nearest there is and the tags there are"""
+    brought = [d for path, comp in given for d in declared(comp, under=f"{path}.")]
+    if brought:
+        still = unmatched(selection, brought)
+        left = [entry for entry in left if entry in still]
+    if not left:
+        return
+    there = [*declared(system), *brought]
+    entry = left[0].lstrip("!")
+    tags = sorted({tag for d in there for tag in d.tags})
+    says = f"tags={str(selection)!r}: {left[0]!r} names nothing {type(system).__name__} has"
+    by_field = next((d.path for d in there if d.name == entry), None)
+    near = nearest(entry, [*tags, *(d.path for d in there)])
+    if by_field is not None:  # (the name of an unknown's or a state's declaration)
+        says += f": {entry} declares {by_field!r}, and is asked for by that path"
+    elif near is not None:
+        says += f": did you mean {near!r}?"
+    raise IllegalArgument(f"{says} (its tags: {', '.join(tags) or 'none'}; what has no tag needs no asking)")
+
+
 def _check_expressions(problem):
-    """obj= and zeros= as the problem is built: each is read (its grammar, its functions) and
-    each path of the system it names is located. A name that is no value of the system names a
+    """obj= and zeros= as the problem is built: an entry names what the system declares
+    (`compiled._declared_named`), or is an expression: read (its grammar, its functions), each path
+    of the system it names located. A name that is no value of the system names a
     child, and a path through a component to its step code (``inner.runs.y``) names the
     problems that step code gives: checked when the points start (a block attaches its
     children after the build)."""
     system = problem.system
+    left = excluded(system, asked(problem._given))
     for option in ("obj", "zeros"):
-        given = problem._given.get(option)
-        if isinstance(given, str):
-            given = split_top(given)
-        for text in given if isinstance(given, (list, tuple)) else ():
-            if not (isinstance(text, str) and text.strip()):
-                continue  # (refused by name when the problem opens)
-            expr = _read_option(option, text.strip())
+        for text in _entries(problem, option):
+            if "*" in text and _declared_named(system, option, text, left) is not None:
+                continue
+            expr = _read_option(option, text)
             for path in expr.paths:
                 head, _, rest = path.partition(".")
                 if _is_value_of(system, head):
                     try:
-                        graph.locate(system, path)
+                        ref = graph.locate(system, path)
+                        if ref is not None and ref.key in graph.schema(type(ref.comp)).slots:
+                            raise IllegalArgument(
+                                f"{option}={text!r}: {path} is a component, not a value: name a value of "
+                                f"it ({path}.<value>)"
+                            )
                     except KeyError as error:
-                        if _step_code_term(system, path) is None:
+                        if _step_code_term(system, path) is None and _declared_named(system, option, text, left) is None:
                             raise IllegalArgument(f"{option}={text!r}: {path}: {error}") from None
-                elif not rest:
-                    raise IllegalArgument(_names_nothing(option, text.strip(), head, system))
+                elif not rest and _declared_named(system, option, text, left) is None:
+                    raise IllegalArgument(_names_nothing(option, text, head, system))
+
+
+def _entries(problem, option) -> list:
+    """the entries given to `option` (obj=, zeros=), each a text (what is none is refused by name when the
+    problem opens)"""
+    given = problem._given.get(option)
+    given = split_top(given) if isinstance(given, str) else given
+    given = given if isinstance(given, (list, tuple)) else ()
+    return [text.strip() for text in given if isinstance(text, str) and text.strip()]
+
+
+def _expressions(problem, option) -> list:
+    """the expressions among the entries of `option` (obj=, zeros=), read"""
+    if option not in ("obj", "zeros"):
+        return []
+    left = excluded(problem.system, asked(problem._given))
+    texts = [t for t in _entries(problem, option) if _declared_named(problem.system, option, t, left) is None]
+    return [_read_option(option, text) for text in texts]
+
 
 def _check_children(problem, root):
     """the labels the problem's expressions read (`root.plan._child_terms`) are of runs made at its
@@ -71,7 +142,7 @@ def _check_children(problem, root):
     steps = set(root.plan._each_procedures) | {n for c in laid for n in _each_names(c.system)}
     for name, uses in terms.items():
         option, text, column = uses[0]
-        matches = compiled._named(name)
+        matches = matcher(name)
         found = [c for c in laid if matches(c.name)]
         if not found and not any(matches(n) for n in steps):
             if root._stepping is not None or steps:
@@ -111,7 +182,7 @@ def _check_children(problem, root):
                 except KeyError as error:
                     if any(value.startswith(k + ".") for k in given):
                         continue  # through a component the child puts in: read once it ran
-                    if rest and any(compiled._named(head)(n) for n in inner):
+                    if rest and any(matcher(head)(n) for n in inner):
                         keys = _bracket(None, [f"{child.name}=-1"] if _several_steps(child) else [])
                         raise IllegalArgument(
                             f"{option}={text!r}: {name}.{value}: the {child.verb} {child.name} records no "
@@ -183,7 +254,7 @@ def _code_at_output_times(problem, root=None, stepped=False, inputs=None) -> lis
     else:
         found = _planned_code(root.plan, _replaced(problem, inputs) if inputs is not None else ())
         if inputs is not None:
-            _given_code(problem, inputs, root._slv_kw, found)
+            _given_code(problem, inputs, root.selection, found)
     steps, posted, post = (sorted(names.values()) for names in found)
     what = []
     if steps:
@@ -200,57 +271,37 @@ def _code_at_output_times(problem, root=None, stepped=False, inputs=None) -> lis
 
 
 def _selected_code(problem) -> tuple:
-    """``(step code, post signals, post procedures)``, each ``{path: name}``: what a problem's
-    selection takes before the problem opens, of its system as it is but for the parts the inputs it
-    is built with replace (`_replaced`), and of the components those inputs put in (`_given_code`).
-    Names given as any iterable but a str, a list, a tuple or a mapping (a generator, an array, dict
-    keys) are read as a list once, as `Scope.establish_system` reads them, and kept for the run"""
-    from collections.abc import Mapping
-
-    from engforge.problem.options import NAME_OPTIONS, get_extra_kws, slv_dflt_options
-
-    for name in NAME_OPTIONS:
-        given = problem._given.get(name)
-        if given is not None and not isinstance(given, (str, list, tuple, Mapping)) and hasattr(given, "__iter__"):
-            problem._given[name] = list(given)
-    kw = get_extra_kws(dict(problem._given), slv_dflt_options)
+    """``(step code, post signals, post procedures)``, each ``{path: name}``: what a problem asks for
+    before it opens, of its system as it is but for the parts the inputs it is built with replace
+    (`_replaced`), and of the components those inputs put in (`_given_code`)"""
+    selection = asked(problem._given)
     inputs = problem._inputs_of(problem._given)
-    found = _code_of(problem.system, "", kw, _replaced(problem, inputs))
-    _given_code(problem, inputs, kw, found)
+    found = _code_of(problem.system, "", selection, _replaced(problem, inputs))
+    _given_code(problem, inputs, selection, found)
     return found
 
 
-def _code_of(obj, prefix, kw, replaced=(), found=None) -> tuple:
-    """``(step code, post signals, post procedures)``, each ``{path: name}``, added to `found`: what
-    the selection `kw` takes of `obj` and what it holds, each under its path in the problem (`obj`'s
-    is `prefix`), but for the parts under a path in `replaced`. The signals are the declarations of
-    what it holds (as `binding.bind` takes them without records, as a drawing of the problem reads
-    them), the procedures those of what it holds, each selected as a run's build selects it
-    (`compiled.refresh_procedures`)"""
-    from engforge.binding import _Declarations, parts
-    from engforge.solveable import SolveableMixin
-    from engforge.solver_utils import combo_filter, procedure_taken
-
+def _code_of(obj, prefix, selection, replaced=(), found=None) -> tuple:
+    """``(step code, post signals, post procedures)``, each ``{path: name}``, added to `found`: what a
+    problem that asks for `selection` has of what `obj` and what it holds declare, each under its path in
+    the problem (`obj`'s is `prefix`), but for the parts it leaves out and those under a path in
+    `replaced`: read off the declarations, as a run's build has it (`binding.bind`)"""
     steps, posted, post = found if found is not None else ({}, {}, {})
-    declared, held = _Declarations(kw, combo_filter), []
-    for sub, comp in parts(obj, empty=True):
-        path = prefix + sub
-        if comp is None or _under(path[:-1], replaced):
+    out = left_out(obj, selection, prefix)
+    for sub, comp in parts(obj):
+        at = prefix + sub
+        if at[:-1] in out or _under(at[:-1], replaced):
             continue
-        declared.add(path, comp)
-        held.append((path, comp))
-    for name, s in (declared.finish(None)["attrs"].get("signal.signal") or {}).items():
-        if getattr(s, "mode", None) == "post":
-            posted[name] = getattr(getattr(s, "signal", None), "name", None) or name
-    for path, comp in held:
-        if not isinstance(comp, SolveableMixin):
-            continue
-        for name, (combos, mode) in type(comp).procedures_classdef().items():
-            if mode not in ("each", "post"):
+        for one in declared_by(at, comp):
+            if one.kind not in ("signals", "procedures"):
                 continue
-            hit = graph.takes(kw, type(comp), name) if combos else None
-            if procedure_taken(path + name, combos, kw, hit):
-                (steps if mode == "each" else post)[path + name] = name
+            if not selection.takes(one.path, one.tags, one.kind, one.active):
+                continue
+            if one.kind == "procedures":
+                if one.inst in ("each", "post"):
+                    (steps if one.inst == "each" else post)[one.path] = one.path[len(at) :]
+            elif one.inst.mode == "post" and None not in one.inst.as_ref_dict().values():
+                posted[one.path] = one.inst.signal.name
     return steps, posted, post
 
 
@@ -283,24 +334,14 @@ def _replaced(problem, inputs) -> set:
     return paths
 
 
-def _given_code(problem, inputs, kw, found):
-    """the code at the output times (`_code_of`, under the selection `kw`) of each component the
+def _given_code(problem, inputs, selection, found):
+    """the code at the output times (`_code_of`, of what `selection` asks for) of each component the
     input matrix `inputs` or a row of the problem's rows of inputs puts in, under the path of its
-    input, added to `found`"""
-    from engforge.inputs import is_group_key, split_group_key
-
-    given = []
-    for key, values in problem.system.parse_run_kwargs(**inputs).items():
-        if is_group_key(key):
-            given += [pair for row in values for pair in zip(split_group_key(key), row)]
-        else:
-            given += [(key, value) for value in values]
-    given += [pair for row in problem._sequence or () for pair in row.items()]
-    seen = set()
-    for key, value in given:
-        if isinstance(value, configuration.Configuration) and (key, id(value)) not in seen:
-            seen.add((key, id(value)))
-            _code_of(value, f"{key}.", kw, found=found)
+    input, added to `found`; one put in a slot the problem leaves out runs nothing"""
+    system = problem.system
+    for path, comp in _components_given(system, [inputs], problem._sequence or ()):
+        if not slot_out(system, selection, path):
+            _code_of(comp, f"{path}.", selection, found=found)
 
 
 def _under(path, paths) -> bool:
@@ -312,7 +353,7 @@ def _prepare_watch(problem, root, inputs):
     by the step code) leaves only its Result: the inputs it was given are gone before this
     problem reads its own state. Where this problem's answer -- the objective and equations its
     call names (``obj=``, ``zeros=``), or the objectives, equations and limits it selects by
-    combos -- reads a field such a child wrote an input to (its readers' access rows,
+    tags -- reads a field such a child wrote an input to (its readers' access rows,
     `_watch`), the run would answer for the field as it was, reported as a success: the field is
     pending from the child's put-back (`kernel._watch_after`), and reading the answer stops
     the run unless the step wrote it by then. The run's own fields -- its unknowns and its
@@ -481,13 +522,7 @@ def _transient_term(problem, root, label, state) -> str:
     if option not in ("obj", "zeros"):
         return state
     own = root._own or ()
-    given = problem._given.get(option)
-    paths = [
-        path
-        for item in (split_top(given) if isinstance(given, str) else (given or ()))
-        for path in _read_option(option, str(item).strip()).paths
-        if _is_value_of(problem.system, path.partition(".")[0])
-    ]
+    paths = _system_terms(problem, label)
     for path in paths:
         if isinstance(_state_read(problem.system, path, own), str):
             return path
@@ -537,13 +572,12 @@ def _check_kept_names(problem, root, kept):
 
 def _system_terms(problem, label) -> list:
     """the paths of the system the declaration `label` (``obj='...'``) names, in its order"""
-    option = label.partition("=")[0]
-    given = problem._given.get(option) if option in ("obj", "zeros") else None
-    out = []
-    for item in split_top(given) if isinstance(given, str) else (given or ()):
-        for path in _read_option(option, str(item).strip()).paths:
-            if _is_value_of(problem.system, path.partition(".")[0]):
-                out.append(path)
+    out = [
+        path
+        for expr in _expressions(problem, label.partition("=")[0])
+        for path in expr.paths
+        if _is_value_of(problem.system, path.partition(".")[0])
+    ]
     return list(dict.fromkeys(out))
 
 def _term_reading(problem, label, address):
@@ -551,14 +585,10 @@ def _term_reading(problem, label, address):
     properties it names), or None"""
     from engforge.access import Refusal, expression_addresses
 
-    option = label.partition("=")[0]
-    given = problem._given.get(option) if option in ("obj", "zeros") else None
-    for item in split_top(given) if isinstance(given, str) else (given or ()):
-        for path in _read_option(option, str(item).strip()).paths:
-            if _is_value_of(problem.system, path.partition(".")[0]):
-                got = expression_addresses(problem.system, path)
-                if not isinstance(got, Refusal) and any(graph.address(g) == address for g in got):
-                    return path
+    for path in _system_terms(problem, label):
+        got = expression_addresses(problem.system, path)
+        if not isinstance(got, Refusal) and any(graph.address(g) == address for g in got):
+            return path
     return None
 
 def _trap_message(problem, child, path, reader):
@@ -655,10 +685,10 @@ def _own_addresses(problem, root, inputs) -> frozenset:
     return frozenset(own)
 
 def _readers(problem, root) -> list:
-    """``(what it is, kind, what)`` of what this problem reads at its answer: the objective and
-    equations its call names (kind ``call``: the expression), and, for a solve or a search, the
-    declared objectives, equations and limits it selects by combos (kind ``decl``: ``(the
-    object declaring it, its name)``), from its references (`root`, the open context)"""
+    """``(what it is, kind, what)`` of what this problem reads at its answer, from its references
+    (`root`, the open context): each expression its call names as its objective or an equation (kind
+    ``call``: its text), and, for a solve or a search, each declared objective, equation and limit it
+    has (kind ``decl``: ``(the object declaring it, its name)``)"""
     refs = getattr(root.plan, "_sys_refs", None) or {}
     chosen = refs.get("attrs") or {}
     types = (refs.get("type") or {}).get("solver") or {}
@@ -676,18 +706,17 @@ def _readers(problem, root) -> list:
             elif isinstance(getattr(owner, "__dict__", None), dict):  # (a field: it is what is read)
                 out.append((label, "addr", (graph.uid(owner), rate)))
         return out
-    for option, part, what in (
-        ("obj", "solver.obj", "objective"),
-        ("zeros", "solver.eq", "equation"),
-        (None, "solver.ineq", "limit"),
+    for option, part, what, texts in (
+        ("obj", "solver.obj", "objective", root.plan._named_objs),
+        ("zeros", "solver.eq", "equation", root.plan._named_zeros),
+        (None, "solver.ineq", "limit", ()),
     ):
-        text = problem._given.get(option) if option else None
-        if text:
-            out.append((f"{option}={text!r}", "call", text))
-            continue
-        if not answers:
-            continue
         for scoped in chosen.get(part) or {}:
+            if scoped in texts:
+                out.append((f"{option}={scoped!r}", "call", scoped))
+                continue
+            if not answers:
+                continue
             inst = types.get(scoped)
             owner, declared = getattr(inst, "system", None), getattr(inst, "solver", None)
             if owner is None or declared is None:
@@ -716,7 +745,7 @@ def _check_read_by(problem, run, child_run=None):
             return
         terms = getattr(reader.root.plan, "_child_terms", None) or {}
         for name, uses in terms.items():
-            if not compiled._named(name)(problem.name):
+            if not matcher(name)(problem.name):
                 continue
             for option, text, value in uses:
                 if not _is_value_of(problem.system, value.partition(".")[0]):
@@ -1021,10 +1050,9 @@ def _given_addresses(problem) -> frozenset:
     system, out = problem.system, set()
     if problem._given.get("steady") not in (None, False):
         return frozenset(_states(system))
-    names = [k for key in problem._inputs_of(problem._given) for k in split_group_key(key)]
-    named = problem._given.get("vars")
-    names += [n for n in (list(named) if isinstance(named, dict) else str_list_f(named) or []) if "*" not in n]
-    for path in names:
+    paths = [k for key in problem._inputs_of(problem._given) for k in split_group_key(key)]
+    paths += [name for name in names(problem._given.get("vars")) if "*" not in name]
+    for path in paths:
         try:
             ref = graph.locate(system, path)
         except KeyError:

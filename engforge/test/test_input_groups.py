@@ -1,7 +1,6 @@
-"""Contract tests for the run input layer (engforge 1.0 candidate):
+"""The input layer of a run:
 default runs, custom inputs, and GROUPED matrix inputs (comma-keys) that vary
 jointly — a partial factorial instead of the complete outer product.
-See docs/ENGFORGE_1.0.md Part IV.
 """
 
 import unittest

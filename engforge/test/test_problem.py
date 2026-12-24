@@ -27,7 +27,7 @@ class TestSession(unittest.TestCase):
 
     def test_each_run_opens_a_session_of_its_own(self):
         sm = SpringMass(Fa=0, u=5)
-        pb = sm.solve(steady=True, combos="time", revert=True)
+        pb = sm.solve(steady=True, tags="!res", revert=True)
         with pb:
             ssid = graph.innermost(sm).session_id
         with pb:
@@ -38,7 +38,7 @@ class TestSession(unittest.TestCase):
 
     def test_a_transient_opens_a_session_of_its_own(self):
         sm = SpringMass(Fa=0, u=5)
-        with sm.solve(steady=True, combos="time", revert=True):
+        with sm.solve(steady=True, tags="!res", revert=True):
             ssid = graph.innermost(sm).session_id
         with sm.simulate(dt=0.01, duration=0.1):
             trid = graph.innermost(sm).session_id
@@ -46,7 +46,7 @@ class TestSession(unittest.TestCase):
 
     def test_slide_crank_empty(self):
         sm = SliderCrank(Tg=0)
-        pbx = Scope(sm, {"combos": ""})
+        pbx = Scope(sm, {"tags": ""})
         atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set())
@@ -72,7 +72,7 @@ class TestSession(unittest.TestCase):
 
     def test_slide_crank_design(self):
         sm = SliderCrank(Tg=0)
-        pbx = Scope(sm, {"combos": "design,cost"})
+        pbx = Scope(sm, {"tags": "design,cost"})
         atx = pbx.plan.ref_attrs
         self.assertEqual(
             chk(atx, "solver.var"),
@@ -91,7 +91,7 @@ class TestSession(unittest.TestCase):
 
     def test_slide_crank_names_by_pattern(self):
         sm = SliderCrank(Tg=0)
-        pbx = Scope(sm, {"combos": "*pos_slv"})
+        pbx = Scope(sm, {"tags": "*pos_slv"})
         atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set(()))
@@ -107,7 +107,7 @@ class TestSession(unittest.TestCase):
 
     def test_slide_crank_names_and_an_exclusion(self):
         sm = SliderCrank(Tg=0)
-        pbx = Scope(sm, {"combos": "*_slv,!sym_slv"})
+        pbx = Scope(sm, {"tags": "*_slv,!sym_slv"})
         atx = pbx.plan.ref_attrs
         self.assertEqual(chk(atx, "solver.var"), set())
         self.assertEqual(chk(atx, "solver.obj"), set(("cost_slv",)))
@@ -124,7 +124,7 @@ class TestSession(unittest.TestCase):
     def test_slide_crank_a_field_given_bounds(self):
         sc = SliderCrank()
         out = sc.solve(
-            combos="design,speed_goal,range_goal",
+            tags="design,speed_goal,range_goal",
             vars={"gear_thickness": {"min": 0.0}},
             revert=True,
         )()

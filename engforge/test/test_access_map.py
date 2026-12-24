@@ -58,7 +58,7 @@ class Rig(System):
     def beyond(self) -> float:
         return self.part.extra  # a slot typed by Part: only a BigPart has `extra` (the rule refuses it)
 
-    @Solver.procedure(combos="tune")
+    @Solver.procedure(tag="tune")
     def bump(self):
         self.b = self.a + 1.0
 
@@ -327,7 +327,7 @@ class Chain(System):
     def via_hidden(self) -> float:
         return self.rig.hidden  # through a getter the rule refuses
 
-    @Solver.procedure(combos="run")
+    @Solver.procedure(tag="run")
     def kid(self):
         self.rig.eval()()
 

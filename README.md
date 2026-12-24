@@ -60,13 +60,13 @@ solver glue or MDAO boilerplate.
 | `Solver.objective(...)` | a quantity to minimize or maximize |
 | `Time.integrate(var, rate)` | make a variable a dynamic state for transient runs |
 | `@Solver.procedure` | a method the problem runs on every evaluation (a fan-out, a black-box call, a nested solve) |
-| **combos** | the selection lever — tag declarations and pick them at `solve(combos=...)` to **re-scope** one model (design vs. off-design, …) without rewriting it |
+| **tags** | what a problem has: what has no tag is always there, what has one when the call asks for it (`solve(tags="design")`), which **re-scopes** one model (design vs. off-design, …) without rewriting it |
 | `eval` / `solve` / `search` / `simulate` → problem → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. A verb builds a problem and runs nothing; calling the problem runs it and returns a `Result` (`tank.solve()()`), and `with tank.solve() as p:` opens it around a block, where `while p.next():` runs a loop body at each of its steps. Each takes `revert=` (what stays on the system afterwards) and `carry=` (where each point of a sweep starts), and each is its own problem, so they nest |
 
 **Problem types this expresses:** feed-forward design studies · balanced networks (jet engines, pipe
 nets, drivetrains) · coupled multidisciplinary fixed points (aero↔structure) · multipoint / multi-site
 design · steady **and** transient (integrated states) · optimization under constraints. The same
-residuals, re-partitioned by combos, cover design and off-design.
+residuals, re-partitioned by tags, cover design and off-design.
 
 ## Hello world
 
@@ -92,9 +92,9 @@ class Tank(System):
     fill = Solver.constraint_equality("volume", "target_volume")  # drive volume - target -> 0
 
 tank = Tank()
-result = tank.solve()()           # build the problem and run it: the answer stays on the object
-print(tank.height, tank.volume)   # 5.0  10.0
-result.dataframe                  # the solve, tabulated
+result = tank.solve()()     # build the problem and run it: the answer stays on the object
+tank.height, tank.volume    # -> (5.0, 10.0)
+result.dataframe            # the solve, tabulated
 ```
 
 Change `Solver.constraint_equality` to a `Solver.objective`, add a slot for a pump, sweep
@@ -120,7 +120,7 @@ pip install git+https://github.com/Ottermatics/engforge.git
   | [`examples/air_filter.py`](examples/air_filter.py) | throttle sweep, signals, a solver balance |
   | [`examples/spring_mass.py`](examples/spring_mass.py) | dynamics via `Time.integrate`; one `simulate` per swept input |
   | [`examples/field_area.py`](examples/field_area.py) | constrained optimization with objectives |
-  | [`examples/design_offdesign.py`](examples/design_offdesign.py) | one model, re-scoped by combos |
+  | [`examples/design_offdesign.py`](examples/design_offdesign.py) | one model, re-scoped by tags |
   | [`examples/balanced_network.py`](examples/balanced_network.py) | a procedure broadcasting unknowns over a collection |
 
 - **[Ideas](docs/IDEAS.md)** — what is designed but not built yet (ref addresses and the state

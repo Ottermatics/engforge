@@ -53,8 +53,6 @@ import ast
 import functools
 import operator
 import re
-import sys
-import warnings
 
 import numpy as np
 
@@ -656,23 +654,9 @@ def _warn(read, kind, text, message):
         if key in said:
             return
         said.add(key)
-    from engforge.access import _user_frame, _user_level
+    from engforge.access import warn_user
 
-    place = getattr(read, "place", None)
-    if place is not None and _user_frame(sys._getframe(1)) is None:
-        # no user code on this stack (a solver reads its objective on a greenlet of its own): the
-        # warning names the line that opened the run
-        filename, lineno, module_globals = place
-        warnings.warn_explicit(
-            message,
-            MultiValuedWarning,
-            filename,
-            lineno,
-            module=module_globals.get("__name__"),
-            module_globals=module_globals,
-        )
-        return
-    warnings.warn(message, MultiValuedWarning, stacklevel=_user_level())
+    warn_user(message, MultiValuedWarning, getattr(read, "place", None))
 
 
 def _counted(n, calls, name) -> str:

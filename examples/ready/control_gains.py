@@ -18,7 +18,7 @@ A nested problem never takes over the vars of the problem around it unless it na
 - Unknowns and the objective are named at the call (`vars=`, `obj=`); the bounds come from the
   controller's declarations.
 - The block's own problem owns only its vars and objective. Each nested verb selects its own
-  signals (`combos="sine_input"` picks the sine setpoint for the simulates).
+  signals (`tags="sine_input"` picks the sine setpoint for the simulates).
 - The objective reads the nested simulates by their label: `SUM(runs.control_quality[-1])` sums
   the control quality each simulate labelled `runs` ended with (`[-1]`: its last row).
 - No procedure runs a nested verb, and nothing outside the engine solves.
@@ -60,12 +60,12 @@ class PI(Component):
     kp: float = field(default=2.0)
     ki: float = field(default=1.0)
 
-    tune_kp = Solver.declare_var("kp", combos="tune")
-    tune_kp.add_var_constraint(0.0, "min", combos="tune")
-    tune_kp.add_var_constraint(20.0, "max", combos="tune")
-    tune_ki = Solver.declare_var("ki", combos="tune")
-    tune_ki.add_var_constraint(0.0, "min", combos="tune")
-    tune_ki.add_var_constraint(20.0, "max", combos="tune")
+    tune_kp = Solver.declare_var("kp", tag="tune")
+    tune_kp.add_var_constraint(0.0, "min")
+    tune_kp.add_var_constraint(20.0, "max")
+    tune_ki = Solver.declare_var("ki", tag="tune")
+    tune_ki.add_var_constraint(0.0, "min")
+    tune_ki.add_var_constraint(20.0, "max")
 
 
 @forge
@@ -86,8 +86,8 @@ class Loop(System):
     freq: float = field(default=0.1)  # Hz
     rho: float = field(default=0.05)  # control effort weight
 
-    sine = Signal.define("r", "r_sine", combos="sine_input")
-    step = Signal.define("r", "r_step", combos="step_input")
+    sine = Signal.define("r", "r_sine", tag="sine_input")
+    step = Signal.define("r", "r_step", tag="step_input")
 
     plant = Time.integrate("x", "dx")
     integral = Time.integrate("I", "e")
@@ -140,7 +140,7 @@ def global_gains(SYS: Loop, config=None) -> tuple:
         vars="control.kp,control.ki", obj="SUM(runs.control_quality[-1])", config=config
     ) as pb1:
         for condition in SYS.env.conditions:
-            pb1.simulate(site=condition, duration=10.0, dt=0.2, combos="sine_input", name="runs")
+            pb1.simulate(site=condition, duration=10.0, dt=0.2, tags="sine_input", name="runs")
     return SYS.control.kp, SYS.control.ki
 
 
@@ -149,7 +149,7 @@ def schedule(SYS: Loop) -> dict:
     out = {}
     for condition in SYS.env.conditions:
         with SYS.solve(vars="control.kp,control.ki", obj="run.control_quality[-1]") as pb:
-            pb.simulate(site=condition, duration=10.0, dt=0.2, combos="sine_input", name="run")
+            pb.simulate(site=condition, duration=10.0, dt=0.2, tags="sine_input", name="run")
         out[condition.name] = (SYS.control.kp, SYS.control.ki)
     return out
 
@@ -164,7 +164,7 @@ def kp_global_ki_scheduled(SYS: Loop, config=None) -> tuple:
     with SYS.search(vars="control.kp", obj="SUM(runs.control_quality[-1])", config=config) as pb1:
         runs = [
             pb1.simulate(
-                site=c, duration=10.0, dt=0.2, combos="sine_input", name="runs", lift="control.ki"
+                site=c, duration=10.0, dt=0.2, tags="sine_input", name="runs", lift="control.ki"
             )
             for c in conds
         ]

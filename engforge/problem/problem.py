@@ -29,9 +29,11 @@ from engforge.problem.compiled import (
     LiftRef,
 )
 from engforge.problem.options import (
+    asked,
     IllegalArgument,
     on_fail_flags,
     OPTIONS,
+    read_names,
     ROOT_OPTIONS,
     split_options,
     unknown_keyword,
@@ -41,7 +43,7 @@ from engforge.problem.scope import Scope
 from engforge.problem.stepping import _left_open_around, _Next, _paused_at_step, _with_frame
 from engforge.problem.graph import graph
 from engforge.results import record_rows, Record
-from engforge.solver_utils import str_list_f
+from engforge.selection import matcher, names
 from engforge.trace import check_given
 
 
@@ -105,6 +107,7 @@ class Problem:
     _used = True  # until it is built: a problem that could not be built has nothing to warn of
     _lifting = ()  # a lifted child's LiftRefs while its parent's step runs it (applied as it opens)
     _watched = None  # the run whose step runs it now: it watches what this one's run puts back
+    _matrix = None  # the input matrix of the call that runs it now (None: the one it was built with)
 
     def __init__(self, system, verb, inputs=None, given=None, *, args=None):
         """
@@ -115,6 +118,8 @@ class Problem:
         :param args: what a simulate takes positionally (``dt``, ``duration``)
         """
         options, merged = split_options(system, verb, given or {})
+        read_names(options)
+        asked(options)  # (what tags= cannot be is refused here)
         rows = None
         if isinstance(inputs, (list, tuple)):
             if not all(isinstance(row, Mapping) for row in inputs):
@@ -175,7 +180,7 @@ class Problem:
         # the unknown paths this problem's enclosing solve drives (as a child with lift=);
         # the LiftRefs it builds from them are kept on the child and collected by the parent's
         # all_problem_vars from `_children` at compile — there is no separate registry
-        self._lift = str_list_f(lift) if lift else None
+        self._lift = list(names(lift)) if lift else None
         self._lift_refs = []  # the LiftRefs this problem (as a lifted child) applies before it runs
         self._args = args or {}
         self._root = root
@@ -271,9 +276,10 @@ class Problem:
         # child, so the same field lifted by several children is several unknowns of the outer solve;
         # each is applied to the field just before its child runs (`_step`)
         if child._lift:
+            asks = asked(child._given)
             for path in child._lift:
                 target = graph.locate(child.system, path)
-                lr = LiftRef(target, id(child), bounds=_declared_bounds(child.system, path))
+                lr = LiftRef(target, id(child), bounds=_declared_bounds(child.system, path, asks))
                 child._lift_refs.append(lr)
         return child
 
@@ -356,7 +362,7 @@ class Problem:
             # (the fixes that work: where the parent's expressions read it by its name, only the
             # child run at each step gives them a value; else a warm start or a run of its own too)
             terms = getattr(parent._open.plan, "_child_terms", None) or {}
-            if self.name is not None and any(compiled._named(n)(self.name) for n in terms):
+            if self.name is not None and any(matcher(n)(self.name) for n in terms):
                 fixes = (
                     f"Lay it out without the call (proc.{self.verb}(..., name={self.name!r})): it runs at "
                     f"each step, where the expressions read it by its name"
@@ -381,12 +387,12 @@ class Problem:
             )
         if self._is_open:
             return drivers._points(self, matrix)
-        self._running = True
+        self._running, self._matrix = True, matrix
         try:
             with self:
                 drivers._points(self, matrix)
         finally:
-            self._running = False
+            self._running, self._matrix = False, None
         return self.result
 
     def __bool__(self):
@@ -539,26 +545,28 @@ class Problem:
                 given["config"] = attrs.evolve(cfg, tol=drivers.NESTED_SOLVE_TOL)
         for lr in self._lifting:  # lift: a lifted child's values, as its parent's step runs it
             lr.apply()
-        root = Scope(
-            self.system,
-            given,
-            verb=self.verb,
-            root=True,
-            revert=self._revert,
-            **self._root,
-        )
-        root._children = self._children  # (one list: a child attached in the block runs too)
-        root._start = start  # (the end state of `after=`, written as it opens)
-        root._problem = self  # (the problem it is the root of: checks the children step code gives)
         # the line that opened it (its with, or the call that ran it): where its warnings are shown
         # when no user code is on the stack
         from engforge.access import _user_frame
 
         user = _user_frame(sys._getframe(1))
-        root._place = (user.f_code.co_filename, user.f_lineno, user.f_globals) if user is not None else None
+        place = (user.f_code.co_filename, user.f_lineno, user.f_globals) if user is not None else None
         del user
-        root._record = record if record is not None else Record(self, record_rows())
         try:
+            root = Scope(
+                self.system,
+                given,
+                verb=self.verb,
+                root=True,
+                revert=self._revert,
+                points=(self._matrix or {}, self._sequence or ()),
+                **self._root,
+            )
+            root._children = self._children  # (one list: a child attached in the block runs too)
+            root._start = start  # (the end state of `after=`, written as it opens)
+            root._problem = self  # (the problem it is the root of: checks the children step code gives)
+            root._place = place
+            root._record = record if record is not None else Record(self, record_rows())
             root.__enter__()
         except BaseException:
             self._opener = None  # (it did not open: its with's frame is not held)
@@ -656,7 +664,7 @@ class Problem:
         system = self.system
         outputs = {**sesh.problem_eq, **sesh.plan.problem_ineq, **sesh.plan.problem_objs}
         unknowns = sesh.plan.Xref
-        names = lambda given, default: list(default) if given is None else str_list_f(given)
+        chosen = lambda given, default: list(default) if given is None else names(given)
 
         def located(name, table):
             if name in table:
@@ -687,7 +695,7 @@ class Problem:
 
         skipped = {"of": [], "wrt": []}
         ins, x0 = {}, []
-        for name in names(wrt, unknowns):
+        for name in chosen(wrt, unknowns):
             ref = located(name, unknowns)
             value = read(ref)
             if continuous(ref, name, value):
@@ -696,7 +704,7 @@ class Problem:
             else:
                 skipped["wrt"].append(name)  # a string, a component, None, a discrete int: not real
         outs, y0 = {}, []
-        for name in names(of, outputs):
+        for name in chosen(of, outputs):
             ref = located(name, outputs)
             value = read(ref)
             if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):

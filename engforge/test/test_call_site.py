@@ -1,5 +1,5 @@
 """A problem's unknowns, objective and equations named at the call: ``vars=``, ``obj=`` (with
-``kind=``), ``zeros=``. A problem named this way has only what is named, plus what a ``combos=``
+``kind=``), ``zeros=``. A problem named this way has only what is named, plus what a ``tags=``
 given with it selects."""
 
 import unittest
@@ -17,10 +17,10 @@ class Bowl(System):
     y: float = field(default=0.0)
     w: float = field(default=5.0)  # no declaration names it
 
-    xv = Solver.declare_var("x", combos="pick")
-    xv.add_var_constraint(-3.0, "min", combos="tight")
-    xv.add_var_constraint(4.0, "max", combos="tight")
-    best = Solver.objective("f", combos="pick")
+    xv = Solver.declare_var("x", tag="pick")
+    xv.add_var_constraint(-3.0, "min", tag="tight")
+    xv.add_var_constraint(4.0, "max", tag="tight")
+    best = Solver.objective("f", tag="pick")
 
     @system_property
     def f(self) -> float:
@@ -59,7 +59,7 @@ class Holder(System):
 
 @forge
 class Plain(System):
-    """declarations with no combos: the problem a plain solve() selects"""
+    """declarations with no tags: the problem a plain solve() selects"""
 
     a: float = field(default=1.0)
     c: float = field(default=0.0)
@@ -86,19 +86,19 @@ class Plain(System):
 
 @forge
 class Switched(System):
-    """two setpoints, each a signal tagged with its own combo (a default problem has both, and they
-    write one field), an untagged signal, and a tagged procedure"""
+    """two setpoints, each a signal with a tag of its own (they write one field: a problem that asks for
+    both is refused), a signal with no tag, and a procedure with one"""
 
     r: float = field(default=0.0)
     x: float = field(default=0.0)
     gain: float = field(default=0.0)
     y: float = field(default=0.0)
 
-    to_a = Signal.define("r", "r_a", combos="a_input")
-    to_b = Signal.define("r", "r_b", combos="b_input")
+    to_a = Signal.define("r", "r_a", tag="a_input")
+    to_b = Signal.define("r", "r_b", tag="b_input")
     feed = Signal.define("gain", "g0")  # untagged: in every problem
 
-    @Solver.procedure(combos="double")
+    @Solver.procedure(tag="double")
     def double(self):
         self.y = 2.0 * self.x
 
@@ -132,7 +132,7 @@ class TestNamedAtTheCall(unittest.TestCase):
         self.assertAlmostEqual(b.w, 1.5, places=5)
         self.assertEqual(b.x, 0.0)  # not an unknown of this problem
 
-    def test_a_named_unknown_keeps_its_declared_bounds_whatever_their_combos(self):
+    def test_a_named_unknown_keeps_its_declared_bounds_whatever_their_tags(self):
         b = Bowl()
         b.solve(vars="x", obj="far")()  # far pulls x to 10; the bound tagged "tight" is 4
         self.assertAlmostEqual(b.x, 4.0, places=6)
@@ -152,18 +152,18 @@ class TestNamedAtTheCall(unittest.TestCase):
         self.assertAlmostEqual(p.c, 9.0, places=5)
         self.assertEqual(p.a, 1.0)
 
-    def test_what_is_named_replaces_what_the_combos_select(self):
+    def test_what_is_named_replaces_what_the_tags_select(self):
         b = Bowl()
-        b.solve(combos="pick", vars="w", obj="h")()  # "pick" selects x and the objective f
+        b.solve(tags="pick", vars="w", obj="h")()  # "pick" selects x and the objective f
         self.assertAlmostEqual(b.w, 1.5, places=5)
         self.assertEqual(b.x, 0.0)
 
-    def test_combos_given_with_names_add_what_they_select(self):
+    def test_tags_given_with_names_add_what_they_select(self):
         b = Bowl()
-        b.solve(combos="pick", vars="x")()  # the declared objective f, the named unknown
+        b.solve(tags="pick", vars="x")()  # the declared objective f, the named unknown
         self.assertAlmostEqual(b.x, 2.0, places=5)
         p = Plain()
-        p.solve(combos="default", vars="a")()  # the declared equation, by its combo
+        p.solve(tags="default", vars="a")()  # the declared equation, by its tag
         self.assertAlmostEqual(p.a, 2.0, places=6)
 
     def test_names_that_leave_nothing_to_solve(self):
@@ -171,10 +171,12 @@ class TestNamedAtTheCall(unittest.TestCase):
             with self.assertRaises(IllegalArgument):
                 Bowl().solve(**option)()
 
-    def test_an_integrated_state_is_not_an_unknown_by_name(self):
-        with self.assertRaises(IllegalArgument) as raised:
-            Plain().solve(vars="h", zeros="rate")()
-        self.assertIn("steady=True", str(raised.exception))
+    def test_an_integrated_state_is_an_unknown_by_name(self):
+        named, steady = Plain(), Plain()
+        self.assertTrue(named.solve(vars="h", zeros="rate")()["output"][0]["success"])
+        steady.solve(steady=True, tags="!a,!bal")()  # (a stays 1.0 in both)
+        self.assertAlmostEqual(named.h, 1.0, places=9)
+        self.assertAlmostEqual(steady.h, 1.0, places=9)
 
     def test_several_names_as_a_list_or_with_spaces(self):
         for names in (["x", "w"], "x, w"):
@@ -243,16 +245,16 @@ class TestNamedAtTheCall(unittest.TestCase):
         self.assertAlmostEqual(df["x"].iloc[0], 2.0, places=5)
         self.assertEqual(b.x, 0.0)
 
-    def test_a_named_problem_has_no_tagged_signal_or_procedure_unless_its_combos_select_it(self):
+    def test_a_named_problem_has_no_tagged_signal_or_procedure_unless_its_tags_select_it(self):
         s = Switched()
         with self.assertRaises(IllegalArgument):
-            s.eval()()  # the default problem has both setpoints: they write one field
-        s.solve(vars="x", zeros="miss")()  # named, no combos=: neither setpoint
+            s.eval(tags="a_input,b_input")()  # both setpoints: they write one field
+        s.solve(vars="x", zeros="miss")()  # named, no tags=: neither setpoint
         self.assertEqual((s.r, s.y), (0.0, 0.0))
         self.assertAlmostEqual(s.x, 0.0, places=6)
-        self.assertEqual(s.gain, 5.0)  # the untagged signal is in every problem
+        self.assertEqual(s.gain, 5.0)  # what has no tag is in every problem
         s = Switched()
-        s.solve(vars="x", zeros="miss", combos="a_input,double")()
+        s.solve(vars="x", zeros="miss", tags="a_input,double")()
         self.assertAlmostEqual(s.x, 2.0, places=6)
         self.assertAlmostEqual(s.y, 4.0, places=6)
 

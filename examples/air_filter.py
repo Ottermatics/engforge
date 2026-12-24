@@ -44,10 +44,10 @@ class Airfilter(System):
     set_fan_n = Signal.define("fan.n_frac", "throttle", mode="both")
     set_filter_w = Signal.define("filt.w", "w", mode="both")
 
-    flow_var = Solver.declare_var("w", combos="flow")
-    flow_var.add_var_constraint(0, "min", combos="flow")
+    flow_var = Solver.declare_var("w", tag="flow")
+    flow_var.add_var_constraint(0, "min")
 
-    pr_eq = Solver.constraint_equality("sum_dP", 0, combos="flow")
+    pr_eq = Solver.constraint_equality("sum_dP", 0, tag="flow")
 
     @system_property
     def dP_parasitic(self) -> float:
@@ -64,7 +64,7 @@ if __name__ == "__main__":
     af = Airfilter(fan=fan, filt=filt)
     change_all_log_levels(20, inst=af)  # info
 
-    df = af.solve(throttle=list(np.arange(0.1, 1.1, 0.1)), combos="*")().dataframe
+    df = af.solve(throttle=list(np.arange(0.1, 1.1, 0.1)), tags="*")().dataframe
 
     # the physics check: opening the throttle must raise the balanced flow,
     # and every point must actually close its pressure residual

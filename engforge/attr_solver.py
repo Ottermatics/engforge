@@ -6,13 +6,14 @@ Additionally the Solver attribute is defined to add complex behavior to a system
 import inspect
 import typing
 
-from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.attributes import ATTR_BASE, AttributeInstance, takes_keywords
 from engforge.expressions import is_path, parse as parse_expression, reference
+from engforge.selection import own_tags
 from engforge.system_reference import Ref, maybe_ref
 from engforge.properties import *
 from engforge.properties import _as_paths
 
-#: function attribute set by ``@Solver.procedure``: ``(combos or None, mode)``
+#: function attribute set by ``@Solver.procedure``: ``(tags, mode)``
 PROCEDURE_ATTR = "__engforge_procedure__"
 #: function attribute set by ``@Solver.procedure(reads=, writes=)``: ``(reads, writes)``, each a
 #: tuple of paths or None; only present when one of them is stated
@@ -46,7 +47,6 @@ class SolverInstance(AttributeInstance):
     const_f: "Ref"
 
     _active: bool
-    _constraints: list
 
     def __init__(self, solver: "Solver", system: "System", **kw) -> None:
         """kwargs passed to compile"""
@@ -114,29 +114,8 @@ class SolverInstance(AttributeInstance):
             self.system.debug(f"solving with obj: {self.obj}")
 
     @property
-    def constraints(self):
-        if hasattr(self, "_constraints"):
-            return self._constraints
-        if self.solver.slvtype in ["var", "obj"]:
-            return self.solver.constraints
-        else:
-            # just me
-            return [
-                {
-                    "type": self.slvtype,
-                    "var": self.solver.lhs,
-                    "value": self.const_f,
-                }
-            ]
-
-    @property
     def slvtype(self):
         return self.solver.slvtype
-
-    @property
-    def combos(self):
-        return self.solver.combos
-
 
     def get_alias(self, pre):
         # the declared var string (e.g. 'filt.w'); composed with the declaring
@@ -169,7 +148,6 @@ class Solver(ATTR_BASE):
     lhs: ref_type = None
     slvtype: str
     constraints: dict
-    combos: list = None
 
     # policy when a declared var/ref resolves into an empty (None) slot:
     # "warn" (once per problem), "error" (raise at establishment), or "skip"
@@ -189,7 +167,8 @@ class Solver(ATTR_BASE):
         graph.check_declaration(instance, cls)
 
     @staticmethod
-    def procedure(fn=None, *, combos=None, mode="pre", reads=None, writes=None):
+    @takes_keywords
+    def procedure(fn=None, *, tag=None, mode="pre", reads=None, writes=None):
         """Tag a method as a procedure: code a component runs as part of every evaluation.
 
         ``mode="pre"`` (default) runs it after the pre signals and before anything is read, on every
@@ -200,8 +179,8 @@ class Solver(ATTR_BASE):
         its answer; each output time of a transient), never in a settle pass or after a revert; it
         may return a problem (or a list) or yield problems, which its problem runs there.
 
-        ``@Solver.procedure`` runs in every problem. ``@Solver.procedure(combos="design")`` runs only
-        when one of its combos is selected (``solve(combos="design")``), like any other declaration.
+        ``@Solver.procedure`` runs in every problem. ``@Solver.procedure(tag="design")`` runs only
+        where a problem asks for one of its tags (``solve(tags="design")``), as every declaration.
         The method takes no arguments besides ``self``; a pre procedure must give the same result
         when it runs again from the same inputs (the solver evaluates the system many times).
 
@@ -211,7 +190,7 @@ class Solver(ATTR_BASE):
         source for the other.
         """
         assert mode in PROCEDURE_MODES, f"mode must be one of {PROCEDURE_MODES}, got {mode!r}"
-        tags = (ATTR_BASE.process_combos(combos) if combos is not None else None, mode)
+        tagged = (own_tags(tag), mode)
         stated = reads is not None or writes is not None
         io = (_as_paths(reads), _as_paths(writes)) if stated else None
 
@@ -232,7 +211,7 @@ class Solver(ATTR_BASE):
                     f"procedure {f.__qualname__} must take no arguments besides self"
                     + (f"; it requires {required}" if required else "")
                 )
-            setattr(f, PROCEDURE_ATTR, tags)
+            setattr(f, PROCEDURE_ATTR, tagged)
             if io is not None:
                 setattr(f, PROCEDURE_IO_ATTR, io)
             return f
@@ -240,31 +219,13 @@ class Solver(ATTR_BASE):
         return mark(fn) if fn is not None else mark
 
     @classmethod
-    def configure_for_system(cls, name, config_class, **kwargs):
-        """add the config class, and perform checks with `class_validate)
-        :returns: [optional] a dictionary of options to be used in the make_attribute method
-        """
-        pre_name = cls.name  # random attr name
-        super(Solver, cls).configure_for_system(name, config_class, **kwargs)
-
-        # change name of constraint  var if
-        if cls.slvtype == "var":
-            # provide defaults ot constraints, and update combo_var with attribut name
-            for const in cls.constraints:
-                if "combo_var" in const and const["combo_var"] == pre_name:
-                    const["combo_var"] = name  # update me
-                elif "combo_var" not in const:
-                    const["combo_var"] = name  # update me
-
-                if "combos" not in const:
-                    const["combos"] = "default"
-
-    @classmethod
-    def declare_var(cls, var: str, **kwargs):
+    @takes_keywords
+    def declare_var(cls, var: str, *, tag=None, active=True, on_missing="warn"):
         """
         Defines a solver variable for optimization in the class, constraints defined on this solver will correspond to the limits of that variable
         :param var: The var attribute for the solver variable.
-        :param combos: The combinations of the solver variable.
+        :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
+            problem
         :param on_missing: policy when `var` points into an empty (None) slot:
             "warn" (default, one warning per problem), "error" (raise at
             problem establishment), or "skip" (drop the var silently).
@@ -272,25 +233,19 @@ class Solver(ATTR_BASE):
         """
         assert "," not in var, f"var cannot have commas: {var}"
 
-        # Create A New Signals Class
-        active = kwargs.get("active", True)
-        combos = kwargs.get("combos", f"default,{var}")  # default + var_name
-        on_missing = kwargs.get("on_missing", "warn")
         assert on_missing in ("warn", "error", "skip"), (
             f"on_missing must be warn|error|skip, got {on_missing!r}"
         )
 
         new_name = f"Solver_var_{var}".replace(".", "_")
-        bkw = {"var": var, "value": None}
-        constraints = [{"type": "min", **bkw}, {"type": "max", **bkw}]
         new_dict = dict(
             name=new_name,  # until configured for system, it gets the assigned name
             active=active,
             var=var,
             slvtype="var",
             on_missing=on_missing,
-            constraints=constraints,
-            combos=cls.process_combos(combos),
+            constraints=[],
+            tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
@@ -304,20 +259,18 @@ class Solver(ATTR_BASE):
                 parse_expression(value)
 
     @classmethod
-    def objective(cls, obj: str, **kwargs):
+    @takes_keywords
+    def objective(cls, obj: str, *, kind="min", tag=None, active=True):
         """
         Defines a solver variable for optimization in the class, constraints defined on this solver will correspond to the limits of that variable
 
         :param obj: what is minimized (or maximized): a path, or an expression of paths
             (``"RSS(p1, p2, config.y)"``, engforge.expressions)
-        :param combos: The combinations of the solver variable.
+        :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
+            problem
         :vara kind: the kind of optimization, either min or max
         :return: The setup class for the solver variable.
         """
-        # Create A New Signals Class
-        active = kwargs.get("active", True)
-        combos = kwargs.get("combos", "default")
-        kind = kwargs.get("kind", "min")
         assert kind in ("min", "max")
         cls._read(obj)
 
@@ -329,18 +282,17 @@ class Solver(ATTR_BASE):
             slvtype="obj",
             kind=kind,
             constraints=[],
-            combos=cls.process_combos(combos),
+            tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
 
     @classmethod
+    @takes_keywords
     def constraint_equality(
-        cls, lhs: "system_property", rhs: "system_property" = 0, **kwargs
+        cls, lhs: "system_property", rhs: "system_property" = 0, *, tag=None, active=True
     ):
         """Defines an equality constraint based on a required lhs of equation, and an optional rhs, the difference of which will be driven to zero. A side is a path, an expression of paths (``"SUM(a, b)"``), a number or a function."""
-        combos = kwargs.get("combos", "default")
-        active = kwargs.get("active", True)
         cls._read(lhs, rhs)
 
         # Create A New Signals Class
@@ -352,7 +304,7 @@ class Solver(ATTR_BASE):
             rhs=rhs,
             slvtype="eq",
             constraints=[],
-            combos=cls.process_combos(combos),
+            tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
@@ -360,11 +312,10 @@ class Solver(ATTR_BASE):
     con_eq = constraint_equality
 
     @classmethod
-    def constraint_inequality(cls, lhs: ref_type, rhs: ref_type = 0, **kwargs):
+    @takes_keywords
+    def constraint_inequality(cls, lhs: ref_type, rhs: ref_type = 0, *, tag=None, active=True):
         """Defines an inequality constraint: lhs >= rhs. A side is a path, an expression of paths, a
         number or a function."""
-        combos = kwargs.get("combos", "default")
-        active = kwargs.get("active", True)
         cls._read(lhs, rhs)
 
         # Create A New Signals Class
@@ -376,13 +327,12 @@ class Solver(ATTR_BASE):
             rhs=rhs,
             slvtype="ineq",
             constraints=[],
-            combos=cls.process_combos(combos),
+            tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
 
     con_ineq = constraint_inequality
-
 
     # what a declaration names (an unknown is an int or float field; an equation's sides, a limit
     # and an objective name fields or properties) is checked when the object is built
@@ -394,61 +344,19 @@ class Solver(ATTR_BASE):
         return SolverInstance(cls, system)
 
     @classmethod
-    def add_var_constraint(cls, value, kind="min", **kwargs):
-        """adds a `type` constraint to the solver. If value is numeric it is used as a bound with `scipy` optimize.
+    @takes_keywords
+    def add_var_constraint(cls, value, kind="min", *, tag=None, active=True):
+        """a limit of the unknown: a problem that solves for it keeps it at or above its ``min``, at or
+        below its ``max``. A number is a bound the optimizer is given; a function, f(system, problem), is
+        read at each evaluation, the system up to date (`settle.pre_execute`), as an inequality.
 
-        If value is a function it should be of the form value(Xarray) and will establish an inequality constraint that var var must be:
-            1. less than for max
-            2. more than for min
+        It is declared in the class body, after the unknown: a built one takes no other. It goes with its
+        unknown: a problem that has the unknown has its limits, one with a tag where it asks for it.
 
-        During the evaluation of the limit function system.X should be set, and the run's pre phase (`settle.pre_execute`) has already run.
-
-        A bound is declared in the class body, after its declaration: a built one takes no other.
-
-        :param type: str, must be either min or max with var value comparison, or with a function additionally eq,ineq (same as max(0)) can be used
-        :value: either a numeric (int,float), or a function, f(system)
+        :param kind: "min" or "max"
+        :param value: a number, or a function of the unknown's system and the problem, f(system, problem)
+        :param tag: the names a problem asks for this bound by; ``active=False``: it is there only where
+            ``tags=`` gives its path (``x.min``)
         """
-        assert cls is not Solver, f"must set constraint on Solver subclass"
-        # assert not cls.constraint_exists(type=kind,var=var), f"constraint already exists!"
-        assert isinstance(value, (int, float)) or callable(
-            value
-        ), f"only int,float or callables allow. Callables must take system as argument"
-
-        var = cls.var
-        assert var is not None, "must provide var on non-var solvers"
-        assert cls.slvtype == "var", "only Solver.declare_var can have constraints"
-        assert kind in ("min", "max")
-        cls._check_bound(kind, value)
-
-        combo_dflt = "default,lim"
-        cmbs = kwargs.get("combos", "")
-        combos = cls.process_combos(cmbs, combo_dflt, combo_dflt)
-        if isinstance(combos, str):
-            combos = combos.split(",")
-        active = kwargs.get("active", True)
-        const = {
-            "type": kind,
-            "value": value,
-            "var": var,
-            "active": active,
-            "combos": combos,
-            "combo_var": cls.name,
-        }
-        # print(const,cls.__dict__)
-
-        cinx = cls.constraint_exists(type=kind, var=var)
-        inix = cinx is not None
-        if inix:
-            log.debug(f"replacing constraint {cinx} with {kind} {value} {var}")
-            constraint = cls.constraints[cinx]
-            constraint.update(const)
-        else:
-            cls.constraints.append(const)
-
-    @classmethod
-    def constraint_exists(cls, **kw):
-        """check constraints on the system, return its index position if found, else None."""
-        for i, c in enumerate(cls.constraints):
-            if all([c[k] == v for k, v in kw.items()]):
-                return i
-        return None
+        assert getattr(cls, "slvtype", None) == "var", "a limit is added to an unknown (Solver.declare_var)"
+        cls._add_limit(value, kind, tag, active)

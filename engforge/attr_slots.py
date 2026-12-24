@@ -2,7 +2,8 @@
 
 import attrs
 import uuid
-from engforge.attributes import ATTR_BASE
+from engforge.attributes import ATTR_BASE, takes_keywords
+from engforge.selection import own_tags
 import typing as typ
 from engforge.logging import LoggingMixin
 
@@ -51,18 +52,22 @@ class Slot(ATTR_BASE):
     )
 
     @classmethod
+    @takes_keywords
     def define(
         cls,
         *component_or_systems: SLOT_TYPES,
         none_ok=False,
         default_ok=True,
         dflt_kw: dict = None,
+        tag=None,
     ):
         """taking a component or system class as possible input valid input is later validated as an instance of that class or subclass
 
         :param none_ok: the slot may hold None (given at init or assigned later); otherwise None is refused
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits overrides defaults_ok
+        :param tag: the names a problem asks for the part by (``solve(tags="winter")``): what it holds, with
+            all it declares, is in a problem only where it asks for it. Its values are recorded all the same
         """
         from engforge.components import Component
         from engforge.component_collections import ComponentIter
@@ -89,6 +94,7 @@ class Slot(ATTR_BASE):
             none_ok=none_ok,
             default_ok=default_ok,
             dflt_kw=dflt_kw,
+            tags=own_tags(tag),
             instance_class=component_or_systems[0],
             default_options=cls.default_options.copy(),
         )
@@ -99,6 +105,7 @@ class Slot(ATTR_BASE):
         return new_sig
 
     @classmethod
+    @takes_keywords
     def define_iterator(
         cls,
         *component_or_systems: ITERATOR,
@@ -106,6 +113,7 @@ class Slot(ATTR_BASE):
         default_ok: bool = True,
         wide: bool = True,
         dflt_kw: dict = None,
+        tag=None,
     ):
         """taking a type of component iterator, defines an interface that can be 'wide' where all items are executed in the same row when a verb (`System.eval()`, `solve()`, ...) runs.
 
@@ -115,6 +123,7 @@ class Slot(ATTR_BASE):
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits
         :param wide: default is true, will determine if wide dataframe format, or outerproduct format when a verb is called
+        :param tag: the names a problem asks for the collection by, with its members (as `define`)
         """
         from engforge.component_collections import ComponentIter
 
@@ -137,6 +146,7 @@ class Slot(ATTR_BASE):
                 none_ok=none_ok,
                 default_ok=default_ok,
                 dflt_kw=dflt_kw,
+                tags=own_tags(tag),
                 wide=wide,
                 instance_class=component_or_systems[0],
                 default_options=cls.default_options.copy(),

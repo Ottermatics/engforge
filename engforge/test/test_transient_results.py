@@ -55,16 +55,16 @@ class Tank(System):
 
 @forge
 class Capped(System):
-    """dh/dt = q - h; a limit (selected by combos="cap") reads h: hmax >= h"""
+    """dh/dt = q - h; a limit (selected by tags="cap") reads h: hmax >= h"""
 
     h: float = field(default=0.0)
     q: float = field(default=1.0)
     hmax: float = field(default=0.5)
     fill = Time.integrate("h", "dh")
-    qv = Solver.declare_var("q", combos="cap")
-    qv.add_var_constraint(0.0, "min", combos="cap")
-    qv.add_var_constraint(5.0, "max", combos="cap")
-    lim = Solver.constraint_inequality("hmax", "h", combos="cap")
+    qv = Solver.declare_var("q", tag="cap")
+    qv.add_var_constraint(0.0, "min", tag="cap")
+    qv.add_var_constraint(5.0, "max", tag="cap")
+    lim = Solver.constraint_inequality("hmax", "h", tag="cap")
 
     @system_property
     def dh(self) -> float:
@@ -96,9 +96,9 @@ LEGS = []
 
 @forge
 class Legs(Basin):
-    """its step code (selected by combos="legs") runs two kept transients, one after the other"""
+    """its step code (selected by tags="legs") runs two kept transients, one after the other"""
 
-    @Solver.procedure(mode="each", combos="legs")
+    @Solver.procedure(mode="each", tag="legs")
     def legs(self):
         one = yield self.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")
         two = yield self.simulate(duration=0.5, dt=0.25, revert=False, name="leg2")
@@ -107,10 +107,10 @@ class Legs(Basin):
 
 @forge
 class NamedLegs(Basin):
-    """its step code (selected by combos="named") gives two transients it names itself: a kept second,
+    """its step code (selected by tags="named") gives two transients it names itself: a kept second,
     then a second from where it ended"""
 
-    @Solver.procedure(mode="each", combos="named")
+    @Solver.procedure(mode="each", tag="named")
     def legs(self):
         yield self.simulate(duration=0.5, dt=0.25, revert=False, name="leg1")
         yield self.simulate(duration=0.5, dt=0.25, name="leg2")
@@ -163,7 +163,7 @@ class TestTransientReadsAreRefused(unittest.TestCase):
         for laid in (False, True):
             c = Capped()
             with self.assertRaises(IllegalArgument, msg=laid) as said:
-                with c.solve(combos="cap", obj="(q - 2.0)**2") as p:
+                with c.solve(tags="cap", obj="(q - 2.0)**2") as p:
                     if laid:
                         p.simulate(duration=1.0, dt=0.1, name="runs")
                     while p.next():
@@ -408,7 +408,7 @@ class TestWarmStartBothWays(unittest.TestCase):
     def test_chained_transients_in_step_code(self):
         del LEGS[:]
         b = Legs()
-        b.solve(vars="q", obj="(h - 0.6)**2", combos="legs")()
+        b.solve(vars="q", obj="(h - 0.6)**2", tags="legs")()
         self.assertGreater(len(LEGS), 2)
         for one, two in LEGS:
             self.assertEqual(float(one["time"].iloc[0]), 0.0)
@@ -439,7 +439,7 @@ class TestAProblemStepCodeGivesIsReadByItsName(unittest.TestCase):
 
     def test_it_is_read_by_the_name_it_was_given_in_every_form(self):
         obj = "(leg2.h[-1] - 0.6)**2"  # (h after a second from h = 0: q (1 - e^-1))
-        kw = dict(vars="q", obj=obj, combos="named", config={"options": {"maxiter": 20}})
+        kw = dict(vars="q", obj=obj, tags="named", config={"options": {"maxiter": 20}})
         called = NamedLegs()
         called.solve(**kw)()
         opened = NamedLegs()
@@ -456,7 +456,7 @@ class TestAProblemStepCodeGivesIsReadByItsName(unittest.TestCase):
     def test_the_step_codes_own_name_reads_nothing_and_says_what_ran(self):
         b = NamedLegs()
         with self.assertRaises(IllegalArgument) as said:
-            b.solve(vars="q", obj="(SUM(legs.h[-1]) - 0.6)**2", combos="named")()
+            b.solve(vars="q", obj="(SUM(legs.h[-1]) - 0.6)**2", tags="named")()
         self.assertIn("leg1, leg2", str(said.exception))
         self.assertEqual((b.q, b.h, b.time), (1.0, 0.0, 0.0))
         self.assertTrue(clean())
@@ -787,9 +787,9 @@ def solve_plant(p, obj, depth, runs):
 
 @forge
 class Stepper(Basin):
-    """its step code (selected by combos="leg") runs the system on for 0.1 s and keeps it"""
+    """its step code (selected by tags="leg") runs the system on for 0.1 s and keeps it"""
 
-    @Solver.procedure(mode="each", combos="leg")
+    @Solver.procedure(mode="each", tag="leg")
     def leg(self):
         return self.simulate(duration=0.1, dt=0.05, revert=False, name="leg")
 
@@ -838,7 +838,7 @@ class TestAKeptRunInsideAMarch(unittest.TestCase):
             self.assertTrue(clean())
         b = Stepper()
         with self.assertRaises(IllegalArgument) as said:
-            b.simulate(duration=1.0, dt=0.25, combos="leg")()
+            b.simulate(duration=1.0, dt=0.25, tags="leg")()
         self.assertIn("two clocks", str(said.exception))
         self.assertTrue(clean())
 
@@ -906,9 +906,9 @@ class Holder(CopiedTank):
     """a CopiedTank with a value of its own a middle solve finds: (k - 1)^2 is least at k = 1"""
 
     k: float = field(default=0.0)
-    kv = Solver.declare_var("k", combos="middle")
-    kv.add_var_constraint(-5.0, "min", combos="middle")
-    kv.add_var_constraint(5.0, "max", combos="middle")
+    kv = Solver.declare_var("k", tag="middle")
+    kv.add_var_constraint(-5.0, "min", tag="middle")
+    kv.add_var_constraint(5.0, "max", tag="middle")
 
     @system_property
     def off(self) -> float:

@@ -6,8 +6,8 @@ the driver: the lightest pin that still holds, per load: minimize mass over the 
 shear margin kept at or above zero.
 
 - The pin declares its own unknown (d, bounded), its objective (mass) and
-  its limit (margin >= 0), tagged combos="size"; the study is `eval` over the input matrix and the
-  driver is `solve(combos="size", F=loads)`, a list input sweeping one point each.
+  its limit (margin >= 0), tagged "size"; the study is `eval` over the input matrix and the
+  driver is `solve(tags="size", F=loads)`, a list input sweeping one point each.
 - No answer key in the file: the sizing formula lives only in the test.
 - The sized diameter holds to about 1e-12 of the closed form (worst 1.1e-12 over 5 to 80 kN;
   SLSQP on a smooth objective with one active limit).
@@ -30,11 +30,11 @@ class HingePin(System):
     rho: float = field(default=7850.0)  # steel, kg/m3
 
     # the driver's problem, declared where the pin is
-    size_d = Solver.declare_var("d", combos="size")
-    size_d.add_var_constraint(1e-3, "min", combos="size")
-    size_d.add_var_constraint(0.1, "max", combos="size")
-    light = Solver.objective("mass", kind="min", combos="size")
-    holds = Solver.con_ineq("margin", 0.0, combos="size")
+    size_d = Solver.declare_var("d", tag="size")
+    size_d.add_var_constraint(1e-3, "min")
+    size_d.add_var_constraint(0.1, "max")
+    light = Solver.objective("mass", kind="min", tag="size")
+    holds = Solver.con_ineq("margin", 0.0, tag="size")
 
     @system_property
     def area(self) -> float:
@@ -63,7 +63,7 @@ def study(loads: list, diameters: list) -> list:
 
 def size_for(loads: list) -> list:
     """the lightest pin that holds, per load: [d]"""
-    df = HingePin().solve(combos="size", F=loads)().dataframe
+    df = HingePin().solve(tags="size", F=loads)().dataframe
     return list(df["d"])
 
 

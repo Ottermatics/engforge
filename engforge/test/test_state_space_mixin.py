@@ -8,6 +8,7 @@ import unittest
 import numpy as np
 
 from engforge import System, Component, forge, field, Slot, Time
+from engforge.problem import IllegalArgument
 from engforge.system_reference import Ref
 
 
@@ -138,6 +139,18 @@ class TestTheSeam(unittest.TestCase):
         self.assertTrue(out["success"])
         self.assertAlmostEqual(h.part.x, 1.5, places=6)
         self.assertGreater(getattr(h.part, "built", 0), 0)
+
+    def test_its_state_is_asked_for_and_left_out_by_name(self):
+        for tags in ("part.x", "part.*", "*.x", "states"):
+            with self.subTest(tags):
+                self.assertEqual(len(Holds(part=Decay()).simulate(dt=0.5, duration=1.0, tags=tags)().dataframe), 3)
+        for tags in ("!part.x", "!part", "!states", "!*.x"):
+            with self.subTest(tags), self.assertRaises(IllegalArgument) as refusal:
+                Holds(part=Decay()).simulate(dt=0.5, duration=1.0, tags=tags)()
+            self.assertIn("nothing to integrate", str(refusal.exception))
+        with self.assertRaises(IllegalArgument) as refusal:
+            Holds(part=Decay()).simulate(dt=0.5, duration=1.0, tags="!part.xx")()
+        self.assertIn("did you mean 'part.x'", str(refusal.exception))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ opens it, runs the block once inside it and runs the points when the block is le
   intervals; ``dt="adaptive"``: a row at each step the stepper's tolerances allow).
 
 Every verb takes its inputs as keywords or ``inputs=`` (a dict of factors, or a list of dicts: the
-rows), ``combos=`` (the selection), ``revert=`` (put back every field the run changed when it ends;
+rows), ``tags=`` (the selection), ``revert=`` (put back every field the run changed when it ends;
 defaults: eval and simulate put back, solve and search keep), ``after=`` (start from the end state of
 another problem's run), ``on_fail=`` (what a failure does), ``settle_tol=``, ``name=`` and ``lift=``.
 Each point starts from the state the problem started at; a solve or a search starts its unknowns
@@ -60,7 +60,7 @@ class SolverMixin(SolveableMixin):
         :param inputs: the input matrix, ``{field: value | [values]}``, or the rows, ``[{field:
             value}, ...]``; flat keywords work too (the field ``name`` is given here: ``name=``
             names the problem)
-        :param kwargs: inputs, and the options every verb takes: ``combos=`` (which signals and
+        :param kwargs: inputs, and the options every verb takes: ``tags=`` (which signals and
             procedures are on), ``revert=`` (put back every field the run changed when it ends;
             default True), ``after=``, ``on_fail=``, ``settle_tol=``, ``name=`` (names the problem
             where a problem's step runs it: that problem's expressions read its values by this
@@ -75,7 +75,7 @@ class SolverMixin(SolveableMixin):
 
         :param inputs: the input matrix, ``{field: value | [values]}``, or the rows; flat keywords
             work too
-        :param kwargs: inputs, the options every verb takes (``combos=``, ``revert=``, ``after=``,
+        :param kwargs: inputs, the options every verb takes (``tags=``, ``revert=``, ``after=``,
             ``on_fail=``, ...), ``config=`` (the optimizer's settings: ``method``, ``tol``,
             ``options``, ``success_thresh``) and ``steady=`` (True: every state an unknown and every
             rate an equation equal to 0; a dict ``{state path: rate}`` holds those rates at the
@@ -85,7 +85,7 @@ class SolverMixin(SolveableMixin):
         unknowns; a pattern names the declared unknowns it matches, and a dict ``{path: {"min":
         .., "max": ..}}`` bounds a field no declaration names), ``obj="quality"`` with
         ``kind="min" | "max"`` (the objective), ``zeros="gap"`` (equations: each path equal to
-        zero). A problem named this way has only what is named, plus what a ``combos=`` given
+        zero). A problem named this way has only what is named, plus what a ``tags=`` given
         with it selects. A named unknown is the one declared on that field, with every bound
         declared on it; a field no declaration names is an unknown without bounds.
 
@@ -126,7 +126,7 @@ class SolverMixin(SolveableMixin):
         (``result.cases[i].dataframe``; ``result.dataframe`` is every point).
 
         Inputs work like `solve`: scalar values set the starting state, lists sweep (one transient
-        per point, each from the state and the time the problem started at), and ``combos=`` picks
+        per point, each from the state and the time the problem started at), and ``tags=`` picks
         the integrators and solver declarations. ``run_solver=True`` solves the problem's unknowns
         at every rate evaluation, with the settings ``config=`` gives. Run inside another problem
         (e.g. from a procedure) it is its own problem.

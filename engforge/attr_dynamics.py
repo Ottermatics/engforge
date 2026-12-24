@@ -1,5 +1,6 @@
-from engforge.attributes import ATTR_BASE, AttributeInstance
+from engforge.attributes import ATTR_BASE, AttributeInstance, takes_keywords
 from engforge.dims import Dim
+from engforge.selection import own_tags
 
 
 # Instance & Attribute definition for integration vars
@@ -44,10 +45,6 @@ class IntegratorInstance(AttributeInstance):
 
         return self.rate_ref.value(self.system, graph.innermost(self.system))
 
-    @property
-    def combos(self):
-        return self.solver.combos
-
 
 class Integrator(ATTR_BASE):
     """the template of an integrator: a variable marched along an axis at a rate. Declared with
@@ -70,7 +67,7 @@ class Integrator(ATTR_BASE):
         rate: "system_property",
         mode: str = "euler",
         active=True,
-        combos="default",
+        tag=None,
         axis=None,
     ):
         """Defines an ODE like integrator: `var` changes along `axis` (default `Time`) at `rate`.
@@ -88,7 +85,7 @@ class Integrator(ATTR_BASE):
             active=active,
             axis=axis if axis is not None else Time,
             constraints=[],
-            combos=cls.process_combos(combos, add_combos=f"time,{var}"),
+            tags=own_tags(tag),
         )
         return cls._setup_cls(new_name, new_dict)
 
@@ -101,60 +98,21 @@ class Integrator(ATTR_BASE):
         graph.check_declaration(instance, cls)
 
     @classmethod
-    def add_var_constraint(cls, value, kind="min", **kwargs):
+    @takes_keywords
+    def add_var_constraint(cls, value, kind="min", *, tag=None, active=True):
         """a limit of the integrated state: a march holds the state within its limits. Its rate is 0
         where the state is at or past its min and the rate is negative, or at or past its max and the
         rate is positive, and the state is written into its field within them
-        (`problem.drivers.integral_rate`). A problem takes a limit by its combos and `active` as it
-        takes an unknown's bounds (`problem.compiled._taken_bound`). It is declared in the class body,
-        after its integrator: a built one takes no other.
+        (`problem.drivers.integral_rate`). It goes with its state: a problem that has the state has its
+        limits, one with a tag where it asks for it. It is declared in the class body, after its
+        integrator: a built one takes no other.
 
         :param value: a number, or a function of the integrator's system, f(system)
         :param kind: "min" or "max"
-        :param combos: the limit's combos (with "default" and "lim"); ``active=False``: taken only
-            where ``combos=`` names it
+        :param tag: the names a problem asks for this limit by; ``active=False``: it is there only where
+            ``tags=`` gives its path (``x.min``)
         """
-        assert cls is not Integrator, f"must set constraint on an integrator declaration"
-        # assert not cls.constraint_exists(type=kind,var=var), f"constraint already exists!"
-        assert isinstance(value, (int, float)) or callable(
-            value
-        ), f"only int,float or callables allow. Callables must take system as argument"
-
-        var = cls.var
-        assert var is not None, "must provide var on non-var solvers"
-        assert kind in ("min", "max")
-        cls._check_bound(kind, value)
-        combo_dflt = "default,lim"
-        cmbs = kwargs.get("combos", "")
-        combos = cls.process_combos(cmbs, combo_dflt, combo_dflt)
-        if isinstance(combos, str):
-            combos = combos.split(",")
-        active = kwargs.get("active", True)
-        const = {
-            "type": kind,
-            "value": value,
-            "var": var,
-            "active": active,
-            "combos": combos,
-            "combo_var": cls.name,
-        }
-        # print(const,cls.__dict__)
-
-        cinx = cls.constraint_exists(type=kind, var=var)
-        inix = cinx is not None
-        if inix:
-            constraint = cls.constraints[cinx]
-            constraint.update(const)
-        else:
-            cls.constraints.append(const)
-
-    @classmethod
-    def constraint_exists(cls, **kw):
-        """check constraints on the system, return its index position if found, else None."""
-        for i, c in enumerate(cls.constraints):
-            if all([c[k] == v for k, v in kw.items()]):
-                return i
-        return None
+        cls._add_limit(value, kind, tag, active)
 
 
 #: the time axis, in seconds: `Time.integrate(var, rate)` declares an integrator in time

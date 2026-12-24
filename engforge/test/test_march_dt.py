@@ -51,11 +51,11 @@ class Ramp(System):
 
 @forge
 class Watched(Tank):
-    """its step code (selected by combos="watch") reads the state at each output time"""
+    """its step code (selected by tags="watch") reads the state at each output time"""
 
     seen: float = field(default=0.0)
 
-    @Solver.procedure(mode="each", combos="watch")
+    @Solver.procedure(mode="each", tag="watch")
     def watch(self):
         self.seen = self.h
 
@@ -167,7 +167,7 @@ class Tagged(Component):
     seen: float = field(default=0.0)
     peeked = 0
 
-    @Solver.procedure(mode="each", combos="watch")
+    @Solver.procedure(mode="each", tag="watch")
     def peek(self):
         Tagged.peeked += 1
 
@@ -473,8 +473,8 @@ class TestCodeAtOutputTimesUnderAdaptive(unittest.TestCase):
         return text
 
     def test_step_code_is_refused_when_the_problem_is_built(self):
-        self.refused(lambda: Watched().simulate(dt="adaptive", duration=1.0, combos="watch"), "step code (watch)")
-        rows = Watched().simulate(dt=0.25, duration=1.0, combos="watch")().dataframe  # (followed)
+        self.refused(lambda: Watched().simulate(dt="adaptive", duration=1.0, tags="watch"), "step code (watch)")
+        rows = Watched().simulate(dt=0.25, duration=1.0, tags="watch")().dataframe  # (followed)
         np.testing.assert_array_equal(rows["seen"], rows["h"])
 
     def test_a_post_signal_or_a_post_procedure_is_refused_when_the_problem_is_built(self):
@@ -513,14 +513,14 @@ class TestCodeAtOutputTimesUnderAdaptive(unittest.TestCase):
         rig.probe = Probe()
         self.refused(pb, "step code (look)")
 
-    def test_combos_given_as_any_iterable_select_as_a_run_selects(self):
+    def test_tags_given_as_any_iterable_select_as_a_run_selects(self):
         import pandas as pd
 
         for names in (np.array(["watch"]), {"watch": 1}.keys(), pd.Index(["watch"])):
-            self.refused(lambda: Watched().simulate(dt="adaptive", duration=1.0, combos=names), "step code (watch)")
-        rows = Tank().simulate(dt="adaptive", duration=1.0, combos=np.array(["default"]))().dataframe
+            self.refused(lambda: Watched().simulate(dt="adaptive", duration=1.0, tags=names), "step code (watch)")
+        rows = Tank().simulate(dt="adaptive", duration=1.0, tags=np.array(["default"]))().dataframe
         np.testing.assert_allclose(rows["h"], 2.0 * (1.0 - np.exp(-rows["time"])), rtol=1e-6, atol=1e-9)
-        rows = Watched().simulate(dt=0.25, duration=1.0, combos=np.array(["watch"]))().dataframe  # (followed)
+        rows = Watched().simulate(dt=0.25, duration=1.0, tags=np.array(["watch"]))().dataframe  # (followed)
         np.testing.assert_array_equal(rows["seen"], rows["h"])
 
 
@@ -595,16 +595,16 @@ class TestCodeInputsBring(unittest.TestCase):
 
     def test_the_code_an_input_brings_is_taken_by_its_path_as_a_run_takes_it(self):
         Tagged.peeked = 0
-        for combos in ("default", "default,watch,!gauge.peek"):  # (not taken: it runs)
-            rows = Bench().simulate("adaptive", 1.0, gauge=Tagged(), combos=combos)().dataframe
+        for tags in ("default", "default,watch,!gauge.peek"):  # (not taken: it runs)
+            rows = Bench().simulate("adaptive", 1.0, gauge=Tagged(), tags=tags)().dataframe
             self.assertEqual(times_of(rows)[-1], 1.0)
-        for combos in ("default,watch", "default,gauge.*"):
-            built = lambda: Bench().simulate("adaptive", 1.0, gauge=Tagged(), combos=combos)
+        for tags in ("default,watch", "default,gauge.*"):
+            built = lambda: Bench().simulate("adaptive", 1.0, gauge=Tagged(), tags=tags)
             self.refused(built, "step code (peek)", *self.ADAPTIVE)
         grouped = {"q,gauge": [(1.0, None), (2.0, Tagged())]}  # (a group of inputs puts one in at its second row)
-        self.refused(lambda: Bench().simulate("adaptive", 1.0, combos="default,watch", **grouped), "step code (peek)")
+        self.refused(lambda: Bench().simulate("adaptive", 1.0, tags="default,watch", **grouped), "step code (peek)")
         self.assertEqual(Tagged.peeked, 0)
-        rows = Bench().simulate(0.25, 1.0, gauge=Tagged(), combos="default,gauge.*")().dataframe  # (a float dt)
+        rows = Bench().simulate(0.25, 1.0, gauge=Tagged(), tags="default,gauge.*")().dataframe  # (a float dt)
         self.assertEqual(Tagged.peeked, len(rows))
 
     def test_a_float_dt_runs_the_code_an_input_brings_at_each_output_time(self):

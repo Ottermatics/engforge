@@ -166,8 +166,7 @@ class TestRunByRun(unittest.TestCase):
             value("INT(runs.q[time=0.1:0.3])", Reader(runs=(A,))), _trap(A[1:4], times(5)[1:4]), places=12
         )
 
-    def test_the_removed_spellings_of_round_four_now_read_by_the_rule(self):
-        # (RMS, PEAK, LAST, FIRST as the rule spells them, against numpy)
+    def test_a_root_mean_square_a_peak_an_end_and_a_start(self):
         rms = [math.sqrt(np.mean(np.square(A))), math.sqrt(np.mean(np.square(B)))]
         self.assertAlmostEqual(value("SUM(SQRT(MEAN(runs.q**2, by=run)))"), sum(rms), places=12)
         self.assertAlmostEqual(value("SQRT(MEAN(runs.q**2))", Reader(runs=(A,))), rms[0], places=12)
@@ -189,8 +188,8 @@ class TestRunByRun(unittest.TestCase):
             FUNCTIONS.pop("TOP2", None)
 
 
-class TestTheRemovedNames(unittest.TestCase):
-    def test_each_removed_name_is_refused_naming_its_spelling(self):
+class TestNamesOfOtherLanguages(unittest.TestCase):
+    def test_each_is_refused_naming_its_spelling_here(self):
         for text, fix in (
             ("AVG(runs.q[-3:])", "MEAN(runs.q[-3:])"),
             ("avg(runs.q)", "MEAN(runs.q)"),

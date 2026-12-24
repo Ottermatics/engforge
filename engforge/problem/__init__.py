@@ -7,8 +7,8 @@ and is driven through its points, a solve or a march (`drivers`). A problem step
 children, its expressions, `dt`, transients and the inputs a reverting child put back is `checks`. The
 classes, the objects and the problems open on them are mapped on one graph (`graph`)."""
 
-from engforge.problem.options import IllegalArgument, RunError
+from engforge.problem.options import IllegalArgument, ProblemWarning, RunError
 from engforge.problem.problem import Problem
 from engforge.problem.scope import Scope
 
-__all__ = ["IllegalArgument", "Problem", "RunError", "Scope"]
+__all__ = ["IllegalArgument", "Problem", "ProblemWarning", "RunError", "Scope"]

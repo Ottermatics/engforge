@@ -7,26 +7,17 @@ every context that writes what it reads, a loop's members together. Also the lay
 through (`Layout`, `LiftRef`)."""
 
 import os
-import fnmatch
 import re
 from collections import OrderedDict
 from collections.abc import Mapping
 
 from engforge import access
-from engforge.binding import bind, bind_records, parts
+from engforge.binding import bind, bind_records, declared, Declared, excluded, limits_on, parts, taken_limits
 from engforge.expressions import FUNCTIONS, ExpressionError, parse as parse_expression
-from engforge.problem.options import IllegalArgument, log
-from engforge.problem.graph import graph, is_collection
-from engforge.solver_utils import (
-    create_constraint,
-    filter_combos,
-    left_out,
-    named_by,
-    named_in_full,
-    procedure_taken,
-    ref_to_val_constraint,
-    str_list_f,
-)
+from engforge.problem.options import asked, IllegalArgument
+from engforge.problem.graph import graph, is_collection, WIDE
+from engforge.selection import matcher
+from engforge.solver_utils import create_constraint, ref_to_val_constraint
 from engforge.system_reference import Ref, RefFan
 
 
@@ -43,10 +34,6 @@ KEPT_BINDINGS = 8
 KEPT_LAYOUTS = 64
 _LAID = {}
 _UNSEEN = object()
-
-
-# the options a binding does not read: a problem applies them to its own copy (`_named_at_call`)
-_UNBOUND_OPTIONS = frozenset(("vars", "obj", "zeros", "kind"))
 
 
 class CompileCacheError(AssertionError):
@@ -158,42 +145,30 @@ def _state_name(int_name: str, inst) -> str:
     return f"{head}.{inst.var}" if dot else inst.var
 
 
-def _declared_bounds(system, path):
-    """the declared (min, max) of the solver var at `path` on `system`, for a lifted unknown the
-    outer optimizer must bound (differential evolution needs both). (None, None) when the var has no
-    declared bound. Read off the component's solver-var declaration for that field; a path that
-    names nothing raises (`graph.locate`)."""
-    comp = graph.locate(system, path).comp
-    field = path.rpartition(".")[2]
-    lo = hi = None
-    for inst in (getattr(comp, "solvers", None) or {}).values():
-        slv = getattr(inst, "solver", None)
-        if slv is None or getattr(slv, "slvtype", None) != "var" or getattr(slv, "var", None) != field:
-            continue
-        for con in getattr(inst, "constraints", ()) or ():
-            if con.get("type") == "min" and isinstance(con.get("value"), (int, float)):
-                lo = con["value"]
-            elif con.get("type") == "max" and isinstance(con.get("value"), (int, float)):
-                hi = con["value"]
-    return (lo, hi)
+def _declared_bounds(system, path, selection):
+    """the declared (min, max) of the unknown at `path` on `system`, for a lifted unknown the outer
+    optimizer must bound (differential evolution needs both): its limits as an unknown named at the call
+    has them (`taken_limits`, `selection`: what its child asks for), None where it has none. One that is a
+    function is refused, and a path that names nothing raises (`graph.locate`)."""
+    address = graph.locate(system, path).address
+    limits = [
+        one for one in declared(system)
+        if one.of is not None and one.of.kind == "unknowns" and getattr(one.inst.var, "address", None) == address
+    ]
+    lows, highs = taken_limits(limits, selection, named=True)
+    if any(map(callable, (*lows, *highs))):
+        raise IllegalArgument(
+            f"lift={path!r}: a limit declared on it is a function, and the solve around takes numbers for "
+            f"the limits of an unknown it drives for a problem inside it. Leave that limit out of the "
+            f"problem that lifts it (tags='!{path}.min' or '!{path}.max'), or solve for {path} in that problem"
+        )
+    return max(lows, default=None), min(highs, default=None)
 
 
 # Kept bindings: a problem's references (binding.bind) are bound once per arrangement of its root
-# and kept on the root, so the next problem on the same arrangement and options takes them instead
+# and what it asks for, and kept on the root, so the next problem on the same takes them instead
 # of walking and binding the tree again. What a problem makes of a binding (its unknowns, objective
 # and equations, constraints) is its own and made every time.
-def _frozen(value):
-    """`value` as part of a key: lists and tuples as tuples, dicts and sets in one order, anything
-    else with its type (True, 1 and numpy.True_ compare equal, but an option tested for True itself
-    tells them apart); TypeError when it is no key"""
-    if isinstance(value, (list, tuple)):
-        return tuple(_frozen(v) for v in value)
-    if isinstance(value, Mapping):
-        return ("{}", tuple(sorted((repr(k), _frozen(v)) for k, v in value.items())))
-    if isinstance(value, (set, frozenset)):
-        return ("set", tuple(sorted(repr(_frozen(v)) for v in value)))
-    hash(value)
-    return (type(value), value)
 
 
 def _arrangement(system):
@@ -232,19 +207,15 @@ def _arrangement(system):
     return tuple(out)
 
 
-def _binding_key(sesh):
-    """the key a binding for `sesh` is kept under on its root: the classes and the expression functions
-    (the generation of each: a reference to an expression holds the functions it calls), the
-    arrangement of its objects, the options a binding reads and whether it binds dynamics; None when
-    no binding of it is kept"""
+def _binding_key(sesh, selection):
+    """the key a binding for `sesh`, asking for `selection`, is kept under on its root: the classes and the
+    expression functions (the generation of each: a reference to an expression holds the functions it
+    calls), the arrangement of its objects, the selection and whether it binds dynamics; None when no
+    binding of it is kept"""
     arrangement = _arrangement(sesh.system)
     if arrangement is None:
         return None
-    try:
-        options = _frozen({k: v for k, v in sesh._slv_kw.items() if k not in _UNBOUND_OPTIONS})
-    except TypeError:
-        return None
-    return ((graph.generation, FUNCTIONS.generation), arrangement, options, bool(sesh.check_dynamics))
+    return ((graph.generation, FUNCTIONS.generation), arrangement, selection.key, bool(sesh.check_dynamics))
 
 
 def _kept(system, key):
@@ -282,12 +253,10 @@ def _own(bound) -> tuple:
     shared"""
     records, numbers, solver = bound
     solver = dict(solver)
-    for part in ("attrs", "type", "skipped"):
-        table = solver.get(part)
-        if isinstance(table, dict):
-            solver[part] = {k: v.copy() if isinstance(v, (dict, list)) else v for k, v in table.items()}
-    if isinstance(solver.get("missing"), dict):
-        solver["missing"] = dict(solver["missing"])
+    for part in ("attrs", "type"):
+        solver[part] = {k: v.copy() for k, v in solver[part].items()}
+    for part in ("limits", "missing"):
+        solver[part] = dict(solver[part])
     return records, numbers, solver
 
 
@@ -328,7 +297,8 @@ def _binding_difference(kept, made, path=""):
             if found:
                 return found
         return None
-    if kept is made or (type(kept) is type(made) and isinstance(kept, (str, int, float, bool)) and kept == made):
+    plain = (str, int, float, bool, frozenset)
+    if kept is made or (type(kept) is type(made) and isinstance(kept, plain) and kept == made):
         return None
     return f"{path}: {kept!r} is not {made!r}"
 
@@ -667,51 +637,28 @@ def _rate_plan(run, intl_refs) -> tuple:
     """a march's rates laid out once per build and set of states: (the states, the build's tables,
     each state's position by name, (position or None, integrator) in declaration order, (name,
     component) of each dynamic component, (position, integrator, its mins, its maxes) of each
-    integrator with a limit the problem takes (`_limits`))"""
+    integrator with a limit the problem has (`limits_of`))"""
     plan = run.root.plan
     index = {p: i for i, p in enumerate(intl_refs)}
-    integrators = tuple(
-        (index.get(_state_name(name, trdct)), trdct) for name, trdct in plan.integrators.items()
-    )
-    limited = []
-    for i, inst in integrators:
-        lows, highs = _limits(run, inst)
+    integrators, limited = [], []
+    for name, inst in plan.integrators.items():
+        state = _state_name(name, inst)
+        i = index.get(state)
+        integrators.append((i, inst))
+        lows, highs = limits_of(run, state)
         if i is not None and (lows or highs):
             limited.append((i, inst, lows, highs))
     return (
-        intl_refs, plan._sys_refs, index, integrators, tuple(plan.dynamic_comps.items()), tuple(limited)
+        intl_refs, plan._sys_refs, index, tuple(integrators), tuple(plan.dynamic_comps.items()), tuple(limited)
     )
 
 
-def _limits(run, inst) -> tuple:
-    """``(mins, maxes)``: the limits of the integrator `inst` (its ``add_var_constraint``; each a
-    number or a function of its system) the problem takes, as it takes an unknown's bounds
-    (`_taken_bound`); one declared at the call keeps every one"""
-    lows, highs = [], []
-    named = declared_at_call(inst)
-    for con in getattr(inst.class_attr, "constraints", None) or ():
-        if con.get("value") is not None and _taken_bound(run, con, inst, named):
-            (lows if con["type"] == "min" else highs).append(con["value"])
-    return tuple(lows), tuple(highs)
-
-
-def _taken_bound(run, con, inst, named) -> bool:
-    """whether the problem takes the bound `con` (a constraint ``add_var_constraint`` declares on
-    `inst`, an unknown or an integrator): an exclusion of ``combos=`` (``!x``) that matches its
-    declaration's name or one of its combos leaves it out; an inactive one is taken where ``combos=``
-    names it in full; otherwise one of its combos is selected, or ``combos=`` names it (`named`: the
-    declaration was named at the call, and keeps every bound)"""
-    if "combos" not in con:
-        return True
-    combos, name, extra_kw = con["combos"], con["combo_var"], run.kwargs
-    tags = [t for t in str_list_f(combos or []) if isinstance(t, str)]
-    if left_out(name, tags, extra_kw):
-        return False
-    if not con.get("active", True) and not named_in_full(name, extra_kw):
-        return False
-    if combos and not named:
-        return bool(filter_combos(name, inst, extra_kw, combos) or named_by(name, extra_kw))
-    return True
+def limits_of(run, path) -> tuple:
+    """``(mins, maxes)`` of the unknown or the state at `path`: the limits declared on it that the problem
+    has (`binding.taken_limits`), each a number or a function of its system"""
+    plan = run.root.plan
+    limits = plan._sys_refs["limits"].get(path, ())
+    return taken_limits(limits, run.root.selection, named=path in plan._named_vars)
 
 
 def _read_option(option, text):
@@ -744,14 +691,6 @@ def _step_code_term(system, path):
         if path.startswith(name + "."):
             return name, path[len(name) + 1 :]
     return None
-
-
-def _named(name) -> "callable":
-    """whether a problem's name is `name`, or matches it where it has a ``*`` in it (any part of a
-    name: ``run_*``, ``*sims*``, ``*`` every name)"""
-    from engforge.results import _matcher
-
-    return _matcher(name)
 
 
 def _with_key(text, path, key) -> str:
@@ -812,9 +751,6 @@ class Plan:
         self._named_vars = ()
         self._named_zeros = ()
         self._named_objs = {}
-        # named at the call with no combos=: of the signals and procedures tagged with combos it has
-        # none (the untagged ones are in every problem)
-        self._only_untagged = False
         # {name: [(option, expression, value)]}: what obj= / zeros= read of the problems it runs at its
         # steps (its children, its step code's, its loop body's)
         self._child_terms = None
@@ -888,13 +824,9 @@ class Plan:
     def integrator_var_refs(self):
         """the transient state: the dynamic states and the integrated fields, each under its path
         from the system (two components of one class each have their own)"""
-        dc = self.dynamic_state.copy()
-        for int_name, intinst in self.integrators.items():
-            key = _state_name(int_name, intinst)
-            if key in dc:
-                raise KeyError(f"conflict with integrator name {key} and dynamic state")
-            dc.update({key: intinst.var_ref})
-        return dc
+        out = self.dynamic_state
+        out.update((_state_name(name, inst), inst.var_ref) for name, inst in self.integrators.items())
+        return out
 
     # X solver variable refs
     @property
@@ -956,21 +888,36 @@ def compile(run, force=False) -> bool:
     sesh.plan._volatile_refs = volatile
 
     # the references of the tree as it is now: one walk (binding.bind) per arrangement of its
-    # objects and options, kept on the root for the next problem on the same (`_kept`)
-    key = None if volatile else _binding_key(sesh)
-    bound = _kept(sesh.system, key) if key is not None else None
-    fresh = bound is None
-    if fresh:
-        bound = bind(sesh.system, sesh._slv_kw, check_dynamics=sesh.check_dynamics)
-    elif VERIFY_JIT:
-        made = bind(sesh.system, sesh._slv_kw, check_dynamics=sesh.check_dynamics)
-        # (a tree that moved while it was bound again is no measure of the kept binding)
-        found = graph.structure == seen and _binding_difference(tuple(bound), tuple(made), "binding")
-        if found:
-            raise CompileCacheError(
-                f"the binding kept for {sesh.system.identity} differs from the one its tree "
-                f"gives now, at {found}"
-            )
+    # objects and selection, kept on the root for the next problem on the same (`_kept`)
+    fresh = []  # the bindings made for this build, each with its key
+
+    def binding(selection):
+        key = None if volatile else _binding_key(sesh, selection)
+        bound = _kept(sesh.system, key) if key is not None else None
+        if bound is None:
+            bound = bind(sesh.system, selection, check_dynamics=sesh.check_dynamics)
+            fresh.append((key, bound))
+        elif VERIFY_JIT:
+            made = bind(sesh.system, selection, check_dynamics=sesh.check_dynamics)
+            # (a tree that moved while it was bound again is no measure of the kept binding)
+            found = graph.structure == seen and _binding_difference(tuple(bound), tuple(made), "binding")
+            if found:
+                raise CompileCacheError(
+                    f"the binding kept for {sesh.system.identity} differs from the one its tree "
+                    f"gives now, at {found}"
+                )
+        return key, bound
+
+    selection = asked(sesh._slv_kw)
+    key, bound = binding(selection)
+    named = _parts_named(sesh, bound.solver["out"])
+    if named:  # (what a call names is in its problem, with the part that has it)
+        selection = selection.bringing(part for _, part in named)
+        key, bound = binding(selection)
+        for text, part in named:
+            if part in bound.solver["out"]:
+                raise IllegalArgument(f"{text} is in the part {part}, which tags={str(selection)!r} leaves out")
+    sesh.selection = selection
     sesh.plan._all_refs, sesh.plan._num_refs, sesh.plan._sys_refs = _own(bound)
     _named_at_call(sesh)
     refresh_procedures(sesh)
@@ -980,14 +927,17 @@ def compile(run, force=False) -> bool:
     # objects the tree does not hold, so its binding and its pre pass are for this build alone
     if graph.structure != seen:
         key = None
-    elif fresh and key is not None:
-        _keep(sesh.system, key, bound)
+    else:
+        for its, made in fresh:
+            if its is not None:
+                _keep(sesh.system, its, made)
 
     # Problem Variable Definitions: an unknown on any name of a signal class is its root
     sesh.plan._aliases = _signal_classes(sesh)
     sesh.plan._kept = (sesh.system, key, bound)
     sesh.plan._pre_pass = _lay_out_pre_pass(sesh, key, bound)
     _leave_unknowns_around(sesh)
+    _refuse_two_roles(sesh)
     sesh.plan.Xref = _condensed_vars(sesh)
 
     # Loud naming contract: every solver unknown must exist in the refs an x is written
@@ -1015,16 +965,21 @@ def compile(run, force=False) -> bool:
 
 def _named_at_call(run):
     """``vars=``, ``obj=`` and ``zeros=`` name this problem's unknowns, objective and equations
-    by path. A problem named this way has only what is named, plus what a ``combos=`` given at
-    the call selects (the declarations a plain call selects by default are not in it; signals
-    and procedures follow the combos as always). A named part replaces that part of the
-    selection.
+    by path. A problem named this way has no other unknown, objective, equation or limit, but those a
+    ``tags=`` given at the call asks for; its signals, states and procedures are those with no tag, and
+    those such a ``tags=`` asks for. A named part replaces that part of the selection; ``vars=""`` names
+    no unknown.
 
     A named unknown is the one declared on that field (by the path declared or the records' path),
-    with every bound declared on it whatever their combos; a field no declaration names is an
-    unknown without bounds, or with those a dict gives (``vars={"w": {"min": 0, "max": 2}}``). A
-    pattern (``*``) names every active declared unknown whose path it matches. An objective is
-    minimized (``kind="max"``: maximized); an equation is its path equal to zero.
+    with every limit declared on it whatever their tags; a field no declaration names is an
+    unknown without limits, or with those a dict gives (``vars={"w": {"min": 0, "max": 2}}``). A
+    pattern (``*``) names every active declared unknown whose path it matches. What an exclusion of
+    ``tags=`` names is not there: no pattern picks it, and naming it in full is refused.
+
+    An entry of ``obj=`` or ``zeros=`` is the declared objective or equation of that name, those active
+    that a pattern matches (`_declared_named`), or an expression of the system's paths: an objective is
+    minimized (``kind="max"``: maximized; a declared one goes by its own kind), an equation is its value
+    equal to zero.
 
     A simulate's point gives a field a value over time (`trace.Trace`, the run's `_point_traces`
     while the point is open): declared for the run (`Trace.declare`), a `Trace.input` as a signal of
@@ -1039,7 +994,6 @@ def _named_at_call(run):
     types = sesh.plan._sys_refs["type"].setdefault("solver", {})
     sesh.plan._named_vars = sesh.plan._named_zeros = ()
     sesh.plan._named_objs = {}
-    sesh.plan._only_untagged = False
     sesh.plan._child_terms = {}
     first = {}  # the signals given, by table: first in its declared order
     marched = None  # where the states marched already are (a field has one address, whatever path names it)
@@ -1056,6 +1010,8 @@ def _named_at_call(run):
                     f"already: one state, one rate"
                 )
             marched.add(state)
+            one = Declared(_state_name(name, inst), "states", name=name, owner=system, inst=inst)
+            sesh.plan._sys_refs["limits"][one.path] = list(limits_on(one))
         tables = [(sesh.plan._sys_refs["type"].setdefault(family, {}), inst)] + [
             (attrs.setdefault(f"{family}.{part}", {}), ref) for part, ref in inst.as_ref_dict().items()
         ]
@@ -1069,26 +1025,18 @@ def _named_at_call(run):
         table.clear()
         table.update(given)
         table.update(rest)
-    parts =("solver.var", "solver.obj", "solver.eq", "solver.ineq")
+    solved = ("solver.var", "solver.obj", "solver.eq", "solver.ineq")
     if all(kw.get(option) is None for option in ("vars", "obj", "zeros")):
         if kw.get("kind") is not None:
             raise IllegalArgument(f"kind={kw['kind']!r} goes with an objective named with obj=")
         return
-    if not sesh._combos_given:
-        for part in parts:
+    if kw.get("tags") is None:
+        for part in solved:
             attrs[part] = {}
-        # signals and procedures tagged with combos are selected by combos too: such a problem
-        # has the untagged ones (physics, in every problem) and no others
-        sesh.plan._only_untagged = True
-        signals = attrs.get("signal.signal") or {}
-        tagged = lambda s: getattr(getattr(s, "signal", None), "tagged", False)
-        for name in [n for n, s in signals.items() if tagged(s)]:
-            for part in ("signal.target", "signal.source", "signal.signal"):
-                (attrs.get(part) or {}).pop(name, None)
 
     def names_of(option) -> list:
         given = kw.get(option)
-        if given is None:
+        if given is None or option == "vars" and _names_none(given):
             return []
         given = list(given) if isinstance(given, Mapping) else given
         given = given if isinstance(given, (list, tuple)) else [given]
@@ -1111,62 +1059,72 @@ def _named_at_call(run):
             ref = None
         if ref is None:
             raise IllegalArgument(
-                f"{option}={name!r}: {system.classname} has no field or property at that path"
+                f"{option}={name!r}: {type(system).__name__} has no field or property at that path"
             )
         return ref
 
+    left = excluded(system, sesh.selection)
     names = names_of("vars")
-    if names:
+    if kw.get("vars") is not None:
         fields = sesh.plan._num_refs["attributes"]  # every number field the system reaches, by path
-        states = sesh.plan.integrator_var_refs  # the integrated and dynamic states, by path
         bounds = kw.get("vars") if isinstance(kw.get("vars"), Mapping) else {}
-        declared = {
+        unknowns = {
             n: i for n, i in types.items()
             if getattr(i, "slvtype", None) == "var" and i.var is not None
         }
-        at = {i.var.address: n for n, i in reversed(declared.items())}  # field -> its first declaration
+        at = {i.var.address: n for n, i in reversed(unknowns.items())}  # field -> its first declaration
         chosen = {}
         for name in names:
             if "*" in name:  # the active declared unknowns whose paths it matches
-                hits = [n for n in declared if fnmatch.fnmatch(n, name) and declared[n].is_active(False)]
+                matches = matcher(name)
+                hits = [n for n in unknowns if matches(n) and unknowns[n].is_active(False)]
                 if not hits:
-                    raise IllegalArgument(
-                        f"vars={name!r} matches no declared unknown of {system.classname} (its "
-                        f"declared unknowns: {', '.join(sorted(declared)) or 'none'})"
-                    )
-                for n in hits:
-                    chosen[n] = declared[n].var
+                    raise _matches_none(system, "vars", name, "unknown", unknowns)
+                chosen.update((n, unknowns[n].var) for n in _kept_in("vars", name, hits, left))
                 continue
-            if name in states:
-                raise IllegalArgument(
-                    f"vars={name!r} is an integrated state: its steady value is solved with "
-                    f"steady=True, which makes every state an unknown and its rate an equation"
-                )
             found = fields.get(name)
-            if found is None and name not in declared:  # (by another path than its records')
+            if found is None and name not in unknowns:  # (by another path than its records')
                 found = _recorded_field(system, name, fields)
-            own = name if name in declared else at.get(found.address) if found is not None else None
+            own = name if name in unknowns else at.get(found.address) if found is not None else None
             if name in bounds and own is not None:
                 raise IllegalArgument(
                     f"vars={{{name!r}: {bounds[name]!r}}}: {own} is a declared unknown, with the "
-                    f"bounds declared on it (add_var_constraint); a dict gives bounds to a field no "
+                    f"limits declared on it (add_var_constraint); a dict gives limits to a field no "
                     f"declaration names"
                 )
-            if own is not None:
-                chosen[own] = declared[own].var  # the declared unknown, selected by its combos or not
+            if own is not None:  # the declared unknown, whatever its tags
+                chosen[own] = unknowns[_kept_in("vars", name, [own], left)[0]].var
             elif found is not None:
                 declare = Solver.declare_var(name)
                 if name in bounds:
                     _bound(declare, name, bounds[name])
-                types[name] = SolverInstance(declare, system)
+                types[name] = inst = SolverInstance(declare, system)
+                one = Declared(name, "unknowns", name=name, owner=system, inst=inst)
+                sesh.plan._sys_refs["limits"][name] = list(limits_on(one))
                 chosen[name] = found.copy()
             else:
                 raise IllegalArgument(
-                    f"vars={name!r}: {system.classname} has no number field at that path "
+                    f"vars={name!r}: {type(system).__name__} has no number field at that path "
                     f"(an unknown is an int or float field)"
                 )
         attrs["solver.var"] = chosen
         sesh.plan._named_vars = tuple(chosen)
+
+    def given_as(option, part, names) -> dict:
+        """what the entries `names` of `option` name, by name: each declared one with its reference (the
+        table `part`), and each expression, by its text (added to `texts`)"""
+        out = {}
+        for name in names:
+            hits = _declared_named(system, option, name, left, types)
+            if hits is None:
+                out[name] = located(option, name)
+                texts.append(name)
+                continue
+            for path in hits:
+                out[path] = types[path].as_ref_dict()[part]
+                if out[path] is None:
+                    raise IllegalArgument(f"{option}={name!r}: {path} reaches into an empty slot")
+        return out
 
     names = names_of("obj")
     kind = names_of("kind")
@@ -1176,43 +1134,135 @@ def _named_at_call(run):
             f"with obj="
         )
     if names:
-        attrs["solver.obj"] = {name: located("obj", name) for name in names}
-        sesh.plan._named_objs = dict.fromkeys(names, kind[0] if kind else "min")
+        texts = []
+        attrs["solver.obj"] = given_as("obj", "obj", names)
+        if kind and not texts:
+            declares = ", ".join(f"{n} ({types[n].solver.kind})" for n in attrs["solver.obj"])
+            raise IllegalArgument(f"kind={kind[0]!r}: a declared objective goes by the kind it declares: {declares}")
+        sesh.plan._named_objs = dict.fromkeys(texts, kind[0] if kind else "min")
 
     names = names_of("zeros")
     if names:
-        attrs["solver.eq"] = {name: located("zeros", name) for name in names}
-        sesh.plan._named_zeros = tuple(names)
+        texts = []
+        attrs["solver.eq"] = given_as("zeros", "eq", names)
+        sesh.plan._named_zeros = tuple(texts)
 
-    # what is named must be a problem: an unknown, and something to solve it for (a steady
-    # solve of the dynamics, steady=, brings its own unknowns and equations)
-    if sesh._dxdt in (None, False):
+    # what is named must be a problem: an unknown, and something to solve it for (a steady solve's
+    # rates are the equations of its states: they fix no other unknown)
+    if sesh._dxdt is not True and not (kw.get("vars") is not None and _names_none(kw["vars"])):
         given = ", ".join(f"{o}={kw[o]!r}" for o in ("vars", "obj", "zeros") if kw.get(o))
         if not attrs.get("solver.var"):
             raise IllegalArgument(
-                f"{given} names no unknown: name them with vars=, or select them with combos="
+                f"{given} names no unknown: name them with vars=, or select them with tags="
             )
-        if not any(attrs.get(part) for part in parts[1:]):
+        if not any(attrs.get(part) for part in solved[1:]):
             raise IllegalArgument(
                 f"{given} leaves nothing to solve for: name what solves it with obj= or zeros= (a "
                 f"value of the system; a field the loop body writes; a problem run at each step, "
-                f"by its name: obj='SUM(runs.q[-1])'), or select them with combos="
+                f"by its name: obj='SUM(runs.q[-1])'), or select them with tags="
             )
 
 
+#: a path with a ``*`` for a name of it or for the start or the end of one: the pattern of ``zeros=`` and
+#: ``obj=`` (a ``*`` between two names is a product)
+_PATTERN = re.compile(r"(?=.*(?:(?:^|\.)\*|\*(?:\.|$)))[\w.*]+")
+#: what an entry of each option names of what a system declares: its kind as a declaration has it, and in words
+_DECLARES = {"obj": ("obj", "objective"), "zeros": ("eq", "equation")}
+
+
+def _names_none(given) -> bool:
+    """``vars=`` given as no name (``""``, an empty list): no unknown, on purpose"""
+    return not isinstance(given, Mapping) and not any(n.strip() if isinstance(n, str) else True for n in given)
+
+
+def _kept_in(option, name, hits, left) -> list:
+    """of the declarations at the paths `hits`, which the entry `name` of `option` names, those no exclusion
+    names (`left`, `binding.excluded`); refused where it leaves none"""
+    kept = [path for path in hits if path not in left]
+    if not kept:
+        by = ", ".join(f"{path} ({left[path]})" if path != name else left[path] for path in hits)
+        raise IllegalArgument(f"{option}={name!r} names what tags= leaves out: {by}")
+    return kept
+
+
+def _declared_named(system, option, name, left, types=None):
+    """the paths of the declared objectives (``obj=``) or equations (``zeros=``) the entry `name` of
+    `option` names: the one of that name, or those active that match it where it is a pattern
+    (`_PATTERN`), but for those excluded (`left`, `_kept_in`). None where it is an expression (a pattern
+    of a label's column, ``run_*.q``, is one). `types`: the declarations it is one of, path -> its
+    instance (default: every one of `system`)"""
+    kind, what = _DECLARES[option]
+    if types is None:
+        types = {d.path: d.inst for d in declared(system) if d.kind == f"{what}s"}
+    there = [path for path, inst in types.items() if inst.solver.slvtype == kind]
+    if name in there:
+        return _kept_in(option, name, [name], left)
+    if _PATTERN.fullmatch(name) is None:
+        return None
+    matches = matcher(name)
+    hits = [path for path in there if matches(path) and types[path].is_active()]
+    if hits:
+        return _kept_in(option, name, hits, left)
+    head, _, rest = name.partition(".")
+    if rest and head != "*" and not _is_value_of(system, head):  # (the labels of runs, it may be)
+        return None
+    raise _matches_none(system, option, name, what, there)
+
+
+def _matches_none(system, option, name, what, there) -> IllegalArgument:
+    """the refusal of the pattern `name` of `option` that matches none of the paths `there`, the declared
+    `what` (in words) of the problem: it names those it matches in the parts the problem leaves out, or
+    what there is"""
+    matches = matcher(name)
+    out = [d.path for d in declared(system) if d.kind == f"{what}s" and d.active and matches(d.path)]
+    if out:
+        return IllegalArgument(
+            f"{option}={name!r} matches no declared {what} but in the parts this problem leaves out "
+            f"({', '.join(out[:8])}): ask for the part that has it with tags="
+        )
+    return IllegalArgument(
+        f"{option}={name!r} matches no declared {what} of {type(system).__name__} (its declared {what}s: "
+        f"{', '.join(sorted(there)) or 'none'}); a value of the system is named by its whole path"
+    )
+
+
+def _parts_named(sesh, out) -> list:
+    """of the parts a selection leaves out (`out`, `binding.left_out`), those on the way to what the call
+    names by a path (``vars=``, ``obj=``, ``zeros=``): ``(the entry as written, the part)`` of each"""
+    if not out:
+        return []
+    system, kw = sesh.system, sesh._slv_kw
+    names, found = graph.paths(system, members=WIDE), []
+    for option in ("vars", "obj", "zeros"):
+        given = kw.get(option) or ()
+        for text in (given,) if isinstance(given, str) else given:
+            if not isinstance(text, str) or "*" in text and (option == "vars" or _PATTERN.fullmatch(text)):
+                continue
+            for path in (text,) if option == "vars" else _read_option(option, text).paths:
+                obj = system
+                for name in path.split(".")[:-1]:
+                    obj = dict(graph.held(obj, WIDE)).get(name)
+                    if obj is None:
+                        break
+                    if names[id(obj)] in out:
+                        found.append((f"{option}={text!r}", names[id(obj)]))
+    return found
+
+
 def _bound(declare, name, given):
-    """the bounds ``vars={name: {"min": .., "max": ..}}`` gives the unknown `declare` (a missing
-    one is no bound)"""
+    """the limits ``vars={name: {"min": .., "max": ..}}`` gives the unknown `declare` (a missing
+    one is no limit)"""
     if not isinstance(given, Mapping) or set(given) - {"min", "max"}:
         raise IllegalArgument(
-            f"vars={{{name!r}: {given!r}}}: an unknown's bounds are a dict of min and max: "
+            f"vars={{{name!r}: {given!r}}}: an unknown's limits are a dict of min and max: "
             f"vars={{{name!r}: {{'min': 0.0, 'max': 1.0}}}}"
         )
-    for at, kind in ((0, "min"), (1, "max")):
-        value = given.get(kind)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+    for kind, value in given.items():
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise IllegalArgument(f"vars={{{name!r}: {given!r}}}: its {kind} is a number")
-        declare.constraints[at]["value"] = value
+        declare.add_var_constraint(value, kind)
 
 
 def _expression_ref(run, option, expr) -> Ref:
@@ -1291,7 +1341,7 @@ def _signal_classes(run) -> dict:
             if writer.get(t.address, name) != name:
                 raise IllegalArgument(
                     f"signals {writer[t.address]} and {name} both write {t} in this problem: "
-                    f"one quantity has one source (select one of them with combos=, or "
+                    f"one quantity has one source (select one of them with tags=, or "
                     f"remove one)"
                 )
             writer[t.address] = name
@@ -1418,28 +1468,13 @@ def _diagnose_missing_targets(run):
 
 
 def refresh_procedures(run):
-    """select the procedures this problem runs: untagged ones always, tagged ones when one of
-    their combos is selected (the problem graph's tags, as for every other declaration:
-    `graph.takes`) or ``combos=`` names them, none that an exclusion (``!x``) names; each in the
-    phase its mode names (pre, post or both)."""
-    sesh = run.root
-    kw = sesh._slv_kw
-
-    def taken(name, fn, combos):
-        if combos is not None and sesh.plan._only_untagged:
-            return False
-        owner = getattr(fn, "__self__", None)
-        hit = graph.takes(kw, type(owner), name.rpartition(".")[2]) if owner and combos else None
-        return procedure_taken(name, combos, kw, hit)
-
-    selected = [
-        (name, fn, mode)
-        for name, (fn, combos, mode) in sesh.system.collect_procedures().items()
-        if taken(name, fn, combos)
-    ]
-    sesh.plan._procedures = {n: fn for n, fn, mode in selected if mode in ("pre", "both")}
-    sesh.plan._post_procedures = {n: fn for n, fn, mode in selected if mode in ("post", "both")}
-    sesh.plan._each_procedures = {n: fn for n, fn, mode in selected if mode == "each"}
+    """the procedures the problem has (`binding.bind`), as the methods of the objects now, each in the phase
+    its mode names (pre, post or both; each: its step code)"""
+    plan = run.root.plan
+    taken = [(name, getattr(obj, own), mode) for name, (obj, own, mode) in plan._sys_refs["procedures"].items()]
+    plan._procedures = {n: fn for n, fn, mode in taken if mode in ("pre", "both")}
+    plan._post_procedures = {n: fn for n, fn, mode in taken if mode in ("post", "both")}
+    plan._each_procedures = {n: fn for n, fn, mode in taken if mode == "each"}
 
 
 def _leave_unknowns_around(run):
@@ -1503,6 +1538,47 @@ def _leave_unknowns_around(run):
         )
 
 
+def _refuse_two_roles(run):
+    """a field may be an unknown and a state: a solve moves it (from the value a march would start from),
+    a march's rate moves it. A steady solve makes every state an unknown and its rate an equation, and
+    a march with ``run_solver=True`` solves at each of its steps: there one quantity (a field, by any
+    of the names its signals give it) would be moved twice, and is refused"""
+    sesh = run.root
+    plan, system = sesh.plan, sesh.system
+    marches = sesh._dxdt is True
+    if not (sesh.run_solver if marches else sesh.dynamic_solve):
+        return
+
+    def quantity(ref):
+        return plan._aliases.get(ref.address, ref).address
+
+    states = {quantity(ref): name for name, ref in plan.integrator_var_refs.items()}
+    for name, ref in plan.problem_opt_vars.items():
+        state = states.get(quantity(ref))
+        if state is None:
+            continue
+        names = {(d.kind, d.path): d.name for d in declared(system)}
+        unknown, rate = names.get(("unknowns", name)), names.get(("states", state))
+        what = f"a state ({rate})" if rate else "a state"
+        what = what if name == state else f"one quantity with {state}, {what}"
+        if name in plan._named_vars:
+            raise IllegalArgument(
+                f"vars={name!r}: {name} is {what}, and steady= makes every state an unknown: leave {name} "
+                f"out of vars="
+            )
+        does = (
+            "run_solver=True would solve for it while its rate marches it: "
+            if marches
+            else "steady= makes every state an unknown and its rate an equation: leave out steady= (what is "
+            "declared is solved), or "
+        )
+        raise IllegalArgument(
+            f"{type(system).__name__}.{sesh.verb}: {name} is an unknown ({unknown}) and {what}, and {does}"
+            f"give {unknown} and what it is solved for a tag (tag='balance'), to ask for them where they "
+            f"are wanted"
+        )
+
+
 def sys_solver_constraints(run):
     """formatted as arguments for the solver"""
     sesh = run.root
@@ -1512,10 +1588,7 @@ def sys_solver_constraints(run):
     sys_refs = sesh.plan._sys_refs
     all_refz = sesh.plan.ref_attrs
 
-    extra_kw = run.kwargs
-
     slv_inst = sys_refs.get("type", {}).get("solver", {})
-    trv_inst = {v.var: v for v in sys_refs.get("type", {}).get("time", {}).values()}
     sys_refs = sys_refs.get("attrs", {})
 
     # The official definition of X var order
@@ -1525,7 +1598,7 @@ def sys_solver_constraints(run):
     # constraints lookup
     bnd_list = [[None, None]] * Nstates
     con_list = []
-    con_info = []  # names of constraints
+    con_info = []  # their names: a declaration's own, a limit by its unknown's (x.min)
     # what each constraint of con_list is, as a message names it (`drivers._warn_all_nan`)
     labels = sesh.plan._constraint_labels = []
     constraints = {
@@ -1536,78 +1609,26 @@ def sys_solver_constraints(run):
 
     # Establish Anonymous Problem Constraint Refs
     for slvr, ref in sesh.plan.problem_opt_vars.items():
-        assert not all(
-            (slvr in slv_inst, slvr in trv_inst)
-        ), f"solver and integrator share parameter {slvr} "
         # an unknown merged into another (one signal class) bounds the one it joined
         xname = sesh.plan._var_alias.get(slvr, slvr)
-        if slvr in slv_inst:
-            slv = slv_inst[slvr]
-        else:
-            run.warning(f"no solver instance for {slvr} ")
+        if xname not in Xvars:
             continue
-
-        slv_constraints = slv.constraints
-        if log.log_level < 7:
-            run.debug(f"constraints {slvr} {slv_constraints}")
-
-        # combine the independent variables into one, but allow multiple dependent objectives for constraints/objectives
-        for ctype in slv_constraints:
-            cval = ctype["value"]
-            kind = ctype["type"]
-            var = ctype["var"]
-            if log.log_level < 3:
-                run.msg(f"const: {slvr} {ctype}")
-
-            if cval is not None and xname in Xvars:
-                # its combos, its name and its active flag (an unknown named at the call keeps
-                # every bound declared on it)
-                if not _taken_bound(run, ctype, slv, slvr in sesh.plan._named_vars):
-                    if log.log_level < 5:
-                        run.debug(f"skip con: not taken {var} {slvr} {ctype}={extra_kw}")
-                    continue
-
-                if log.log_level < 10:
-                    run.debug(f"adding var constraint {var,slvr,ctype}")
-
-                # get the index of the variable
-                x_inx = Xvars.index(xname)
-
-                # establish simple bounds w/ solver
-                if (
-                    kind in ("min", "max")
-                    and xname in Xvars
-                    and isinstance(cval, (int, float))
-                ):
-                    # intersected: names merged into one unknown each bound it
-                    minv, maxv = bnd_list[x_inx]
+        x_inx = Xvars.index(xname)
+        for kind, values in zip(("min", "max"), limits_of(run, slvr)):
+            for value in values:
+                if isinstance(value, (int, float)):  # a number: a bound of the optimizer
+                    # (the limits of one unknown, by any of its names, meet: the tightest is its bound)
+                    low, high = bnd_list[x_inx]
                     if kind == "min":
-                        minv = cval if minv is None else max(minv, cval)
+                        low = value if low is None else max(low, value)
                     else:
-                        maxv = cval if maxv is None else min(maxv, cval)
-                    bnd_list[x_inx] = [minv, maxv]
-
-                # add the bias of cval to the objective function
-                elif kind in ("min", "max") and xname in Xvars:
-                    varref = Xrefs[xname]
-                    # Ref Case
-                    ccst = ref_to_val_constraint(
-                        system,
-                        varref.comp,
-                        run,
-                        Xrefs,
-                        varref,
-                        kind,
-                        cval,
-                    )
-                    con_info.append(f"val_{ref.comp.classname}_{kind}_{slvr}")
-                    con_list.append(ccst)
-                    labels.append(f"the {kind} of {slvr}")
-
-                else:
-                    run.warning(
-                        f"bad constraint: {cval} {kind} {slvr}"
-                    )
+                        high = value if high is None else min(high, value)
+                    bnd_list[x_inx] = [low, high]
+                    continue
+                varref = Xrefs[xname]
+                con_list.append(ref_to_val_constraint(system, varref.comp, run, Xrefs, varref, kind, value))
+                con_info.append(f"{slvr}.{kind}")
+                labels.append(f"the {kind} of {slvr}")
 
     for x_inx, (lo, hi) in enumerate(bnd_list):
         if lo is not None and hi is not None and lo > hi:
@@ -1619,67 +1640,27 @@ def sys_solver_constraints(run):
 
     # Add Constraints
     for slvr, ref in sesh.plan.problem_ineq.items():
-        slv = slv_inst[slvr]
-        slv_constraints = slv.constraints
-        parent = get_parent_key(slvr, look_back_num=2)  # get the parent comp
-        for ctype in slv_constraints:
-            cval = ctype["value"]
-            kind = ctype["type"]
-            if cval is not None:
-                name = f"ineq_{parent}{ref.comp.classname}.{slvr}_{kind}_{cval}"
-                if log.log_level < 5:
-                    run.debug(f"filtering constraint {slvr} |{name}")
-                con_info.append(name)
-                con_list.append(
-                    create_constraint(
-                        system,
-                        ref.comp,
-                        Xrefs,
-                        "ineq",
-                        cval,
-                        run,
-                    )
-                )
-                decl = getattr(slv, "solver", None)
-                labels.append(f"{slvr} ({getattr(decl, 'lhs', '?')} >= {getattr(decl, 'rhs', '?')})")
+        decl = slv_inst[slvr].solver
+        con_info.append(slvr)
+        con_list.append(create_constraint(system, ref.comp, Xrefs, "ineq", slv_inst[slvr].const_f, run))
+        labels.append(f"{slvr} ({decl.lhs} >= {decl.rhs})")
 
     for slvr, ref in run.problem_eq.items():
-        parent = get_parent_key(slvr, look_back_num=2)  # get the parent comp
         if slvr in sesh.plan._named_zeros:  # named at the call: its path is zero
-            con_info.append(f"eq_{slvr}")
+            con_info.append(slvr)
             con_list.append(
                 create_constraint(system, ref.comp, Xrefs, "eq", ref, run)
             )
             labels.append(f"{slvr} = 0")
         elif slvr in slv_inst and slvr in all_refz.get("solver.eq", {}):
-            slv = slv_inst[slvr]
-            slv_constraints = slv.constraints
-
-            for ctype in slv_constraints:
-                cval = ctype["value"]
-                kind = ctype["type"]
-                if cval is not None:
-                    name = f"eq_{parent}{ref.comp.classname}.{slvr}_{kind}_{cval}"
-                    if log.log_level < 5:
-                        run.debug(f"filtering constraint {slvr} |{name}")
-                    # one info label per constraint (stays aligned with con_list)
-                    con_info.append(name)
-                    con_list.append(
-                        create_constraint(
-                            system,
-                            ref.comp,
-                            Xrefs,
-                            "eq",
-                            cval,
-                            run,
-                        )
-                    )
-                    decl = getattr(slv, "solver", None)
-                    labels.append(f"{slvr} ({getattr(decl, 'lhs', '?')} = {getattr(decl, 'rhs', '?')})")
+            decl = slv_inst[slvr].solver
+            con_info.append(slvr)
+            con_list.append(create_constraint(system, ref.comp, Xrefs, "eq", slv_inst[slvr].const_f, run))
+            labels.append(f"{slvr} ({decl.lhs} = {decl.rhs})")
         else:
             # This must be a dynamic rate
             run.debug(f"dynamic rate eq {slvr} ")
-            con_info.append(f"eq_{parent}{ref.comp.classname}.{slvr}_rate")
+            con_info.append(slvr)
             con_list.append(
                 create_constraint(
                     system,

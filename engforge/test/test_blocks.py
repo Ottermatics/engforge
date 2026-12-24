@@ -784,8 +784,8 @@ class TestTheSettleInBlocks(unittest.TestCase):
 
     def test_a_loop_starts_from_what_feeds_it(self):
         # what feeds the loop runs first (d = x = -0.3), then the loop iterates from a = b = 0: it
-        # rests at its negative fixed point (run as declared, its first round read the stale d = 0.5
-        # and the passes went on to the positive one, a = 0.663)
+        # rests at its negative fixed point (a first round read with d = 0.5 would go on to the
+        # positive one, a = 0.663)
         s = Bistable()
         with Said() as said:
             s.eval(x=[-0.3], revert=False)()

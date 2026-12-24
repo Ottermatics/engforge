@@ -32,12 +32,12 @@ class Pair(System):
     q: float = field(default=0.0)
     k: float = field(default=0.0)
     c: float = field(default=1.0)
-    qv = Solver.declare_var("q", combos="outer")
-    qv.add_var_constraint(-5.0, "min", combos="outer")
-    qv.add_var_constraint(5.0, "max", combos="outer")
-    kv = Solver.declare_var("k", combos="inner")
-    kv.add_var_constraint(-10.0, "min", combos="inner")
-    kv.add_var_constraint(10.0, "max", combos="inner")
+    qv = Solver.declare_var("q", tag="outer")
+    qv.add_var_constraint(-5.0, "min", tag="outer")
+    qv.add_var_constraint(5.0, "max", tag="outer")
+    kv = Solver.declare_var("k", tag="inner")
+    kv.add_var_constraint(-10.0, "min", tag="inner")
+    kv.add_var_constraint(10.0, "max", tag="inner")
 
     @system_property
     def fit(self) -> float:

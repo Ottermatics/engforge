@@ -1,11 +1,12 @@
 """Marching: the integrator a transient uses, a cached value that reads the clock, and the axis a
 transient marches along."""
 
+import math
 import unittest
 
 import numpy as np
 
-from engforge import System, Component, forge, field, Slot, Time, Dim
+from engforge import System, Component, forge, field, Signal, Slot, Solver, Time, Dim
 from scipy.integrate import RK45, Radau
 
 from engforge.problem import IllegalArgument
@@ -204,7 +205,7 @@ class Tagged(System):
     h: float = field(default=1.0)
     q: float = field(default=0.3)
     drain = Time.integrate("h", "dh")
-    drain.add_var_constraint(0, kind="min", combos="floor")
+    drain.add_var_constraint(0, kind="min", tag="floor")
 
     @system_property
     def dh(self) -> float:
@@ -213,6 +214,123 @@ class Tagged(System):
 
 def level(df) -> tuple:
     return df["time"].to_numpy(dtype=float), df["h"].to_numpy(dtype=float)
+
+
+@forge
+class Warm(System):
+    """a room: T is the unknown of its steady balance and the state its rate marches"""
+
+    T: float = field(default=15.0)
+    heat: float = field(default=0.64)
+    ua: float = field(default=0.032)
+    mass: float = field(default=0.1)
+
+    settle = Solver.declare_var("T")
+    balance = Solver.con_eq("heat", "loss")
+    warming = Time.integrate("T", "dT")
+
+    @system_property
+    def loss(self) -> float:
+        return self.ua * self.T
+
+    @system_property
+    def dT(self) -> float:
+        return (self.heat - self.loss) / self.mass
+
+    def at(self, t, start=15.0):
+        """T, `t` after it was `start` (its rate is linear in T)"""
+        end = self.heat / self.ua
+        return end + (start - end) * math.exp(-self.ua / self.mass * t)
+
+
+@forge
+class Wall(Component):
+    T: float = field(default=1.0)
+    cooling = Time.integrate("T", "dT")
+
+    @system_property
+    def dT(self) -> float:
+        return -self.T
+
+
+@forge
+class Walled(System):
+    """its unknown is a state of the part it holds, by a name of its own that a signal makes the same"""
+
+    wall: Wall = Slot.define(Wall)
+    seen: float = field(default=1.0)
+    same = Signal.define("seen", "wall.T")
+    find = Solver.declare_var("seen")
+    three = Solver.con_eq("wall.T", 3.0)
+
+
+class TestAnUnknownThatIsAState(unittest.TestCase):
+    """one field declared an unknown and a state: a solve moves it, a march moves it, and a problem
+    in which both would is refused"""
+
+    def test_a_solve_solves_for_it(self):
+        s = Warm()
+        out = s.solve()()["output"][0]
+        self.assertTrue(out["success"])
+        self.assertAlmostEqual(s.T, 20.0, places=9)
+
+    def test_a_march_integrates_it(self):
+        s = Warm()
+        df = s.simulate(0.5, 2)().dataframe
+        for t, T in zip(df["time"], df["T"]):
+            self.assertAlmostEqual(T, s.at(t), places=7)
+        self.assertEqual(len(df), 5)
+
+    def test_a_solve_finds_the_value_a_march_starts_from(self):
+        start = 20.0 + (18.0 - 20.0) * math.exp(0.32 * 2)  # (at 18 two hours later)
+        laid, looped = Warm(), Warm()
+        with laid.solve(vars="T", zeros="runs.T[-1] - 18") as pb:
+            pb.simulate(0.5, 2, name="runs")
+        with looped.solve(vars="T", zeros="runs.T[-1] - 18") as p:
+            while p.next():
+                looped.simulate(0.5, 2, name="runs")()
+        self.assertAlmostEqual(laid.T, start, places=7)
+        self.assertEqual(looped.T, laid.T)
+
+    def test_the_balance_reads_the_candidate_while_a_child_marches_from_it(self):
+        s = Warm()
+        with s.solve() as pb:
+            pb.simulate(0.5, 2, name="runs")
+        self.assertAlmostEqual(s.T, 20.0, places=9)
+        run = pb.result.cases[0].children[0].dataframe["T"]
+        self.assertAlmostEqual(run.iloc[0], 20.0, places=9)
+        self.assertAlmostEqual(run.iloc[-1], 20.0, places=7)
+
+    def refused(self, build, *says):
+        with self.assertRaises(IllegalArgument) as cm:
+            build()()
+        for text in says:
+            self.assertIn(text, str(cm.exception))
+
+    def test_a_steady_solve_that_has_it_twice_is_refused(self):
+        s = Warm()
+        self.refused(lambda: s.solve(steady=True), "T", "settle", "warming", "steady=", "tag=")
+        self.refused(lambda: s.solve(steady={"T": 1.0}), "T", "settle", "warming", "steady=")
+        self.assertEqual(s.T, 15.0)
+
+    def test_a_steady_solve_that_names_a_state_is_refused(self):
+        s = Warm()
+        self.refused(
+            lambda: s.solve(vars="T", zeros="T - 18", steady=True), "vars='T'", "warming", "steady="
+        )
+
+    def test_a_march_that_solves_for_it_is_refused(self):
+        s = Warm()
+        self.refused(lambda: s.simulate(0.5, 2, run_solver=True), "T", "settle", "warming", "run_solver", "tag=")
+        self.assertEqual(s.T, 15.0)
+
+    def test_by_another_name_of_the_same_quantity(self):
+        s = Walled(wall=Wall())
+        self.assertTrue(s.solve()()["output"][0]["success"])
+        self.assertAlmostEqual(s.wall.T, 3.0, places=9)
+        s = Walled(wall=Wall())
+        self.refused(lambda: s.solve(steady=True), "seen", "wall.T", "find", "wall.cooling")
+        self.refused(lambda: s.simulate(0.5, 2, run_solver=True), "seen", "wall.T", "find", "wall.cooling")
 
 
 class TestLimits(unittest.TestCase):
@@ -234,11 +352,13 @@ class TestLimits(unittest.TestCase):
         t, h = level(Floored(floor=0.45).simulate(0.25, 5.0)().dataframe)
         np.testing.assert_allclose(h, np.maximum(1.0 - 0.3 * t, 0.45), rtol=0, atol=1e-9)
 
-    def test_a_limit_the_selection_leaves_out_does_not_act(self):
-        t, h = level(Tagged().simulate(0.25, 5.0, combos="default,!floor")().dataframe)
-        np.testing.assert_allclose(h, 1.0 - 0.3 * t, rtol=0, atol=1e-9)
-        t, h = level(Tagged().simulate(0.25, 5.0)().dataframe)  # (selected by default)
-        np.testing.assert_allclose(h, np.maximum(1.0 - 0.3 * t, 0.0), rtol=0, atol=1e-9)
+    def test_a_limit_with_a_tag_acts_where_it_is_asked_for(self):
+        for tags in ("default", "*,!floor"):
+            t, h = level(Tagged().simulate(0.25, 5.0, tags=tags)().dataframe)
+            np.testing.assert_allclose(h, 1.0 - 0.3 * t, rtol=0, atol=1e-9)
+        for tags in ("floor", "h.min", "limits"):
+            t, h = level(Tagged().simulate(0.25, 5.0, tags=tags)().dataframe)
+            np.testing.assert_allclose(h, np.maximum(1.0 - 0.3 * t, 0.0), rtol=0, atol=1e-9)
 
     def test_the_spring_mass_holds_its_position_at_its_min(self):
         from engforge.test.models import SpringMass

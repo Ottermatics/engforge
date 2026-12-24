@@ -1,7 +1,7 @@
 """The problem graph: the map of the problem space.
 
 `graph.G` is a `networkx.MultiDiGraph`. It maps every @forge class (``register``), the attributes
-and declarations on it, the combos the declarations are tagged with, and every instance
+and declarations on it, the tags the declarations carry, and every instance
 and what holds it. It validates the relationships between components: every path a declaration
 names becomes a ``names`` edge to the attribute it reaches, through the classes the slots accept.
 It routes events to the problems an instance is part of. It owns no logs or references, and one
@@ -14,7 +14,7 @@ Nodes (``kind``):
   field / property / slot   ("attr", class, name)   the class's own attributes
   signal / unknown / equation / limit / objective / integrator / procedure
                ("decl", class, name)      a declaration on the class
-  combo        ("combo", name)            "*" is every problem (an untagged signal or procedure)
+  tag          ("tag", name)              what a problem asks for by it: its predecessors
   axis         ("axis", name)             what a getter or procedure reading the clock reads
   instance     its uid: an int, counted   a forge object, when it is built (``add``); a uid is
                                           never given to another object in the process
@@ -24,8 +24,9 @@ Addresses: the field, property or slot `name` of an instance is ``(uid, name)``:
 address (an int, counted) while its instance lives, and ``address`` gives a gid's address back.
 
 Edges (key): inherits (class -> base), has (class -> attribute), accepts (slot -> class),
-member_type (collection class -> class), declares (class -> declaration), tagged (declaration ->
-combo, exactly as a selection matches it), and the names edges, keyed (role, path), the role one of
+member_type (collection class -> class), declares (class -> declaration), tagged (a declaration or a
+slot -> each of its tags: none, and it is in every problem), and the names edges, keyed (role, path), the
+role one of
 "signal target", "signal source", "unknown", "lhs", "rhs", "objective", "integrated state",
 "rate". Every path a declaration names is a names edge to the attribute it reaches; when what it
 reaches depends on what an instance holds (a slot typed by a base class, a collection whose
@@ -65,7 +66,6 @@ the registered classes stand.
 """
 
 from collections import namedtuple
-import fnmatch
 import itertools
 import numbers
 import types
@@ -75,7 +75,7 @@ import weakref
 import attrs
 import networkx as nx
 
-from engforge.properties import properties_of
+from engforge.properties import ANYTHING, properties_of
 
 #: the code running while mapping (`ProblemGraph.push_mark`): its `kind`; its `name` (the model's
 #: code: its name; the engine's: None, or a child problem's name); the object it runs on (the
@@ -164,38 +164,6 @@ def member_items(holder):
     for key, member in items:
         if isinstance(member, Configuration):
             yield holder._item_key(key, member), member
-
-
-def _names(value) -> tuple:
-    """a selection option's names (a comma separated string, a list, or a set: sorted, so that the
-    combo index does not depend on its order), without the spaces around them, as a tuple; None
-    stays None"""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        value = value.split(",")
-    if isinstance(value, (set, frozenset)):
-        value = sorted(value)
-    if isinstance(value, (list, tuple)):
-        return tuple(v.strip() if isinstance(v, str) else v for v in value)
-    return (value,)
-
-
-def _selection_key(selection) -> tuple:
-    """``(take, leave)`` of a problem's ``combos=``: the entries that take what they match, and those
-    written ``!x`` that leave out what ``x`` matches. Exclusions alone leave them out of the default
-    selection (``default``)"""
-    groups = (_names(selection["combos"]) if "combos" in selection else ()) or ()
-    take = tuple(g for g in groups if not (isinstance(g, str) and g.startswith("!")))
-    leave = tuple(g[1:].strip() for g in groups if isinstance(g, str) and g.startswith("!"))
-    if leave and not take:
-        take = ("default",)
-    return take, leave
-
-
-def _matches(name, pattern) -> bool:
-    """a combo name against a name in a selection: a pattern when it has ``*``"""
-    return fnmatch.fnmatch(name, pattern) if "*" in pattern else name == pattern
 
 
 #: the key under which a change log keeps the time an object had (graph.keep_time)
@@ -303,13 +271,13 @@ class ClassSchema:
         # name -> every property of the class, saved or not (its `save` says): its property table
         self.properties = dict(properties_of(cls))
         # name -> the class the slot accepts (a collection slot accepts the collection class)
-        self.slots = {
-            n: s.accepted[0] for n, s in get("slots_attributes")(attr_type=True).items()
-        }
+        slots = get("slots_attributes")(attr_type=True)
+        self.slots = {n: s.accepted[0] for n, s in slots.items()}
+        self.slot_tags = {n: s.tags for n, s in slots.items() if s.tags}  # name -> the tags of the slot
         self.signals = typed("signals_attributes")
         self.solvers = typed("solvers_attributes")
         self.integrators = typed("transients_attributes")
-        self.procedures = dict(get("procedures_classdef")())  # name -> (combos or None, mode)
+        self.procedures = dict(get("procedures_classdef")())  # name -> (tags, mode)
         self._by_decl = None  # declaration class -> its paths (paths_of)
         self.rows = {}  # {name: Row or Refusal}: the access map's rows (engforge.access.row_of)
         self._statements = None  # the reads= / writes= its getters and procedures state
@@ -364,13 +332,14 @@ class ClassSchema:
 
     def statements(self) -> list:
         """``(name, kind, reads, writes)`` for each getter (``system_property``) and procedure that
-        states what it reads or writes (``reads=`` / ``writes=``), each a tuple of paths or None"""
+        states what it reads or writes (``reads=`` / ``writes=``), each a tuple of paths or None (a
+        getter that says it reads anything names no path: not among them)"""
         if self._statements is None:
             from engforge.attr_solver import PROCEDURE_ATTR, PROCEDURE_IO_ATTR
 
             out = []
             for name, desc in self.properties.items():
-                if getattr(desc, "reads", None):
+                if getattr(desc, "reads", None) and desc.reads != ANYTHING:
                     out.append((name, "getter", desc.reads, None))
             for name in self.procedures:
                 for klass in self.cls.__mro__:
@@ -418,7 +387,7 @@ class ClassSchema:
         for decl, role, path, _ in self.declarations():
             if role in ("unknown", "lhs", "rhs", "objective", "integrated state", "rate"):
                 lines.append(f"  {role:<11} {decl}: {path}")
-        for n, (combos, mode) in self.procedures.items():
+        for n, (tags, mode) in self.procedures.items():
             lines.append(f"  procedure   {n}() ({mode})")
         return "\n".join(lines)
 
@@ -478,8 +447,6 @@ class ProblemGraph:
         self._verified_at = {}  # root uid -> (generation, structure) its objects were last checked at
         self._tokens = itertools.count(1)  # each problem's token, in the order problems open
         self._log_order = itertools.count(1)  # each change log's number, in the order logs open
-        # the combo index: a selection's (take, leave) -> {combo: taken}
-        self._selections = {}
         # uid -> the time a transient that kept what it marched left the object at (keep_time)
         self.times = {}
         # mapping (engforge.access.mapping): off and free by default. While mapping, the code
@@ -1087,12 +1054,12 @@ class ProblemGraph:
 
     def _drop_unused(self, cls):
         """remove a superseded class nothing outside its own nodes refers to, then the superseded
-        classes and the combos only it referred to"""
+        classes and the tags only it referred to"""
         todo = [cls]
         while todo:
             c = todo.pop()
-            if isinstance(c, tuple):  # a combo: it goes when nothing is tagged with it any more
-                if c[0] == "combo" and c in self.G and not self.G.in_degree(c):
+            if isinstance(c, tuple):  # a tag: it goes when nothing is tagged with it any more
+                if c[0] == "tag" and c in self.G and not self.G.in_degree(c):
                     self.G.remove_node(c)
                 continue
             if c not in self.G or not self.G.nodes[c].get("superseded"):
@@ -1123,99 +1090,47 @@ class ProblemGraph:
             G.add_edge(cls, ("attr", cls, name), key="has")
             self._add_class(accepted)
             G.add_edge(("attr", cls, name), accepted, key="accepts")
+            self._tag(("attr", cls, name), sch.slot_tags.get(name, ()))
         member = member_type(cls) if is_collection(cls) else None
         if member is not None:
             self._add_class(member)
             G.add_edge(cls, member, key="member_type")
 
+    def _tag(self, node, tags):
+        """the tagged edges of `node`, a declaration's or a slot's, to each of its `tags`"""
+        for tag in tags:
+            if ("tag", tag) not in self.G:
+                self.G.add_node(("tag", tag), kind="tag")
+            self.G.add_edge(node, ("tag", tag), key="tagged")
+
     def _declare(self, cls, name, kind, tags, **data):
-        """a declaration node of `cls`, tagged with its combos as a selection matches them"""
+        """a declaration node of `cls`, with its tags"""
         node = ("decl", cls, name)
         self.G.add_node(node, kind=kind, **data)
         self.G.add_edge(cls, node, key="declares")
-        for tag in dict.fromkeys(tags):
-            if ("combo", tag) not in self.G:
-                self.G.add_node(("combo", tag), kind="combo")
-            self.G.add_edge(node, ("combo", tag), key="tagged")
+        self._tag(node, tags)
 
     def _map_class(self, cls):
         """the class layer of `cls`: its attribute nodes (once), and its declaration nodes made
-        again with the combos they are tagged with ("*": part of every problem, an untagged signal
-        or procedure). The names edges are added by `_verify_class`."""
+        again with their tags. The names edges are added by `_verify_class`."""
         self._map_attributes(cls)
         old = self._layer(cls, ("declares",))
-        combos = {v for n in old for v in self.G.successors(n) if isinstance(v, tuple) and v[0] == "combo"}
+        tags = {v for n in old for v in self.G.successors(n) if isinstance(v, tuple) and v[0] == "tag"}
         self.G.remove_nodes_from(old)
-        for combo in combos:
-            if not self.G.in_degree(combo):
-                self.G.remove_node(combo)
+        for tag in tags:
+            if not self.G.in_degree(tag):
+                self.G.remove_node(tag)
         sch = self.schema(cls)
         kinds = {"var": "unknown", "eq": "equation", "ineq": "limit", "obj": "objective"}
         for name, sig in sch.signals.items():
-            tags = sig.combos if sig.tagged else ("*",)
-            self._declare(cls, name, "signal", tags, mode=sig.mode)
+            self._declare(cls, name, "signal", sig.tags, mode=sig.mode)
         for name, slv in sch.solvers.items():
-            self._declare(cls, name, kinds[slv.slvtype], slv.combos)
+            self._declare(cls, name, kinds[slv.slvtype], slv.tags)
         for name, trn in sch.integrators.items():
             axis = getattr(trn.axis, "name", None)
-            self._declare(cls, name, "integrator", trn.combos, mode=trn.mode, axis=axis)
-        for name, (combos, mode) in sch.procedures.items():
-            self._declare(cls, name, "procedure", combos or ("*",), mode=mode)
-
-    # --- selection: what a problem's combos take ---------------------------------
-    def combo_taken(self, selection, combo) -> bool:
-        """whether a problem with the options `selection` takes what is tagged `combo`: an entry of
-        its ``combos=`` matches it (a name, or a pattern with ``*``) and no exclusion (``!x``) does.
-        Each combo is matched once per selection (the combo index); a selection without ``combos``
-        takes none."""
-        key = _selection_key(selection)
-        taken = self._selections.get(key)
-        if taken is None:
-            if len(self._selections) > 256:  # selections are few; a long session may make more
-                self._selections.clear()
-            taken = self._selections[key] = {}
-        hit = taken.get(combo)
-        if hit is None:
-            take, leave = key
-            hit = taken[combo] = any(_matches(combo, g) for g in take) and not self.combo_left_out(
-                selection, combo
-            )
-        return hit
-
-    def combo_left_out(self, selection, combo) -> bool:
-        """an exclusion of the selection (``!x``) matches the combo `combo`: what is tagged with it is
-        left out, whatever else takes it (matched once per selection, in the combo index)"""
-        key = _selection_key(selection)
-        if not key[1]:
-            return False
-        taken = self._selections.get(key)
-        if taken is None:
-            if len(self._selections) > 256:
-                self._selections.clear()
-            taken = self._selections[key] = {}
-        hit = taken.get(("!", combo))
-        if hit is None:
-            hit = taken[("!", combo)] = any(_matches(combo, g) for g in key[1])
-        return hit
-
-    def takes(self, selection, cls, name):
-        """whether a problem with the options `selection` takes the declaration `name` of `cls` (an
-        unknown, an equation, a signal, an integrator, a procedure ...): one of the combos it is
-        tagged with in the map is taken (`combo_taken`), and "*" (an untagged signal or procedure)
-        is in every problem. ``combos=None`` takes every declaration. None when the map does not
-        have the declaration (a class taken out of the registry): ask the declaration itself. What
-        a declaration's name selects or leaves out is `solver_utils.combo_filter`'s."""
-        node = ("decl", cls, name)
-        if node not in self.G:
-            return None
-        tags = [v[1] for v in self.G.successors(node) if isinstance(v, tuple) and v[0] == "combo"]
-        if any(self.combo_left_out(selection, t) for t in tags):
-            return False  # (tagged with what an exclusion names, whatever else takes it)
-        if "*" in tags:
-            return True
-        if selection.get("combos", ()) is None:
-            return True
-        return any(self.combo_taken(selection, tag) for tag in tags)
+            self._declare(cls, name, "integrator", trn.tags, mode=trn.mode, axis=axis)
+        for name, (tags, mode) in sch.procedures.items():
+            self._declare(cls, name, "procedure", tags, mode=mode)
 
     def schema(self, cls) -> ClassSchema:
         """what `cls` declares: made on first use and kept on the class itself (`SCHEMA_ATTR`),

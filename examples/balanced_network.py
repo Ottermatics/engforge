@@ -116,13 +116,13 @@ class Manifold(System):
         @forge
         class BadBranch(Component):
             w: float = field(default=0.0)
-            r = Solver.con_eq("parent.pump.head", "w", combos="bad")
+            r = Solver.con_eq("parent.pump.head", "w", tag="bad")
 
         # (b) a child naming a sibling slot directly
         @forge
         class BadBranch(Component):
             w: float = field(default=0.0)
-            r = Solver.con_eq("pump.head", "w", combos="bad")
+            r = Solver.con_eq("pump.head", "w", tag="bad")
 
         @forge
         class Bad(System):
@@ -145,14 +145,14 @@ class Manifold(System):
     dP: float = field(default=1.0)  # header pressure      [initial guess]
     w_total: float = field(default=0.1)  # total pump flow [initial guess]
 
-    p_var = Solver.declare_var("dP", combos="balance")
-    w_var = Solver.declare_var("w_total", combos="balance")
+    p_var = Solver.declare_var("dP", tag="balance")
+    w_var = Solver.declare_var("w_total", tag="balance")
 
     # The two residuals. con_eq needs a system_property — the mirror image of
-    # declare_var. Both tagged "balance" so one combo switches on the whole
+    # declare_var. Both tagged "balance" so one tag switches on the whole
     # network problem.
-    continuity = Solver.con_eq("flow_resid", 0.0, combos="balance")
-    head_match = Solver.con_eq("head_resid", 0.0, combos="balance")
+    continuity = Solver.con_eq("flow_resid", 0.0, tag="balance")
+    head_match = Solver.con_eq("head_resid", 0.0, tag="balance")
 
     # The broadcast of the parent's unknowns down to the children, declared.
     # A path through the collection names that field on EVERY branch, members
@@ -204,9 +204,9 @@ def residual_norm(man):
 
 
 def solve_balance(man):
-    """turn on the "balance" combo and leave the answer on the object.
+    """turn on the "balance" tag and leave the answer on the object.
 
-    ``combos="balance"`` selects both declare_vars and both con_eqs in one
+    ``tags="balance"`` selects both declare_vars and both con_eqs in one
     shot. ``solve`` keeps the solved state on the instance (``revert=True``
     would put it back), which is what you want when the solve is the
     deliverable rather than one point of a sweep.
@@ -217,7 +217,7 @@ def solve_balance(man):
     """
     # engforge writes one progress "." to stdout per run; give it a label
     print("  solving            ", end="", flush=True)
-    res = man.solve(combos="balance")()
+    res = man.solve(tags="balance")()
     print()
     return res
 
@@ -320,7 +320,7 @@ if __name__ == "__main__":
     truth4 = exact_balance(Ks4, man.pump.dp0, man.pump.kf)
     print(f"  closed form        dP = {truth4[0]:.10f}  w_total = {truth4[1]:.10f}")
 
-    # Same call. Same combo. Same two declarations.
+    # Same call. Same tag. Same two declarations.
     out = solve_balance(man)["output"][0]
     ans = out["ans"]
     xans4 = out["Xans"]

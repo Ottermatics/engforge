@@ -75,21 +75,21 @@ class SweepSys(System):
 
 class TestStructuredRunInput(unittest.TestCase):
     def test_structured_inputs_bucket(self):
-        res = SweepSys().solve(inputs={"x": [1.0, 2.0, 3.0]}, revert=True)()
+        res = SweepSys().eval(inputs={"x": [1.0, 2.0, 3.0]})()
         self.assertEqual(len(res.cases), 3)
         self.assertEqual(list(res.dataframe["x"]), [1.0, 2.0, 3.0])
 
     def test_shorthand_still_works(self):
-        res = SweepSys().solve(x=[1.0, 2.0], revert=True)()
+        res = SweepSys().eval(x=[1.0, 2.0])()
         self.assertEqual(len(res.cases), 2)
 
     def test_structured_equals_shorthand(self):
-        a = SweepSys().solve(inputs={"x": [1.0, 2.0]}, config={"method": "SLSQP"}, revert=True)()
-        b = SweepSys().solve(x=[1.0, 2.0], config={"method": "SLSQP"}, revert=True)()
+        a = SweepSys().solve(inputs={"x": [1.0, 2.0]}, config={"method": "SLSQP"}, vars="")()
+        b = SweepSys().solve(x=[1.0, 2.0], config={"method": "SLSQP"}, vars="")()
         self.assertEqual(list(a.dataframe["x"]), list(b.dataframe["x"]))
 
     def test_sequence_bucket(self):
-        res = SweepSys().solve(inputs=[{"x": 9.0}], x=[1.0, 2.0], revert=True)()
+        res = SweepSys().eval(inputs=[{"x": 9.0}], x=[1.0, 2.0])()
         self.assertTrue((res.dataframe["x"] == 9.0).all())
 
 

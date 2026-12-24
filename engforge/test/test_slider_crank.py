@@ -8,12 +8,12 @@ class TestSliderCrank(unittest.TestCase):
     def test_optimization(self):
         sc = SliderCrank()
 
-        out = sc.solve(combos="design", revert=True)()
+        out = sc.solve(tags="design", revert=True)()
 
     def test_design_multiobj(self):
         sc = SliderCrank()
 
-        out = sc.solve(combos="design,*goal,*sym", k_spring=10)()
+        out = sc.solve(tags="design,*goal,*sym", k_spring=10)()
 
         out = out["output"][0]
         Yobj = set(out["Yobj"])
@@ -35,7 +35,7 @@ class TestSliderCrank(unittest.TestCase):
 #     def test_design_objs(self):
 #         sc = SliderCrank()
 #
-#         out = sc.solve(combos='design,*goal,*sym,*cost',slv_vars='*',k_spring=10)
+#         out = sc.solve(tags='design,*goal,*sym,*cost',slv_vars='*',k_spring=10)
 #
 #         out = out['output'][0]
 #         Yobj = set(out['Yobj'])

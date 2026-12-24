@@ -44,10 +44,10 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
         return graph.time(self)
 
 
-    # Procedures: methods tagged @Solver.procedure
+    # Procedures: methods marked @Solver.procedure
     @classmethod
     def procedures_classdef(cls) -> dict:
-        """``{name: (combos or None, mode)}`` for the methods tagged ``@Solver.procedure`` on this
+        """``{name: (tags, mode)}`` for the methods marked ``@Solver.procedure`` on this
         class and its bases, in definition order. What a subclass defines under the same name
         replaces the base's procedure: an attribute, or a field or a declaration (attrs takes those
         out of the class body). A procedure defined below a field of its name stays here, and the
@@ -72,7 +72,7 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
         return out
 
     def collect_procedures(self) -> dict:
-        """``{dotted name: (bound method, combos or None, mode)}`` for every procedure in this
+        """``{dotted name: (bound method, tags, mode)}`` for every procedure in this
         component's tree: parents before their children, each component's procedures in definition
         order."""
         from engforge.binding import parts
@@ -81,8 +81,8 @@ class SolveableMixin(AttributedBaseMixin):  #'Configuration'
         for pre, comp in parts(self):  # the members of a wide collection too
             if not isinstance(comp, SolveableMixin):
                 continue
-            for name, (combos, mode) in type(comp).procedures_classdef().items():
-                out[pre + name] = (getattr(comp, name), combos, mode)
+            for name, (tags, mode) in type(comp).procedures_classdef().items():
+                out[pre + name] = (getattr(comp, name), tags, mode)
         return out
 
     # internals caching

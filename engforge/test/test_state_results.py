@@ -46,8 +46,7 @@ class TestResultCases(unittest.TestCase):
         self.assertEqual(len(out["input_sets"]), 2)
 
     def test_a_column_has_the_name_its_value_was_recorded_under(self):
-        # the run's frame lower-cased its columns while a case's frame did not: `dP` was `dp` in one
-        # and `dP` in the other
+        # in the run's frame and in a case's alike: `dP` is `dP`
         @forge
         class Leg(Component):
             dP: float = field(default=3.0)
@@ -98,8 +97,8 @@ class SolvedSys(System):
     w: float = field(default=1.0)
     comp: Inner = Slot.define(Inner)
 
-    var_w = Solver.declare_var("w", combos="w")
-    goal = Solver.objective("err", combos="w", kind="min")
+    var_w = Solver.declare_var("w", tag="w")
+    goal = Solver.objective("err", tag="w", kind="min")
 
     @system_property
     def err(self) -> float:
@@ -112,7 +111,7 @@ class SolvedSys(System):
 
 class TestRows(unittest.TestCase):
     def test_a_row_holds_every_value(self):
-        res = SolvedSys(comp=Inner()).solve(a=[1.0, 2.0], combos="w")()
+        res = SolvedSys(comp=Inner()).solve(a=[1.0, 2.0], tags="w")()
         df = res.dataframe
         self.assertEqual(len(df), 2)
         for col in ("a", "w", "s", "err", "comp.y", "name"):

@@ -11,7 +11,8 @@ rule.
   an override is followed where it leads. A verb (``self.eval(...)``) opens a child problem: a
   known shape. The engine's neutral methods (logging, ``identity``) read nothing.
 - Anything else refuses the function, with the reason (`REASONS`) and the line. A statement on the
-  decorator is the row in place of what the rule reads: ``reads=`` on a getter, ``reads=`` and
+  decorator is the row in place of what the rule reads: ``reads=`` on a getter (``"*"``: it reads
+  anything, a `Refusal` nothing warns of), ``reads=`` and
   ``writes=`` on a procedure (with one of the two stated, the rule must follow the source for the
   other).
 
@@ -46,6 +47,8 @@ import attrs
 import numpy as np
 import scipy.sparse as sparse
 
+from engforge.properties import ANYTHING
+
 #: why the rule refuses a function
 REASONS = {
     "no-source": "its source cannot be read, or the code that runs is a wrapper's",
@@ -68,6 +71,7 @@ REASONS = {
     "writes-constant": "it writes a name the class holds as a constant (state outside the fields)",
     "writes-clock": "it writes the clock",
     "writes-property": "it writes a property",
+    "anything": 'it says it reads anything (reads="*")',
 }
 
 #: field types whose values cannot change in place
@@ -542,6 +546,8 @@ def _make(cls, name):
     also = _own_read(_found(cls, name)[0]) if getter else ()
     if also is None and reads is None:
         return Refusal("own-read", _def_where(fn), _hint(getter))
+    if reads == ANYTHING:  # (what needs to know what it reads takes it to be everything)
+        return Refusal("anything", _def_where(fn), _hint(getter))
     stated = (frozenset(reads) if reads is not None else None, frozenset(writes) if writes is not None else None)
     if stated[0] is not None and (getter or stated[1] is not None):
         return Row(stated[0] | frozenset(also or ()), frozenset() if getter else stated[1])
@@ -850,7 +856,7 @@ def alert(cls) -> list:
         if name in sch.signals or name in sch.solvers or name in sch.integrators:
             continue  # (a declaration's row is what it declares)
         r = row_of(cls, name)
-        if isinstance(r, Refusal):
+        if isinstance(r, Refusal) and r.reason != "anything":
             kind = "getter" if _subject(cls, name)[0] else "procedure"
             lines.append(f"{cls.__name__}.{name} ({kind}): {r}")
     if lines:
@@ -881,6 +887,26 @@ def _user_frame(frame):
     while frame is not None and _engine_name(frame.f_globals.get("__name__", "")):
         frame = frame.f_back
     return frame
+
+
+def warn_user(message, category, place=None):
+    """a warning shown at the user's line: the first frame outside the engine, or, where this stack holds
+    none (a solver reads its objective on a greenlet of its own), `place`, the line that opened the run
+    (`Problem.__enter__`: its file, its line, its module's globals)"""
+    import sys
+
+    if place is not None and _user_frame(sys._getframe(1)) is None:
+        filename, lineno, module_globals = place
+        warnings.warn_explicit(
+            message,
+            category,
+            filename,
+            lineno,
+            module=module_globals.get("__name__"),
+            module_globals=module_globals,
+        )
+        return
+    warnings.warn(message, category, stacklevel=_user_level())
 
 
 def blocks(rows):

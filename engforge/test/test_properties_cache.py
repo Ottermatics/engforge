@@ -99,7 +99,7 @@ def host() -> Host:
 
 
 class TestSurface(unittest.TestCase):
-    def test_the_old_decorators_are_gone(self):
+    def test_a_property_has_one_decorator_and_no_other_name(self):
         for name in (
             "cached_system_property",
             "solver_cached",

@@ -1,4 +1,4 @@
-"""S2: instances are nodes of the problem graph; writes are events the graph routes to the open
+"""Instances are nodes of the problem graph; writes are events the graph routes to the open
 problems that contain the object; each problem owns its change logs, scope and stamps"""
 
 import copy
@@ -236,12 +236,11 @@ class TestInstances(unittest.TestCase):
         twin.solve()()
         self.assertAlmostEqual(twin.a, 3.0, places=6)
         self.assertEqual(s.a, 1.0)
-        copy.copy(Part())  # (nothing declared: a shallow copy as before)
+        copy.copy(Part())  # (nothing declared: a plain shallow copy)
 
     def test_a_class_value_that_overrides_a_field_is_each_instances_own(self):
         """a subclass may give an inherited field a component as a class value: each instance gets a
-        deep copy of it, its declarations bound to that copy (every instance had shared one shallow
-        copy, whose declarations stayed bound to the class value)"""
+        deep copy of it, its declarations bound to that copy, not to the class value"""
 
         @forge
         class Holds(System):

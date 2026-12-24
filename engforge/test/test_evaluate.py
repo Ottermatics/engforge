@@ -9,6 +9,8 @@ import warnings
 import attrs
 import numpy as np
 import pandas as pd
+from scipy.integrate import solve_ivp
+from scipy.optimize import brentq
 
 from engforge import System, Component, forge, field, Slot, Solver, Signal, Time
 from engforge.problem import options
@@ -44,6 +46,28 @@ class Pushed(System):
     @system_property
     def resid(self) -> float:
         return self.leaf.y**2 - 4.0
+
+
+@forge
+class Rod(Component):
+    """its size is what its stress is 1 at, at least 0.5"""
+
+    d: float = field(default=2.5)
+    load: float = field(default=4.0)
+    size = Solver.declare_var("d")
+    size.add_var_constraint(lambda comp, prob: 0.5, kind="min")
+    sized = Solver.con_eq("stress", 1.0)
+
+    @system_property
+    def stress(self) -> float:
+        return self.load / self.d**2
+
+
+@forge
+class Frame(System):
+    rod = Slot.define(Rod)
+    room: float = field(default=3.0)
+    fits = Solver.con_ineq("room", "rod.d")
 
 
 @forge
@@ -414,6 +438,41 @@ class Recorder:
         Layout.scatter = self.original
 
 
+def _plain(self) -> float:
+    return self.y**3 + self.y - self.h
+
+
+def _as_a_float(self) -> float:
+    return float(np.asarray(self.y) ** 3 + self.y - self.h)
+
+
+def _by_math(self) -> float:
+    return math.pow(self.y, 3) + self.y - self.h
+
+
+def _with_abs(self) -> float:
+    return self.y * abs(self.y) ** 2 + self.y - self.h
+
+
+def emptied(equation):
+    """dh/dt = -y, where y solves y**3 + y = h: `equation` gives what is left of it"""
+
+    @forge
+    class Emptied(System):
+        h: float = field(default=2.0)
+        y: float = field(default=1.0)
+        flow = Solver.declare_var("y")
+        law = Solver.con_eq("miss")
+        level = Time.integrate("h", "dh")
+        miss = system_property(equation)
+
+        @system_property
+        def dh(self) -> float:
+            return -self.y
+
+    return Emptied()
+
+
 class Said:
     """collects what the problem log says at warning level or above"""
 
@@ -512,10 +571,21 @@ class TestOneEvaluationPerX(unittest.TestCase):
         self.assertEqual(row["leaf.y"], row["x"])  # the procedure ran at the answer
         self.assertAlmostEqual(row["resid"], 0.0, places=6)
         # the limit and the equation, read off the system at the answer
-        ycon = sorted(out["Ycon"].values())
-        self.assertEqual(len(ycon), 2)
-        self.assertAlmostEqual(ycon[0], 0.0, places=6)  # the equation
-        self.assertAlmostEqual(ycon[1], row["x"] - 0.5, places=9)  # x above its floor
+        self.assertEqual(set(out["Ycon"]), {"eq", "x.min"})
+        self.assertAlmostEqual(out["Ycon"]["eq"], 0.0, places=6)
+        self.assertAlmostEqual(out["Ycon"]["x.min"], row["x"] - 0.5, places=9)
+
+    def test_equations_and_limits_go_by_their_names(self):
+        out = Frame(rod=Rod()).solve()()["output"][0]
+        right = {"rod.sized": 0.0, "rod.d.min": 1.5, "fits": 1.0}
+        self.assertEqual(set(out["Ycon"]), set(right))
+        for name, margin in right.items():
+            self.assertAlmostEqual(out["Ycon"][name], margin, places=6)
+        # one named at the call by its path, a steady state's rate by its path: as in the residuals
+        out = Pushed(leaf=Leaf()).solve(vars="x", zeros="resid")()["output"][0]
+        self.assertEqual(set(out["Ycon"]), {"resid", "x.min"})
+        out = Follower().solve(steady=True)()["output"][0]
+        self.assertEqual(set(out["Ycon"]), set(out["Yobj"]))
 
     def test_a_reverting_solve_records_the_answer_and_puts_the_system_back(self):
         s = Pushed(leaf=Leaf())
@@ -526,8 +596,8 @@ class TestOneEvaluationPerX(unittest.TestCase):
         self.assertEqual(s.x, 1.0)
 
     def test_a_solve_that_keeps_its_answer_keeps_nothing_of_its_trials(self):
-        # until P3 every trial x of a keeping solve stayed on the system, post signals included:
-        # the feedback below compounded at each one and the row read part.inp = 225
+        # (a trial x left on the system, post signals included, would compound the feedback below
+        # at each one)
         s = Echo(part=EchoPart())
         res = s.solve()()
         row = res.dataframe.iloc[-1]
@@ -537,7 +607,7 @@ class TestOneEvaluationPerX(unittest.TestCase):
 
     def test_a_solve_inside_a_procedure(self):
         p = Plant(sizer=Sizer())
-        res = p.solve(combos="outer")()
+        res = p.solve(tags="outer")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(p.d, 9.0, places=6)
         self.assertAlmostEqual(p.sizer.x, 3.0, places=6)
@@ -596,8 +666,7 @@ class TestSettling(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_nan_inside_an_array_a_list_or_a_dict_is_the_same_value_twice(self):
-        # found in the P4 review: NaN in a container compared unequal to itself, so a procedure
-        # that writes one was refused as unsettled
+        # (NaN is unequal to itself: compared so, a procedure that writes one would never settle)
         s = Lookup()
         with Said() as said:
             s.eval(x=[2.0])()
@@ -608,19 +677,17 @@ class TestSettling(unittest.TestCase):
         self.assertTrue(np.isnan(s.arr[2]) and np.isnan(s.vals[1]) and np.isnan(s.table["ratio"]))
 
     def test_a_table_built_again_from_the_same_inputs_is_settled(self):
-        # round 2 of the P4 review: a pandas table compared unequal to itself (a DataFrame field
-        # was refused, a Series repeated ten passes)
+        # (a DataFrame field, a Series: compared by their values)
         s = Tabled()
         with Said() as said:
             s.eval(x=[2.0])()
         self.assertEqual(said.text, "")
 
     def test_a_read_ahead_that_shows_only_at_some_x_is_found(self):
-        # found in the P4 review: the check made once per unknown passes near the start, where
-        # nothing reads ahead; above x = 2 one pass is stale and the solve failed. A failed attempt
-        # made with single passes is made again checking every evaluation (on a pass in the
-        # declared order; with the rows known, the pass is in their order at every x and the first
-        # attempt succeeds)
+        # the check made once per unknown passes near the start, where nothing reads ahead; above
+        # x = 2 one pass is stale, and an attempt that trusts single passes fails there. It is made
+        # again checking every evaluation (on a pass in the declared order; with the rows known, the
+        # pass is in their order at every x and the first attempt succeeds)
         s = BranchyDeclared(stage=Stage())
         with Said() as said, warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -635,8 +702,8 @@ class TestSettling(unittest.TestCase):
         self.assertAlmostEqual(s.x, 3.0, places=5)
 
     def test_the_post_phase_runs_once_when_the_solve_goes_again(self):
-        # found in the P4 review: the post phase ran at the first attempt's answer (x = 6) too, so
-        # the ledger read 17 + 7 = 24 (a pass in the declared order: the solve goes again)
+        # not at the first attempt's answer (x = 6) too, where the ledger would read 17 + 7 = 24 (a
+        # pass in the declared order: the solve goes again)
         s = BookedDeclared(stage=Stage())
         with Said(), warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -657,17 +724,29 @@ class TestTransientSolves(unittest.TestCase):
         self.assertLess(np.abs(q - (2.0 + h)).max(), 1e-7)
         self.assertLess(np.abs(h - np.exp(t / 2.0)).max(), 1e-6)
 
+    def test_a_step_is_solved_however_the_model_is_written(self):
+        # (a number made a float, a function of math: the step's root needs the equation's value alone)
+        y = lambda h: brentq(lambda y: y**3 + y - h, -5.0, 5.0, xtol=1e-15)
+        right = solve_ivp(lambda t, h: [-y(h[0])], (0.0, 0.1), [2.0], rtol=1e-12, atol=1e-13).y[0, -1]
+        for equation in (_plain, _as_a_float, _by_math, _with_abs):
+            with self.subTest(equation.__name__), Said() as said, warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always")
+                df = emptied(equation).simulate(dt=0.05, duration=0.1, run_solver=True)().dataframe
+                self.assertAlmostEqual(df["h"].iloc[-1], right, places=10)
+                self.assertLess(np.abs(df["y"] ** 3 + df["y"] - df["h"]).max(), 1e-12)
+                self.assertEqual(said.text, "")
+                self.assertEqual([str(w.message) for w in seen], [])
+
     def test_a_failed_step_does_not_stop_the_transient_when_asked_to_go_on(self):
         s = Stuck()
         res = s.simulate(dt=0.01, duration=0.02, run_solver=True, on_fail="skip")()
-        # every output time has its row (since S4 the rows are at the output times only)
+        # every output time has its row
         self.assertEqual(res.dataframe["time"].tolist(), [0.0, 0.01, 0.02])
         self.assertAlmostEqual(res.dataframe["h"].iloc[-1], np.exp(-0.02), places=6)
         self.assertEqual((s.h, s.q), (1.0, 0.5))  # put back
 
     def test_two_components_of_one_class_each_integrate(self):
-        # round 2 of the P4 review (older than 1.0): the transient's state named an integrated
-        # field by its name alone, so the second tank's h took the first's place: t1 stayed at 0
+        # (a state is named by its path: t1.h and t2.h are two)
         s = TwoTanks(t1=TankC(q=1.0), t2=TankC(q=2.0))
         df = s.simulate(dt=0.01, duration=1.0)().dataframe
         self.assertAlmostEqual(df["t1.h"].iloc[-1], 1 - math.exp(-1.0), places=4)
@@ -684,10 +763,8 @@ class TestTransientSolves(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_a_failed_step_runs_its_post_phase_once_and_records_a_settled_row(self):
-        # found in the P4 review: the post phase ran at the rejected answer too, and the step went
-        # on from one pass at the restored unknowns (rows read total = 1 at q = 0.5)
-        # Since S4 the post phase runs with each row (at the output times), not at every rate
-        # evaluation, and once more where the problem puts the system back.
+        # the post phase runs with each row (at the output times), not at a rejected answer nor at
+        # every rate evaluation, and once more where the problem puts the system back
         POSTED.clear()
         with Said():
             s = StuckChain(stage=Stage())

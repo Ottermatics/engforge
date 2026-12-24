@@ -1,5 +1,5 @@
 """signals as couplings: an untagged signal is part of every problem, a tagged one follows its
-combos, and a target through a collection is that field on every member"""
+tags, and a target through a collection is that field on every member"""
 
 import unittest
 
@@ -32,8 +32,8 @@ class Header(System):
     dP: float = field(default=1.0)
     target: float = field(default=3.0)
 
-    p = Solver.declare_var("dP", combos="balance")
-    flow = Solver.con_eq("flow_err", 0.0, combos="balance")
+    p = Solver.declare_var("dP", tag="balance")
+    flow = Solver.con_eq("flow_err", 0.0, tag="balance")
     s_dP = Signal.define("legs.dP", "dP")
 
     @system_property
@@ -56,8 +56,8 @@ class Owner(System):
 
     shaft: Shaft = Slot.define(Shaft)
     x: float = field(default=0.0)
-    size = Solver.declare_var("x", combos="design")
-    fit = Solver.con_eq("shaft.err", 0.0, combos="design")
+    size = Solver.declare_var("x", tag="design")
+    fit = Solver.con_eq("shaft.err", 0.0, tag="design")
     s_x = Signal.define("shaft.x", "x")
 
 
@@ -65,7 +65,7 @@ class Owner(System):
 class TaggedOwner(System):
     shaft: Shaft = Slot.define(Shaft)
     x: float = field(default=0.0)
-    s_x = Signal.define("shaft.x", "x", combos="design")
+    s_x = Signal.define("shaft.x", "x", tag="design")
 
 
 @forge
@@ -243,7 +243,7 @@ class SteadyLevel(System):
     q: float = field(default=2.0)
     k: float = field(default=0.5)
     s = Signal.define("H", "src")
-    filling = Time.integrate("H", "rate", combos="time")
+    filling = Time.integrate("H", "rate", tag="time")
 
     @system_property
     def rate(self) -> float:
@@ -288,23 +288,23 @@ def header(*Ks):
 
 
 class TestSelection(unittest.TestCase):
-    def test_an_untagged_signal_holds_under_a_named_combo(self):
+    def test_an_untagged_signal_holds_under_a_named_tag(self):
         o = Owner(shaft=Shaft())
-        res = o.solve(combos="design")()  # moved nothing: the signal was off under "design"
+        res = o.solve(tags="design")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.x, 2.0, places=6)
         self.assertEqual(o.shaft.x, o.x)
 
-    def test_a_tagged_signal_follows_its_combos(self):
+    def test_a_tagged_signal_follows_its_tags(self):
         t = TaggedOwner(shaft=Shaft())
-        on = t.eval(x=5.0, combos="design")()
-        off = t.eval(x=5.0, combos="other")()
+        on = t.eval(x=5.0, tags="design")()
+        off = t.eval(x=5.0)()
         self.assertEqual(on.dataframe["shaft.x"].tolist(), [5.0])
         self.assertEqual(off.dataframe["shaft.x"].tolist(), [0.0])
 
     def test_an_exclusion_drops_an_untagged_signal_by_name(self):
         o = Owner(shaft=Shaft())
-        o.solve(combos="design,!s_x")()
+        o.solve(tags="design,!s_x")()
         self.assertEqual(o.shaft.x, 0.0)  # the owner's x never reached the shaft
 
 
@@ -313,7 +313,7 @@ class TestOneQuantity(unittest.TestCase):
 
     def test_an_unknown_on_the_target_is_the_sources_unknown(self):
         o = OnTarget(part=Part())
-        res = o.solve()()  # the signal overwrote the solver's value: success False, nothing moved
+        res = o.solve()()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.part.u, 3.0, places=6)
         self.assertEqual(o.u, o.part.u)
@@ -326,7 +326,7 @@ class TestOneQuantity(unittest.TestCase):
         self.assertEqual(set(xans), {"u", "part.u"})
         # one unknown: the root's bounds [-10, 10] meet the target's [-5, 0], so the root -1
         self.assertAlmostEqual(b.u, -1.0, places=5)
-        self.assertEqual(xans["u"], xans["part.u"])  # reported 1.0 for the target before
+        self.assertEqual(xans["u"], xans["part.u"])
 
     def test_a_march_that_solves_takes_the_pair_as_one_unknown(self):
         r = Rising(part=Part())
@@ -343,7 +343,7 @@ class TestOneQuantity(unittest.TestCase):
 
     def test_an_input_for_the_target_is_the_sources_input(self):
         o = OnTarget(part=Part())
-        res = o.eval(**{"part.u": 7.0})()  # the row recorded 1.0: the signal dropped the input
+        res = o.eval(**{"part.u": 7.0})()
         self.assertEqual(res.dataframe["part.u"].tolist(), [7.0])
         self.assertEqual((o.u, o.part.u), (1.0, 1.0))  # eval puts the system back
 
@@ -364,7 +364,7 @@ class TestOneQuantity(unittest.TestCase):
         self.assertIn("ring", str(ctx.exception))
 
     def test_bounds_of_merged_names_that_do_not_overlap_raise_naming_both(self):
-        with self.assertRaises(IllegalArgument) as ctx:  # was scipy's opaque ValueError
+        with self.assertRaises(IllegalArgument) as ctx:
             Disjoint(part=Part()).solve()()
         self.assertIn("u / part.u do not overlap", str(ctx.exception))
 
@@ -372,24 +372,24 @@ class TestOneQuantity(unittest.TestCase):
         c = Chain()
         res = c.eval(a=[5.0, 6.0])()
         self.assertEqual(res.dataframe["c"].tolist(), [5.0, 6.0])
-        self.assertEqual((c.a, c.b, c.c), (1.0, 1.0, 1.0))  # was 1, 1, 2: left half-propagated
+        self.assertEqual((c.a, c.b, c.c), (1.0, 1.0, 1.0))
 
 
 class TestOneSource(unittest.TestCase):
     """a field a signal writes has that signal as its one source"""
 
     def test_a_pre_and_a_post_writer_of_one_target_raise(self):
-        # the unknown went to a, then the post phase wrote b: success True, equation violated
+        # (the unknown goes to a, then the post phase would write b: the equation would not hold)
         with self.assertRaises(IllegalArgument):
             PrePost(part=Part()).eval()()
 
     def test_a_signal_writing_an_unknown_after_the_answer_raises_when_solving(self):
         p = PostIntoUnknown()
-        with self.assertRaises(IllegalArgument) as ctx:  # was success True, x 7, err 5
+        with self.assertRaises(IllegalArgument) as ctx:
             p.solve()()
         self.assertIn("after the answer", str(ctx.exception))
         self.assertEqual(p.eval()().dataframe["x"].tolist(), [7.0])  # nothing solves in eval
-        p.solve(combos="!s")()
+        p.solve(tags="!s")()
         self.assertAlmostEqual(p.x, 2.0, places=6)
 
     def test_a_bind_writing_an_unknown_raises_when_solving(self):
@@ -398,13 +398,13 @@ class TestOneSource(unittest.TestCase):
         self.assertIn("from a property", str(ctx.exception))
 
     def test_a_signal_writing_an_integrated_state_raises_when_integrating(self):
-        with self.assertRaises(IllegalArgument) as ctx:  # the state stayed frozen at h0
+        with self.assertRaises(IllegalArgument) as ctx:
             FillTank(tank=Tank()).simulate(dt=0.1, duration=1.0)()
         self.assertIn("integrated state", str(ctx.exception))
 
     def test_a_steady_state_reached_through_an_identity_signal(self):
         s = SteadyLevel()
-        res = s.solve(steady=True, combos="time")()
+        res = s.solve(steady=True, tags="time")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(s.H, 4.0, places=5)  # q / k
         self.assertEqual(s.src, s.H)
@@ -437,13 +437,13 @@ class BoundInput(System):
         return 0.5
 
 
-class TestOneSourceRound2(unittest.TestCase):
+class TestOneSourceOfAMergedField(unittest.TestCase):
     def test_a_post_signal_into_the_root_of_a_merged_unknown_raises(self):
-        with self.assertRaises(IllegalArgument):  # was success True, then a = 7
+        with self.assertRaises(IllegalArgument):
             IntoRoot().solve()()
 
     def test_an_input_for_a_bind_target_raises(self):
-        with self.assertRaises(IllegalArgument) as ctx:  # was silently replaced by 0.5
+        with self.assertRaises(IllegalArgument) as ctx:
             BoundInput(part=Part()).eval(**{"part.u": 7.0})()
         self.assertIn("would be overwritten", str(ctx.exception))
 
@@ -459,24 +459,24 @@ class TestOneSourceRound2(unittest.TestCase):
             def half(self) -> float:
                 return 0.5
 
-        with self.assertRaises(IllegalArgument):  # the row recorded 0.5 for w = 7
+        with self.assertRaises(IllegalArgument):
             Alias(part=Part()).eval(w=7.0)()
 
     def test_an_unselected_tagged_signal_is_not_pulled_in(self):
         t = TaggedOwner(shaft=Shaft())
-        t.solve(combos="other", x=5.0)()
+        t.solve(tags="", x=5.0)()
         self.assertEqual(t.shaft.x, 0.0)  # s_x is tagged design
 
 
 class TestSelectionOptions(unittest.TestCase):
     def test_eval_takes_an_exclusion(self):
         o = Owner(shaft=Shaft())
-        res = o.eval(x=5.0, combos="!s_x")()
+        res = o.eval(x=5.0, tags="!s_x")()
         self.assertEqual(res.dataframe["shaft.x"].tolist(), [0.0])
 
     def test_vars_keeps_the_signals(self):
         o = Owner(shaft=Shaft())
-        res = o.solve(combos="design", vars="x")()
+        res = o.solve(tags="design", vars="x")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(o.shaft.x, 2.0, places=6)
 
@@ -490,15 +490,15 @@ class TestCollectionTargets(unittest.TestCase):
 
     def test_the_parents_unknown_is_solved_through_the_members(self):
         h = header(1.0, 4.0)  # sqrt(dP) * (1 + 1/2) = 3  ->  dP = 4
-        h.solve(combos="balance")()
+        h.solve(tags="balance")()
         self.assertAlmostEqual(h.dP, 4.0, places=6)
         self.assertEqual([leg.dP for leg in h.legs.data.values()], [h.dP, h.dP])
 
     def test_a_member_appended_later_is_reached(self):
         h = header(1.0, 4.0)
-        h.solve(combos="balance")()
+        h.solve(tags="balance")()
         h.legs["late"] = Leg(K=16.0)  # sqrt(dP) * (1 + 1/2 + 1/4) = 3  ->  dP = (12/7)^2
-        h.solve(combos="balance")()
+        h.solve(tags="balance")()
         self.assertAlmostEqual(h.dP, (12.0 / 7.0) ** 2, places=6)
         self.assertEqual(h.legs["late"].dP, h.dP)
 
@@ -594,9 +594,9 @@ class Bounded1D(System):
         return (self.x - 3.0) ** 2
 
 
-class TestObjectiveSolverH2(unittest.TestCase):
+class TestAnUnboundedObjective(unittest.TestCase):
     def test_unbounded_objective_does_not_report_success(self):
-        # the override no longer force-flips a budget-exhausted (non-converged) run to success
+        # (a run that spends its budget while its point still moves has not converged)
         with self.assertRaises(RunError):
             Unbounded().solve(on_fail="raise")()
 

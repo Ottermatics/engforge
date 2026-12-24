@@ -23,6 +23,7 @@ from engforge import Component, Slot, Solver, System, Time, field, forge
 from engforge.inputs import load_input_sets, parse_set_overrides
 from engforge.problem import IllegalArgument, RunError, compiled, kernel, options
 from engforge.problem.graph import graph
+from engforge.selection import Selection
 from engforge.properties import system_property
 from engforge.results import RECORD_KEYS
 
@@ -89,7 +90,7 @@ class FlakyFree(System):
 
     x: float = field(default=1.0)
     raised = []
-    v = Solver.declare_var("x", combos="b")
+    v = Solver.declare_var("x", tag="b")
 
     @system_property
     def f(self) -> float:
@@ -292,7 +293,7 @@ class TestInputsRefused(unittest.TestCase):
         self.assertIn("KEY=VALUE", self.refused(lambda: parse_set_overrides(["a"])))
 
     def test_python_O_refuses_a_bad_value_as_well(self):
-        # asserts are gone under -O: a value an input does not take was written without a word
+        # (asserts are gone under -O: the refusal is none)
         script = (
             "from engforge import System, forge, field\n"
             "from engforge.problem import IllegalArgument\n"
@@ -327,7 +328,7 @@ class TestTheSolvePaths(unittest.TestCase):
         FlakyFree.raised.clear()
 
     def test_the_engines_refusal_in_the_root_solve_raises_at_once(self):
-        # it was reported as a root failure, and the minimizer ran and met it again
+        # (no root failure: the minimizer does not run after it)
         with logged(self, "WARNING") as said:
             with self.assertRaises(IllegalArgument):
                 Refuser().solve()()
@@ -350,7 +351,7 @@ class TestTheSolvePaths(unittest.TestCase):
         s = FlakyFree()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res = s.solve(vars="x", obj="f", combos="b")()  # (a penalty: the solve went on past it)
+            res = s.solve(vars="x", obj="f", tags="b")()  # (a penalty: the solve went on past it)
         out = res["output"][0]
         self.assertFalse(out["success"])
         self.assertEqual(len(FlakyFree.raised), 1)
@@ -362,11 +363,10 @@ class TestTheSolvePaths(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             with self.assertRaises(RunError) as caught:
-                FlakyFree().solve(vars="x", obj="f", combos="b", on_fail="raise")()
+                FlakyFree().solve(vars="x", obj="f", tags="b", on_fail="raise")()
         self.assertIn("the model cannot evaluate here", str(caught.exception))
 
     def test_a_jacobian_that_cannot_record_the_state_to_put_back_raises(self):
-        # it went on with nothing to put back
         real = graph.walk
         calls = []
 
@@ -385,14 +385,15 @@ class TestTheSolvePaths(unittest.TestCase):
         self.assertEqual(s.solve().jacobian().shape, (1, 1))  # (unpatched: taken)
 
     def test_a_declared_bound_is_read_and_a_path_that_names_nothing_raises(self):
-        self.assertEqual(compiled._declared_bounds(Walled(), "x"), (-3.0, 4.0))
-        self.assertEqual(compiled._declared_bounds(Rig(), "a"), (None, None))  # (no declaration)
-        with self.assertRaises(KeyError):  # (it answered no bound)
-            compiled._declared_bounds(Rig(), "nope")
+        plain = Selection()
+        self.assertEqual(compiled._declared_bounds(Walled(), "x", plain), (-3.0, 4.0))
+        self.assertEqual(compiled._declared_bounds(Rig(), "a", plain), (None, None))  # (no declaration)
+        with self.assertRaises(KeyError):
+            compiled._declared_bounds(Rig(), "nope", plain)
 
     def test_the_state_a_step_hands_over_raises_what_reading_an_unknown_raises(self):
-        # an unknown whose read raised anything was left out of the step's state; one its object
-        # holds no value for yet (AttributeError) still is
+        # only an unknown its object holds no value for yet (AttributeError) is left out of the
+        # step's state
         class Read:
             def __init__(self, error):
                 self.error = error
@@ -438,7 +439,6 @@ class TestARunThatFails(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_a_march_with_nothing_to_integrate_is_refused_when_it_is_built(self):
-        # it was built, and raised Exception("no transient parameters found") when called
         with self.assertRaises(IllegalArgument) as caught:
             Rig().simulate(dt=0.1, duration=1.0)
         self.assertIn("nothing to integrate", str(caught.exception))
@@ -447,7 +447,6 @@ class TestARunThatFails(unittest.TestCase):
 
 class TestAGetterThatRaisesAsARowIsRecorded(unittest.TestCase):
     def test_it_raises_through_the_run(self):
-        # the row held NaN, the traceback was logged and the run went on
         s = Brittle()
         with self.assertRaises(ValueError) as caught:
             s.eval(x=[1.0, 2.0, 3.0])()
@@ -464,7 +463,7 @@ class TestAGetterThatRaisesAsARowIsRecorded(unittest.TestCase):
 
 class TestWhatIsLogged(unittest.TestCase):
     def test_a_failure_s_traceback_is_logged_once(self):
-        # it was logged once per nesting level: three times for a failed solve point
+        # (once, however many levels it passes)
         with logged(self, "ERROR") as said:
             with self.assertRaises(TypeError):
                 Broken().solve()()

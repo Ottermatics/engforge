@@ -18,13 +18,13 @@ class SingleCompSolverTest(unittest.TestCase):
         self.sc = CubeSystem(comp=CubeComp())
 
     def test_exec_results(self):
-        extra = dict(combos=indep_l)
+        extra = dict(tags=indep_l)
         o = self.sc.solve(**extra)()["output"][0]
         self.assertDictEqual(o["Xstart"], o["Xans"])
 
     def test_run_results(self):
         """test that inputs stay the same when no objecives present"""
-        extra = dict(combos=indep)
+        extra = dict(tags=indep)
 
         scx, scy, scz = self.sc.x, self.sc.y, self.sc.z
         sccx, sccy, sccz = self.sc.comp.x, self.sc.comp.y, self.sc.comp.z
@@ -52,7 +52,7 @@ class SingleCompSolverTest(unittest.TestCase):
             attempts = []
             for var in objs[ok]:
                 for con in cons[ck]:
-                    extra = dict(combos=[ok, ck, "min_len", var, con] + indep_l)
+                    extra = dict(tags=[ok, ck, "min_len", var, con] + indep_l)
                     o = self.sc.solve(**extra)()["output"][0]
                     attempts.append(o)
 
@@ -67,7 +67,7 @@ class SingleCompSolverTest(unittest.TestCase):
 
     def test_system_execute(self):
         """check the system solver methods work as expected (objectives are optimized)"""
-        extra = dict(combos="min_len,total_*," + indep)
+        extra = dict(tags="min_len,total_*," + indep)
 
         # (each solve keeps its answer: the second starts from the first's)
         H = self.sc.solve(**extra, obj="total_height", kind="max")().dataframe.iloc[-1]
@@ -78,7 +78,7 @@ class SingleCompSolverTest(unittest.TestCase):
 
     def test_system_run(self):
         """check the system solver methods work as expected (objectives are optimized)"""
-        extra = dict(combos="min_len,total_*," + indep)
+        extra = dict(tags="min_len,total_*," + indep)
 
         H = self.sc.solve(**extra, obj="total_height", kind="max", revert=True)().dataframe.iloc[-1]
         V = self.sc.solve(**extra, obj="total_volume", kind="max", revert=True)().dataframe.iloc[-1]
@@ -94,14 +94,8 @@ class SingleCompSolverTest(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             self.sc.eval(vars=indep)()
         start = (self.sc.x, self.sc.y, self.sc.z)
-        res = self.sc.eval(combos="volume,height,min_len,total_*")()
+        res = self.sc.eval(tags="volume,height,min_len,total_*")()
         row = res.dataframe.iloc[0]
         self.assertEqual((row["x"], row["y"], row["z"]), start)
         self.assertEqual((self.sc.x, self.sc.y, self.sc.z), start)
 
-
-# NOTE: a block of commented 0.x-era SliderCrank selection/run-matrix tests used
-# to sit here. What they were reaching for is covered live now: the input matrix
-# by test_input_groups.py, selection algebra by SolverRefSelection above and
-# test_problem.py (ref_attrs selection), constraint satisfaction by
-# test_slider_crank.py.

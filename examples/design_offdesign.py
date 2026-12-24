@@ -1,4 +1,4 @@
-"""Design vs off-design: one model, two questions, selected by combos.
+"""Design vs off-design: one model, two questions, selected by tags.
 
 A gas-generator spool goes on the test stand next month, and there are two
 questions on the whiteboard that look like one question:
@@ -19,14 +19,15 @@ changes is which symbols you are allowed to move.
 
 That is the whole idea here. In engforge a residual is a statement about the
 world; *which symbol is unknown* is a separate, run-time choice. You tag the
-unknowns with `combos=` and pick the tag at `solve()` time:
+unknowns with `tag=` and ask for the tag at `solve()` time; what holds in every
+question carries no tag, and is always there:
 
-    size_A  = Solver.declare_var("A_t", combos="design")      # hardware
-    run_N   = Solver.declare_var("N",   combos="offdesign")   # operating point
-    r_flow  = Solver.con_eq("flow_net", 0.0, combos="design,offdesign")
+    size_A  = Solver.declare_var("A_t", tag="design")      # hardware
+    run_N   = Solver.declare_var("N",   tag="offdesign")   # operating point
+    r_flow  = Solver.con_eq("flow_net", 0.0)               # both
 
-    spool.solve(combos="design")()    -> unknowns are (A_t, S_t), duty is held
-    spool.solve(combos="offdesign")() -> unknowns are (N, W),  hardware is held
+    spool.solve(tags="design")()    -> unknowns are (A_t, S_t), duty is held
+    spool.solve(tags="offdesign")() -> unknowns are (N, W),  hardware is held
 
 The spool owns all four and broadcasts them to the compressor and turbine
 with signals, so whichever partition is unknown, the children see it:
@@ -151,22 +152,22 @@ class Spool(System):
     A_t: float = field(default=0.2)
     S_t: float = field(default=2.0)
 
-    # THE MECHANISM. Four unknowns, two disjoint tags. Passing `combos=`
-    # explicitly REPLACES declare_var's default of f"default,{var}" -- so these
-    # vars are reachable ONLY through the tag written here.
-    size_A = Solver.declare_var("A_t", combos="design")
-    size_S = Solver.declare_var("S_t", combos="design")
-    run_N = Solver.declare_var("N", combos="offdesign")
-    run_W = Solver.declare_var("W", combos="offdesign")
+    # THE MECHANISM. Four unknowns, two disjoint tags: a problem has these
+    # vars ONLY where it asks for the tag written here.
+    size_A = Solver.declare_var("A_t", tag="design")
+    size_S = Solver.declare_var("S_t", tag="design")
+    run_N = Solver.declare_var("N", tag="offdesign")
+    run_W = Solver.declare_var("W", tag="offdesign")
 
-    # ...and ONE residual set, true in both modes, so it carries both tags.
-    # There is no second class and no second model. This is the entire trick.
-    r_flow = Solver.con_eq("flow_net", 0.0, combos="design,offdesign")
-    r_shaft = Solver.con_eq("shaft_net", 0.0, combos="design,offdesign")
+    # ...and ONE residual set, true in both modes, so it carries no tag: what
+    # has none is in every problem. There is no second class and no second
+    # model. This is the entire trick.
+    r_flow = Solver.con_eq("flow_net", 0.0)
+    r_shaft = Solver.con_eq("shaft_net", 0.0)
 
-    # THE BROADCAST: push the spool's unknowns down into the children. A signal
-    # without combos= is part of every problem, so these hold in both modes;
-    # each is applied before every evaluation, whatever the solver moved.
+    # THE BROADCAST: push the spool's unknowns down into the children. No tag
+    # either, so these hold in both modes; each is applied before every
+    # evaluation, whatever the solver moved.
     s_cN = Signal.define("comp.N", "N")
     s_cW = Signal.define("comp.W", "W")
     s_tW = Signal.define("turb.W", "W")
@@ -197,7 +198,7 @@ def solve(system, mode, **matrix):
 
     solve keeps the answer ON the object (revert=False, its default) and
     starts each sweep point's unknowns from the last answer."""
-    res = system.solve(combos=mode, **matrix)()
+    res = system.solve(tags=mode, **matrix)()
     return res, res["output"][0]["ans"]
 
 
@@ -259,7 +260,7 @@ if __name__ == "__main__":
     # ======================================================================
     print("\n=== declarations: who is unknown, and when ===")
     probe = spool()
-    print(f"  {'declaration':<11} {'kind':<5} {'symbol':<16} combos")
+    print(f"  {'declaration':<11} {'kind':<5} {'symbol':<16} tags")
     for name, slv in probe.solvers.items():
         # on an INSTANCE, .var / .lhs are resolved Refs -- .key is the plain
         # dotted name (the Ref's own repr carries a memory address).
@@ -267,7 +268,7 @@ if __name__ == "__main__":
             sym = slv.var.key
         else:
             sym = f"{slv.lhs.key} = {slv.rhs}"
-        print(f"  {name:<11} {slv.slvtype:<5} {sym:<16} {','.join(slv.combos)}")
+        print(f"  {name:<11} {slv.slvtype:<5} {sym:<16} {','.join(slv.tags) or '(every problem)'}")
     for name, sig in probe.signals.items():
         sym = f"{sig.signal.target} <- {sig.signal.source}"
         print(f"  {name:<11} {'sig':<5} {sym:<16} (every problem)")
@@ -367,12 +368,12 @@ if __name__ == "__main__":
     print("              it falls out of two exponents that disagree.")
 
     # ======================================================================
-    # 4. The trap, run rather than narrated. Tag both combos at once and you
+    # 4. The trap, run rather than narrated. Ask for both tags at once and you
     #    have FOUR unknowns for TWO equations. The solver does not complain.
     #    It returns a point where both residuals are satisfied -- and it is
     #    not the machine you designed, nor an operating point of it.
     # ======================================================================
-    print("\n=== 4. the trap: combos='design,offdesign' ===")
+    print("\n=== 4. the trap: tags='design,offdesign' ===")
     both = spool(A_t=A_t, S_t=S_t, theta=1.0, N=0.80, W=0.80)
     res_b, ans_b = solve(both, "design,offdesign")
     print(f"\n  Xans: {res_b['output'][0]['Xans']}")
@@ -384,7 +385,7 @@ if __name__ == "__main__":
 
     # ======================================================================
     # ASSERTIONS -- every number below was observed, and this file doubles as
-    # a regression check on the combo partition machinery.
+    # a regression check on the tag partition machinery.
     # ======================================================================
 
     # 1. design mode moved the hardware and ONLY the hardware
@@ -447,7 +448,7 @@ if __name__ == "__main__":
     print(f"    7 swept operating points matched brentq within {worst_truth_err:.2e}.")
 
     # ======================================================================
-    # WHAT TO NOTICE -- combos as the segmentation tool
+    # WHAT TO NOTICE -- tags as the segmentation tool
     # ======================================================================
     # * The residuals never moved. `flow_net` and `shaft_net` are statements
     #   about a shaft and a throat; they do not know, and must not know, which
@@ -466,23 +467,23 @@ if __name__ == "__main__":
     #   duty. Flip the tag and the same field becomes the answer. One field,
     #   two roles, decided by a word.
     #
-    # * This is what makes `combos` more than bookkeeping. The tag is the thing
+    # * This is what makes `tags` more than bookkeeping. The tag is the thing
     #   that makes the question answerable: section 4 is the same model with
     #   both tags live, and it happily reports success on a four-unknown,
     #   two-equation problem. The solver checks that the residuals are zero.
     #   Only you can check that the question had one answer.
     #
-    # * Scaling up, the same two lines grow with you. Add `combos="design"` to
+    # * Scaling up, the same two lines grow with you. Add `tag="design"` to
     #   a bleed fraction and it joins the sizing partition; add an off-design
-    #   limit with `Solver.con_ineq(..., combos="offdesign")` and it is only
+    #   limit with `Solver.con_ineq(..., tag="offdesign")` and it is only
     #   enforced where it is physical. Real decks also carry "windmill",
     #   "starting", "max-climb" -- each one a tag over the SAME residuals.
     #
-    # * `solve(combos=...)` takes fnmatch wildcards, which is how you select a
+    # * `solve(tags=...)` takes patterns (`*`), which is how you select a
     #   family of operating modes at once -- and it is sharp in both
     #   directions. Verified on this model:
-    #       combos="offdes*"   -> unknowns ['N', 'W']            (what you meant)
-    #       combos="*design"   -> unknowns ['A_t','N','S_t','W'] (section 4's trap,
+    #       tags="offdes*"   -> unknowns ['N', 'W']            (what you meant)
+    #       tags="*design"   -> unknowns ['A_t','N','S_t','W'] (section 4's trap,
     #                             because "offdesign" also ends in "design")
-    #   Name your combos so a glob cannot accidentally union two partitions.
+    #   Name your tags so a glob cannot accidentally union two partitions.
     #   "size" / "operate" would have been the safer pair of words here.

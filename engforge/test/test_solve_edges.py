@@ -21,9 +21,9 @@ class Cost(System):
 
     x: float = field(default=1.0)
     case: str = field(default="offset")
-    v = Solver.declare_var("x", combos="b")
-    v.add_var_constraint(0.0, kind="min", combos="b")
-    v.add_var_constraint(10.0, kind="max", combos="b")
+    v = Solver.declare_var("x", tag="b")
+    v.add_var_constraint(0.0, kind="min", tag="b")
+    v.add_var_constraint(10.0, kind="max", tag="b")
 
     @system_property
     def f(self) -> float:
@@ -47,7 +47,7 @@ class Free(System):
     """f = -x with x unbounded: no finite optimum"""
 
     x: float = field(default=1.0)
-    v = Solver.declare_var("x", combos="b")
+    v = Solver.declare_var("x", tag="b")
 
     @system_property
     def f(self) -> float:
@@ -78,7 +78,7 @@ def solved(success_thresh=..., **kw):
     options = {} if success_thresh is ... else {"config": {"success_thresh": success_thresh}}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = s.solve(vars="x", obj="f", combos="b", **options)()
+        res = s.solve(vars="x", obj="f", tags="b", **options)()
     return s, converged(res)
 
 
@@ -104,14 +104,14 @@ class TestOneUnknown(unittest.TestCase):
                 s = Free()
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    res = s.solve(vars="x", obj="f", combos="b", config={"success_thresh": thresh})()
+                    res = s.solve(vars="x", obj="f", tags="b", config={"success_thresh": thresh})()
                 self.assertFalse(converged(res))  # (no finite optimum: Nelder-Mead runs out of budget)
 
     def test_a_systems_own_threshold_as_a_numpy_number_holds(self):
         s = CostHeld(case="offset")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res = s.solve(vars="x", obj="f", combos="b")()
+            res = s.solve(vars="x", obj="f", tags="b")()
         self.assertAlmostEqual(s.x, 3.0, places=6)
         self.assertFalse(converged(res))  # (2e6 at its optimum: above the 1e3 it holds)
 
@@ -119,7 +119,7 @@ class TestOneUnknown(unittest.TestCase):
         s = Cost(case="offset")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            res = s.solve(vars="x", obj="f", combos="b", config={"success_thresh": 1e3})()
+            res = s.solve(vars="x", obj="f", tags="b", config={"success_thresh": 1e3})()
         self.assertAlmostEqual(s.x, 3.0, places=6)
         self.assertFalse(converged(res))  # (2e6 at its optimum: above the threshold given)
 

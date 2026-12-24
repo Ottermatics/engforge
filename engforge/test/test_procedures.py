@@ -1,7 +1,7 @@
 """Procedures: methods tagged @Solver.procedure, run on every evaluation of a problem.
 
-Untagged procedures run in every problem; a procedure tagged with combos runs only when one of its
-combos is selected. Collection walks the whole tree, parents before children.
+Untagged procedures run in every problem; a tagged procedure runs only when one of its
+tags is selected. Collection walks the whole tree, parents before children.
 """
 
 import unittest
@@ -31,7 +31,7 @@ class Child(Component):
     def count(self):
         self.ran += 1
 
-    @Solver.procedure(combos="design")
+    @Solver.procedure(tag="design")
     def size(self):
         self.design_ran += 1
 
@@ -97,20 +97,20 @@ class TestProcedureCollection(unittest.TestCase):
         self.assertTrue(s.order.startswith("ab"), s.order)
 
 
-class TestProcedureCombos(unittest.TestCase):
+class TestProcedureTags(unittest.TestCase):
     def test_tagged_procedure_runs_only_when_selected(self):
         s = _top()
         with Scope(s, {}) as px:
             self.assertNotIn("child.size", px.root.plan._procedures)
         self.assertEqual(s.child.design_ran, 0)
 
-        with Scope(s, dict(combos="design")) as px:
+        with Scope(s, dict(tags="design")) as px:
             self.assertIn("child.size", px.root.plan._procedures)
         self.assertGreater(s.child.design_ran, 0)
 
-    def test_untagged_procedure_runs_under_any_combo(self):
+    def test_untagged_procedure_runs_under_any_tag(self):
         s = _top()
-        with Scope(s, dict(combos="design")) as px:
+        with Scope(s, dict(tags="design")) as px:
             self.assertIn("child.count", px.root.plan._procedures)
             self.assertIn("child.gc.count", px.root.plan._procedures)
 
@@ -298,8 +298,8 @@ def line():
 
 
 class TestProceduresFollowTheTree(unittest.TestCase):
-    """found in the P4 review: the procedures of a pass were those of the components in the slots
-    when it began, so a part put in a slot by a procedure never ran its own and the pass ran again"""
+    """the procedures of a pass are those of the components in the slots as it goes: a part a
+    procedure puts in a slot runs its own, in the same pass"""
 
     def test_a_component_put_in_a_slot_runs_its_own_procedures_in_that_pass(self):
         s = Rebuilder(part=Derived())
@@ -314,14 +314,12 @@ class TestProceduresFollowTheTree(unittest.TestCase):
         self.assertAlmostEqual(s.y, 1.0, places=6)
 
     def test_two_procedures_whose_functions_share_a_name_both_run(self):
-        # found in the P4 review (round 2): the once-per-pass key took the function's name, so
-        # the second of two `proc`s was taken for the first and never ran
+        # (once per pass is counted per procedure, not per function name)
         df = Made().eval(x=[2.0, 3.0])().dataframe
         self.assertEqual((df["a"].tolist(), df["b"].tolist()), ([4.0, 6.0], [6.0, 9.0]))
 
     def test_a_component_that_keeps_replacing_itself_is_refused(self):
-        # found in the P4 review (round 2): each new pipe ran its procedure, which put in the next
-        # one: the pass never ended
+        # (each new pipe's procedure puts in the next one: a pass of them would never end)
         with self.assertRaises(IllegalArgument) as caught:
             line().eval()()
         self.assertIn("pipe.resize", str(caught.exception))
@@ -330,16 +328,14 @@ class TestProceduresFollowTheTree(unittest.TestCase):
 
 class TestProcedureModes(unittest.TestCase):
     def test_after_a_verb_puts_the_system_back_the_post_phase_matches_it(self):
-        # found in the P4 review: only the pre phase ran after a revert, so the summary stayed at
-        # the last point (50 while x = 1)
+        # (both phases: the summary is that of x = 1, not of the last point)
         s = Summary()
         s.eval(revert=False)()
         self.assertEqual(s.eval(x=[5.0])().dataframe["summary"].tolist(), [50.0])
         self.assertEqual((s.x, s.summary), (1.0, 10.0))
 
     def test_a_post_signal_is_applied_once_per_post_phase(self):
-        # found in the P4 review (round 2): the post signals were applied again after the post
-        # procedures, so a booking signal booked twice whenever a post procedure existed
+        # (a signal that books would book twice, were it applied again after the post procedures)
         row = Ledger().eval(x=[2.0], revert=False)().dataframe.iloc[-1]
         self.assertEqual((row["acc"], row["stamp"]), (2.0, 20.0))
         # and when a post procedure puts a component in a slot (the rebuild applied them again)
@@ -347,8 +343,7 @@ class TestProcedureModes(unittest.TestCase):
         self.assertEqual((row["acc"], row["note.v"]), (2.0, 2.0))
 
     def test_a_reverting_verb_does_not_book_its_start_again(self):
-        # found in the P4 review (round 2): putting the system back ran the post phase at the
-        # start state again, so a count grew by one with every reverting verb
+        # (a count kept by the post phase does not grow by putting the system back)
         s = Staged()
         s.eval(revert=False)()  # brought up to date at x = 1: the post phase ran once
         self.assertEqual(s.post_runs, 1)
@@ -393,7 +388,7 @@ class TestProcedureModes(unittest.TestCase):
 class TestUpdateIsAnOrdinaryMethod(unittest.TestCase):
     def test_an_update_method_is_not_called(self):
         @forge
-        class Legacy(Component):
+        class WithUpdate(Component):
             a: float = field(default=1.0)
 
             def update(self, parent, *args, **kw):
@@ -401,9 +396,9 @@ class TestUpdateIsAnOrdinaryMethod(unittest.TestCase):
 
         @forge
         class Holder(System):
-            part = Slot.define(Legacy)
+            part = Slot.define(WithUpdate)
 
-        h = Holder(part=Legacy())
+        h = Holder(part=WithUpdate())
         h.eval(revert=False)()
         self.assertEqual(h.part.a, 1.0)  # only procedures run
 

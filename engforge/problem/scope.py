@@ -13,15 +13,15 @@ from greenlet import GreenletExit
 
 from engforge import configuration
 from engforge.expressions import STRATEGIES
-from engforge.problem import compiled, kernel, settle
+from engforge.problem import checks, compiled, kernel, settle
 from engforge.problem.compiled import Plan
 from engforge.problem.options import (
     _ids,
     get_extra_kws,
     IllegalArgument,
     log,
-    NAME_OPTIONS,
     on_fail_flags,
+    read_names,
     ROOT_OPTIONS,
     RUN_OPTIONS,
     slv_dflt_options,
@@ -80,8 +80,9 @@ class Scope:
     # evaluations', innermost last), its token (the order problems opened in)
     _scope = None
     _logs = None
-    _combos_given = False  # combos= was given at the call
+    selection = None  # what its problem asks for (`selection.Selection`), as its build last read it
     _opening_case = None  # the case a root opened with, until its first point takes it
+    _said_empty = False  # it said that it has nothing to solve (`drivers._warn_nothing_to_solve`)
     # the warnings of the problems run inside it left with no unknown, each given once: (the class
     # of their system, the unknowns left out) (_leave_unknowns_around)
     _said_left_out = frozenset()
@@ -261,8 +262,8 @@ class Scope:
             given (equations) and the rest at 0
 
         #### Solver Selection Options
-        :param combos: the selection: tags and declaration names (patterns with ``*``), ``!x``
-            leaves out what is tagged or named ``x``. Default is 'default'.
+        :param tags: what the problem asks for of what the system declares, by tag, path, kind or
+            pattern (``*``); ``!x`` leaves ``x`` out (`engforge.selection`). Default is ``default``.
         :param vars: the unknowns, by path (see `compiled._named_at_call`)
         :param  revert: put back every field changed inside the context when it exits. Default
             True, inside another context too.
@@ -270,6 +271,7 @@ class Scope:
             what changed and raises, and a solve that does not converge raises.
         """
 
+        points = opts.pop("points", ({}, ()))  # its problem's inputs not in kw_dict: (a matrix, rows)
         kw_dict, verb, force_root, stepping, opt_in, opt_out, dxdt = self._take_options(
             system, kw_dict, opts
         )
@@ -295,10 +297,10 @@ class Scope:
 
         self._point = point
         self.establish_system(system, kw_dict=kw_dict, **opt_out)
+        checks._check_tags(self, [kw_dict, points[0]], points[1])
 
         if log.log_level < 10:
             self.info(f"new execution context for {system}| {opts} | {self.root._slv_kw}")
-
 
     def _open_block(self, system, opt_in, opt_out, opts, point):
         """a block of the run open now: it takes the run's system and how the run closes on an
@@ -399,17 +401,11 @@ class Scope:
         if self._run_config.success_thresh is not None:
             self.success_thresh = float(self._run_config.success_thresh)
 
-        # a problem named at the call (vars=, obj=, zeros=) takes declarations only from combos given with it
-        self._combos_given = "combos" in kw_dict or "combos" in kwargs
         # Extract solver vars and set them on this object, they will be distributed to any new further execution context's via monkey patch above
         in_kw = get_extra_kws(kwargs, slv_dflt_options, use_defaults=False)
         self._slv_kw = get_extra_kws(kw_dict, slv_dflt_options, rmv=True)
         self._slv_kw.update(in_kw)  # update with input!
-        for name in NAME_OPTIONS:  # names given as any iterable (dict keys, an array, a generator)
-            given = self._slv_kw.get(name)
-            if given is not None and not isinstance(given, (str, list, tuple)):
-                if hasattr(given, "__iter__") and not isinstance(given, Mapping):
-                    self._slv_kw[name] = list(given)
+        read_names(self._slv_kw)
 
         # the last validation: classes registered since the last problem are verified, and the
         # paths declarations take through what is held are checked against the objects that are
@@ -433,16 +429,14 @@ class Scope:
         return getattr(sesh, "_dynamics_seen", None) != sesh._dynamics
 
     def update_dynamics(self):
-        # apply changes to the dynamics models: build each state-space part's matrices
-        # (a state-space part: `engforge.binding.STATE_SPACE`)
+        # apply changes to the dynamics models: build the matrices of each state-space part the
+        # problem has (`engforge.binding.STATE_SPACE`)
         sesh = self.root
-        if sesh.plan.dynamic_comps:
-            self.info(f"update dynamics")
-            from engforge.binding import parts
-
-            for _, conf in parts(sesh.system):  # the members of a wide collection too
-                if getattr(conf, "_state_space", False) and conf.is_dynamic:
-                    conf.create_dynamic_matricies()
+        parts = sesh.plan.dynamic_comps
+        if parts:
+            self.info("update dynamics")
+        for part in parts.values():
+            part.create_dynamic_matricies()
         sesh._dynamics_seen = sesh._dynamics
 
     def _rates(self, comp):
@@ -700,7 +694,7 @@ class Scope:
         """an error left the block: put back what it changed and bring the system up to date there
         (`fail_revert`), then send the error on (`exit_on_failure`) or go on"""
         if self.log_level <= 11:
-            self.debug(f" with input: {self.kwargs}")
+            self.debug(f" with input: {self.root._slv_kw}")
 
         # a block left by a generator's close, or by a loop left early (`_Stepping`), is abandoned, not
         # failed: nothing to report (and when the interpreter is shutting down, logging can no
@@ -951,11 +945,6 @@ class Scope:
             *a,
             **kw,
         )
-
-    @property
-    def kwargs(self):
-        """copy of slv_kw args"""
-        return self.root._slv_kw.copy()
 
     @property
     def problem_eq(self):

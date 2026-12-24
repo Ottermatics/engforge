@@ -29,7 +29,7 @@ class Aero(Component):
     b_in: float = field(default=0.0)  # the structure's answer, as it arrives
     d: float = field(default=1.0)  # the design input
 
-    shape = Solver.declare_var("d", combos="size")
+    shape = Solver.declare_var("d", tag="size")
 
     @system_property
     def a(self) -> float:
@@ -59,7 +59,7 @@ class Coupled(System):
     to_B = Signal.define("B.a_in", "A.a")
     to_A = Signal.define("A.b_in", "B.b")
 
-    on_target = Solver.con_eq("A.a", "a_target", combos="size")
+    on_target = Solver.con_eq("A.a", "a_target", tag="size")
 
 
 def coupled(**kw) -> Coupled:
@@ -74,7 +74,7 @@ def consistent() -> tuple:
 
 def design_for(a_target: float) -> tuple:
     """the design input that puts the aerodynamic answer on the target: (d, a, b)"""
-    row = coupled().solve(combos="size", a_target=a_target)().dataframe.iloc[-1]
+    row = coupled().solve(tags="size", a_target=a_target)().dataframe.iloc[-1]
     return row["A.d"], row["A.a"], row["B.b"]
 
 

@@ -9,7 +9,7 @@ from scipy.optimize import brentq
 from engforge.test.ready._ready import load, forget_examples
 
 EXAMPLE = "spool"
-PROBLEM = "class 2: one set of balances, two unknown partitions (combos)"
+PROBLEM = "class 2: one set of balances, two unknown partitions (tags)"
 NEEDS = ""
 
 M = 2.0 / 7.0

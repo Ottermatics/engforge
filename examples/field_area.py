@@ -2,9 +2,9 @@
 rectangle a budget buys.
 
 Two declared unknowns (`x`, `y`), one inequality (`remaining_budget >= 0`), one
-objective (`area`, maximized) — and a SECOND objective tagged `combos="fence"`,
+objective (`area`, maximized) — and a SECOND objective tagged `fence`,
 so one tag swaps which quantity the same model optimizes. That tag is the
-cheapest demonstration of the selection algebra: combos decides which
+cheapest demonstration of the selection algebra: `tags=` decides which
 declarations exist in this run's problem.
 """
 
@@ -28,7 +28,7 @@ class SimpleField(System):
     cost = Solver.constraint_inequality("remaining_budget", 0)
 
     obj = Solver.objective("area", kind="max")
-    perim = Solver.objective("perimeter", kind="max", combos="fence")
+    perim = Solver.objective("perimeter", kind="max", tag="fence")
 
     @system_property
     def perimeter(self) -> float:

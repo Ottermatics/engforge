@@ -31,7 +31,7 @@ __all__ = ["xdsm"]
 
 def xdsm(system, path=None, map=False, **selection) -> dict:
     """the XDSMjs document of `system`'s problem for `selection`: the keywords `solve` takes
-    (``combos=``, ``vars=``, ``steady=``, ..., ``inputs=`` (a dict, or the rows) and inputs, where a
+    (``tags=``, ``vars=``, ``steady=``, ..., ``inputs=`` (a dict, or the rows) and inputs, where a
     list or an array sweeps). Written as JSON to `path` when given.
 
     With ``map=True`` the diagram also draws what the access rows say and the declarations do not
@@ -42,7 +42,8 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     from engforge.problem.options import slv_dflt_options, unknown_keyword, verb_inputs
     from engforge.problem.graph import graph
     from engforge.binding import bind, parts
-    from engforge.solver_utils import procedure_taken
+    from engforge.problem.checks import _components_given, _refuse_unmatched
+    from engforge.selection import Selection
 
     if map is not None and not isinstance(map, bool):
         # not the option: an input of a model with a field named map (as the verbs take it)
@@ -84,13 +85,11 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
             for inst in (getattr(conf, kind, None) or {}).values():
                 inst.compile()
     dynamics = merged.get("steady") not in (None, False)
-    refs = bind(system, slv_kw, check_dynamics=dynamics, records=False).solver
-    procedures = [
-        name
-        for name, (fn, combos, mode) in system.collect_procedures().items()
-        if procedure_taken(name, combos, slv_kw)
-    ]
-    doc = _document(system, refs, procedures, swept, map)
+    asks = Selection(slv_kw["tags"])
+    refs = bind(system, asks, check_dynamics=dynamics, records=False).solver
+    if refs["unmatched"]:
+        _refuse_unmatched(system, asks, refs["unmatched"], _components_given(system, [inputs], rows))
+    doc = _document(system, refs, asks, swept, map)
 
     if path is not None:
         with open(path, "w", encoding="utf-8") as f:
@@ -98,7 +97,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
     return doc
 
 
-def _document(system, refs, procedures, swept, map=False) -> dict:
+def _document(system, refs, asks, swept, map=False) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
     from engforge.binding import parts
 
@@ -155,7 +154,7 @@ def _document(system, refs, procedures, swept, map=False) -> dict:
             edge(node(owner(src)), node(owner(tgt)), tgt.key)
     if swept:
         edge("doe", driver, ", ".join(swept))
-    procedures = list(dict.fromkeys(procedures))
+    procedures = list(refs["procedures"])
     if map:
         _row_edges(system, paths, procedures, node, edge)
 
@@ -171,7 +170,7 @@ def _document(system, refs, procedures, swept, map=False) -> dict:
         "nodes": drivers + functions,
         "edges": [{"from": a, "to": b, "name": ", ".join(ns)} for (a, b), ns in edges.items()],
         "workflow": workflow,
-        "optpb": _optpb(unknowns, equations, limits, objectives),
+        "optpb": _optpb(unknowns, equations, limits, objectives, refs["limits"], asks),
     }
 
 
@@ -226,20 +225,23 @@ def _proc_id(name: str) -> str:
     return "p_" + name.replace(".", "-")
 
 
-def _bound(inst, kind):
-    for con in getattr(inst.solver, "constraints", None) or []:
-        if con.get("type") == kind and con.get("value") is not None:
-            value = con["value"]
-            return "f(x)" if callable(value) else f"{value:g}"
-    return None
+def _bound(values, tightest):
+    """the bound of an unknown with the limits `values` (numbers, functions) as written, None without one"""
+    if any(callable(value) for value in values):
+        return "f(x)"
+    return f"{tightest(values):g}" if values else None
 
 
-def _optpb(unknowns, equations, limits, objectives) -> str:
-    """the problem in words: what is minimized or maximized, over what, subject to what"""
+def _optpb(unknowns, equations, limits, objectives, bounds, asks) -> str:
+    """the problem in words: what is minimized or maximized, over what, subject to what (`bounds`: the
+    limits of each unknown, by its path, of which it has those that `asks`, its selection, takes)"""
+    from engforge.binding import taken_limits
+
     lines = [f"{getattr(inst.solver, 'kind', 'min')} {inst.solver.obj}" for inst in objectives.values()]
     over = []
-    for name, inst in unknowns.items():
-        lo, hi = _bound(inst, "min"), _bound(inst, "max")
+    for name in unknowns:
+        lows, highs = taken_limits(bounds.get(name, ()), asks)
+        lo, hi = _bound(lows, max), _bound(highs, min)
         over.append(f"{lo + ' <= ' if lo else ''}{name}{' <= ' + hi if hi else ''}")
     lines.append("over " + (", ".join(over) if over else "nothing"))
     for name, inst in equations.items():

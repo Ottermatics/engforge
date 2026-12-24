@@ -21,12 +21,12 @@ class Mini(System):
     g: float = field(default=0.0)  # the per-condition unknown (lifted, one value per child)
     c: float = field(default=1.0)  # the condition, set as the child's input
 
-    tune_a = Solver.declare_var("a", combos="opt")
-    tune_a.add_var_constraint(-10.0, "min", combos="opt")
-    tune_a.add_var_constraint(10.0, "max", combos="opt")
-    tune_g = Solver.declare_var("g", combos="opt")
-    tune_g.add_var_constraint(-20.0, "min", combos="opt")
-    tune_g.add_var_constraint(20.0, "max", combos="opt")
+    tune_a = Solver.declare_var("a", tag="opt")
+    tune_a.add_var_constraint(-10.0, "min", tag="opt")
+    tune_a.add_var_constraint(10.0, "max", tag="opt")
+    tune_g = Solver.declare_var("g", tag="opt")
+    tune_g.add_var_constraint(-20.0, "min", tag="opt")
+    tune_g.add_var_constraint(20.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -36,9 +36,9 @@ class Mini(System):
 @forge
 class Leg(Component):
     v: float = field(default=0.0)
-    tune = Solver.declare_var("v", combos="opt")
-    tune.add_var_constraint(-50.0, "min", combos="opt")
-    tune.add_var_constraint(50.0, "max", combos="opt")
+    tune = Solver.declare_var("v", tag="opt")
+    tune.add_var_constraint(-50.0, "min", tag="opt")
+    tune.add_var_constraint(50.0, "max", tag="opt")
 
 
 @forge
@@ -51,9 +51,9 @@ class Pair(System):
     hi: Leg = Slot.define(Leg)
     lo: Leg = Slot.define(Leg)
 
-    tune_a = Solver.declare_var("a", combos="opt")
-    tune_a.add_var_constraint(-50.0, "min", combos="opt")
-    tune_a.add_var_constraint(50.0, "max", combos="opt")
+    tune_a = Solver.declare_var("a", tag="opt")
+    tune_a.add_var_constraint(-50.0, "min", tag="opt")
+    tune_a.add_var_constraint(50.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -63,7 +63,7 @@ class Pair(System):
 class TestLift(unittest.TestCase):
     def test_a_lifted_unknown_is_solved_per_child_in_one_outer_solve(self):
         m = Mini()
-        with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+        with m.solve(vars="a", obj="SUM(runs.q)", tags="opt") as pb:
             kids = [pb.eval(c=cval, name="runs", lift="g") for cval in (1.0, 3.0)]
         # one solve found the global a and a g per child
         self.assertAlmostEqual(m.a, 2.0, places=5)
@@ -75,20 +75,20 @@ class TestLift(unittest.TestCase):
     def test_the_lift_matches_a_nested_solve_per_child(self):
         # by hand: for each condition solve g, then pick a; the lifted answer must agree
         lifted = Mini()
-        with lifted.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+        with lifted.solve(vars="a", obj="SUM(runs.q)", tags="opt") as pb:
             [pb.eval(c=cval, name="runs", lift="g") for cval in (1.0, 3.0)]
         nested = Mini()
-        with nested.solve(vars="a", obj="SUM(runs.q)", combos="opt") as proc:
+        with nested.solve(vars="a", obj="SUM(runs.q)", tags="opt") as proc:
             while proc.next():  # (a solve of g per condition, at each step: the results named runs)
                 for cval in (1.0, 3.0):
-                    nested.solve(vars="g", obj="q", c=cval, combos="opt", name="runs")()
+                    nested.solve(vars="g", obj="q", c=cval, tags="opt", name="runs")()
         self.assertAlmostEqual(lifted.a, nested.a, places=4)
 
     def test_two_lifted_fields_with_the_same_leaf_name_are_both_solved(self):
         # `hi.v` and `lo.v` share the leaf `v`: each lifted unknown must stay distinct (not collapse
         # on the leaf name), so both are driven — else the second is frozen at its default and wrong
         m = Pair(hi=Leg(), lo=Leg())
-        with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+        with m.solve(vars="a", obj="SUM(runs.q)", tags="opt") as pb:
             kids = [pb.eval(c=cval, name="runs", lift="hi.v,lo.v") for cval in (1.0, 3.0)]
         self.assertAlmostEqual(m.a, 2.0, places=4)
         his = sorted(k.result.dataframe["hi.v"].iloc[-1] for k in kids)

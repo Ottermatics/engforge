@@ -1,4 +1,4 @@
-"""The options a verb takes: the selection (`combos=`), the unknowns (`vars=`), a steady solve
+"""The options a verb takes: the selection (`tags=`), the unknowns (`vars=`), a steady solve
 (`steady=`), the optimizer's settings (`config=`), what a failure does (`on_fail=`), the rows of
 inputs (`inputs=[...]`), where each point starts, a problem that starts from another's end
 (`after=`), a simulate's `duration=`, the record's rows (`FORGE_RECORD_ROWS`), the names a field
@@ -14,6 +14,7 @@ from engforge import System, forge, field, Solver, Time
 from engforge.problem import IllegalArgument, RunError
 from engforge.problem.graph import graph
 from engforge.properties import system_property
+from engforge.test.test_evaluate import Said
 
 
 @forge
@@ -23,12 +24,12 @@ class Picks(System):
     x: float = field(default=1.0)
     y: float = field(default=1.0)
     z: float = field(default=1.0)
-    xv = Solver.declare_var("x", combos="xs")
-    yv = Solver.declare_var("y", combos="ys")
-    xq = Solver.con_eq("rx", 0.0, combos="xs")
-    yq = Solver.con_eq("ry", 0.0, combos="ys")
-    zv = Solver.declare_var("z", combos="zs", active=False)
-    zq = Solver.con_eq("rz", 0.0, combos="zs", active=False)
+    xv = Solver.declare_var("x", tag="xs")
+    yv = Solver.declare_var("y", tag="ys")
+    xq = Solver.con_eq("rx", 0.0, tag="xs")
+    yq = Solver.con_eq("ry", 0.0, tag="ys")
+    zv = Solver.declare_var("z", tag="zs", active=False)
+    zq = Solver.con_eq("rz", 0.0, tag="zs", active=False)
 
     @system_property
     def rx(self) -> float:
@@ -149,6 +150,65 @@ class Drained(System):
 
 
 @forge
+class Spill(System):
+    """dh/dt = q - r h**2: at rest at h = sqrt(q / r)"""
+
+    h: float = field(default=0.5)
+    q: float = field(default=0.04)
+    r: float = field(default=1.0)
+    level = Time.integrate("h", "dh")
+
+    @system_property
+    def dh(self) -> float:
+        return self.q - self.r * self.h**2
+
+
+@forge
+class Bodies(System):
+    """two bodies on a line, one unit apart where the spring `k` between them is at rest; `push` on the
+    first, which the spring `hold` ties to the place 0. With no `hold` they rest at any place"""
+
+    x1: float = field(default=0.3)
+    v1: float = field(default=0.2)
+    x2: float = field(default=1.1)
+    v2: float = field(default=0.1)
+    k: float = field(default=3.0)
+    push: float = field(default=0.0)
+    hold: float = field(default=0.0)
+    p1 = Time.integrate("x1", "v1")
+    p2 = Time.integrate("x2", "v2")
+    s1 = Time.integrate("v1", "a1")
+    s2 = Time.integrate("v2", "a2")
+
+    @system_property
+    def pull(self) -> float:
+        return self.k * (self.x2 - self.x1 - 1.0)
+
+    @system_property
+    def a1(self) -> float:
+        return self.push + self.pull - self.hold * self.x1
+
+    @system_property
+    def a2(self) -> float:
+        return -self.pull
+
+
+@forge
+class Cart(System):
+    """a cart that friction stops, and the distance it has run"""
+
+    run: float = field(default=7.0)
+    v: float = field(default=2.0)
+    c: float = field(default=0.5)
+    distance = Time.integrate("run", "v")
+    speed = Time.integrate("v", "a")
+
+    @system_property
+    def a(self) -> float:
+        return -self.c * self.v
+
+
+@forge
 class Twin(System):
     """q1 and q2 both change at the one rate dq = 1 - q1 - q2"""
 
@@ -166,18 +226,18 @@ def solved(result):
     return result["output"][0]
 
 
-class TestCombos(unittest.TestCase):
+class TestTags(unittest.TestCase):
     def test_a_name_selects_a_declaration(self):
         s = Picks()
-        res = solved(s.solve(combos="xs,y,yq", revert=True)())
+        res = solved(s.solve(tags="xs,y,yq", revert=True)())
         self.assertEqual(set(res["Xans"]), {"x", "y"})
         self.assertAlmostEqual(res["Xans"]["y"], 3.0, places=6)
 
     def test_an_exclusion_leaves_out_a_tag_or_a_name(self):
         s = Picks()
-        by_tag = solved(s.solve(combos="xs,ys,!ys", revert=True)())
+        by_tag = solved(s.solve(tags="xs,ys,!ys", revert=True)())
         self.assertEqual(set(by_tag["Xans"]), {"x"})
-        by_name = solved(s.solve(combos="xs,ys,!y", revert=True)())
+        by_name = solved(s.solve(tags="xs,ys,!y", revert=True)())
         self.assertEqual(set(by_name["Xans"]), {"x"})
 
     def test_exclusions_alone_leave_them_out_of_the_default_selection(self):
@@ -198,16 +258,16 @@ class TestCombos(unittest.TestCase):
             def ry(self) -> float:
                 return self.y - 3.0
 
-        res = solved(Plain().solve(combos="!y,!yq", revert=True)())
+        res = solved(Plain().solve(tags="!y,!yq", revert=True)())
         self.assertEqual(set(res["Xans"]), {"x"})
 
     def test_an_inactive_declaration_is_taken_by_its_full_name_only(self):
         s = Picks()
-        tagged = solved(s.solve(combos="xs,zs", revert=True)())
+        tagged = solved(s.solve(tags="xs,zs", revert=True)())
         self.assertEqual(set(tagged["Xans"]), {"x"})  # (its tag does not turn it on)
-        pattern = solved(s.solve(combos="xs,z*", revert=True)())
+        pattern = solved(s.solve(tags="xs,z*", revert=True)())
         self.assertEqual(set(pattern["Xans"]), {"x"})
-        named = solved(s.solve(combos="xs,z,zq", revert=True)())
+        named = solved(s.solve(tags="xs,z,zq", revert=True)())
         self.assertEqual(set(named["Xans"]), {"x", "z"})
         self.assertAlmostEqual(named["Xans"]["z"], 4.0, places=6)
 
@@ -221,10 +281,10 @@ class TestCombos(unittest.TestCase):
             s = Signal.define("b", "a")
 
         self.assertEqual(Copy().eval()().dataframe["b"].iloc[0], 2.0)
-        self.assertEqual(Copy().eval(combos="!s")().dataframe["b"].iloc[0], 0.0)
+        self.assertEqual(Copy().eval(tags="!s")().dataframe["b"].iloc[0], 0.0)
 
-    def test_the_removed_selection_options_are_refused_naming_them(self):
-        for option in ("ign_combos", "only_combos", "activate", "deactivate", "only_active", "both_match", "slv_vars", "add_vars", "scope", "weights"):
+    def test_an_option_a_verb_does_not_take_is_refused_by_name(self):
+        for option in ("ign_tags", "only_tags", "activate", "deactivate", "only_active", "both_match", "slv_vars", "add_vars", "scope", "weights"):
             with self.assertRaises(IllegalArgument) as caught:
                 Picks().solve(**{option: "xs"})
             self.assertIn(option, str(caught.exception))
@@ -232,12 +292,12 @@ class TestCombos(unittest.TestCase):
 
 class TestVars(unittest.TestCase):
     def test_a_pattern_names_the_declared_unknowns_it_matches(self):
-        res = solved(Picks().solve(vars="*", combos="xs,ys", revert=True)())
+        res = solved(Picks().solve(vars="*", tags="xs,ys", revert=True)())
         self.assertEqual(set(res["Xans"]), {"x", "y"})  # (z is inactive: a pattern leaves it)
 
     def test_a_pattern_that_matches_no_declared_unknown_is_refused(self):
         with self.assertRaises(IllegalArgument) as caught:
-            Picks().solve(vars="q*", combos="xs")()
+            Picks().solve(vars="q*", tags="xs")()
         self.assertIn("q*", str(caught.exception))
 
     def test_a_dict_gives_a_field_bounds(self):
@@ -254,7 +314,7 @@ class TestVars(unittest.TestCase):
 
     def test_a_declared_unknown_keeps_its_declared_bounds(self):
         with self.assertRaises(IllegalArgument) as caught:
-            Picks().solve(vars={"x": {"min": 0.0}}, combos="xs")()
+            Picks().solve(vars={"x": {"min": 0.0}}, tags="xs")()
         self.assertIn("declared", str(caught.exception))
 
 
@@ -276,6 +336,45 @@ class TestSteady(unittest.TestCase):
         self.assertEqual(list(res["Yobj"]), ["drain"])  # (the equation goes by the function's name)
         res = solved(Drained().solve(steady={"x": 1.0}, revert=True)())
         self.assertAlmostEqual(res["Xans"]["x"], 2.0, places=6)
+
+    def test_the_state_at_rest_is_a_root_of_the_rates(self):
+        res = solved(Spill().solve(steady=True, revert=True)())
+        self.assertTrue(res["success"])
+        self.assertAlmostEqual(res["Xans"]["h"], 0.2, delta=1e-15)
+        res = solved(Bodies(hold=2.0, push=0.5).solve(steady=True, revert=True)())
+        self.assertTrue(res["success"])
+        for name, right in (("x1", 0.25), ("v1", 0.0), ("x2", 1.25), ("v2", 0.0)):
+            self.assertAlmostEqual(res["Xans"][name], right, delta=1e-14)
+
+    def test_states_the_rates_do_not_fix_are_named_and_left_near_the_start(self):
+        # (nothing holds the bodies: they are at rest at any place, one unit apart)
+        for start in (0.3, 40.0):
+            bodies = Bodies(x1=start, x2=start + 0.8)
+            with self.subTest(start), Said() as said:
+                res = solved(bodies.solve(steady=True)())
+                self.assertIn("x1, x2", said.text)
+                self.assertIn("nearest", said.text)
+                self.assertTrue(res["success"])
+                self.assertAlmostEqual(bodies.x2 - bodies.x1, 1.0, delta=1e-14)
+                self.assertAlmostEqual(bodies.x1, start - 0.1, delta=1e-8)  # (each gave way as much)
+                self.assertEqual((bodies.v1, bodies.v2), (0.0, 0.0))
+
+    def test_an_unknown_no_rate_reads_stays_where_it_is(self):
+        # (the distance run is read by nothing: any value of it is at rest)
+        cart = Cart()
+        with Said() as said:
+            res = solved(cart.solve(steady=True)())
+        self.assertIn("run", said.text)
+        self.assertTrue(res["success"])
+        self.assertAlmostEqual(cart.v, 0.0, delta=1e-12)
+        self.assertAlmostEqual(cart.run, 7.0, delta=1e-12)
+
+    def test_no_state_at_rest_is_a_failed_solve(self):
+        bodies = Bodies(push=1.0)
+        with Said():
+            res = solved(bodies.solve(steady=True)())
+        self.assertFalse(res["success"])
+        self.assertEqual((bodies.x1, bodies.v1, bodies.x2, bodies.v2), (0.3, 0.2, 1.1, 0.1))
 
     def test_one_rate_held_at_two_values_is_refused(self):
         for steady in ({"q1": 0.5, "q2": 0.0}, {"q1": 0.5}):  # (a state not named is at rest)
@@ -351,7 +450,7 @@ class TestOnFail(unittest.TestCase):
             Walled().solve(on_fail="ignore")
         self.assertIn("on_fail", str(caught.exception))
 
-    def test_the_old_failure_options_are_refused(self):
+    def test_other_names_for_what_a_failure_does_are_refused(self):
         for option in ("fail_revert", "exit_on_failure", "opt_fail"):
             with self.assertRaises(IllegalArgument) as caught:
                 Walled().solve(**{option: False})
@@ -480,7 +579,7 @@ class TestRecordRows(unittest.TestCase):
 
 class TestNames(unittest.TestCase):
     def test_an_option_cannot_be_a_field(self):
-        for option in ("dt", "duration", "combos", "inputs", "config", "kind", "after", "on_fail"):
+        for option in ("dt", "duration", "tags", "inputs", "config", "kind", "after", "on_fail"):
             with self.assertRaises(IllegalArgument) as caught:
                 forge(type("Bad", (System,), {"__annotations__": {option: float}, option: field(default=1.0)}))
             self.assertIn(option, str(caught.exception))
@@ -508,6 +607,16 @@ class TestNames(unittest.TestCase):
             self.assertIn(verb, said)
             self.assertTrue("nope" in said or "root" in said, said)
         self.assertFalse(bool(graph.active))
+
+    def test_a_keyword_near_one_it_takes_is_refused_naming_that_one(self):
+        for given, near in (("tag", "tags="), ("var", "vars="), ("zero", "zeros="), ("in_put", "inputs=")):
+            with self.subTest(given):
+                with self.assertRaises(IllegalArgument) as caught:
+                    Picks().solve(**{given: "x"})
+                self.assertIn(f"did you mean {near}", str(caught.exception))
+        with self.assertRaises(IllegalArgument) as caught:
+            Quad().eval(laod=2.0)  # (a field of it)
+        self.assertIn("did you mean load=", str(caught.exception))
 
     def test_an_option_of_another_verb_is_refused_naming_the_verb_that_takes_it(self):
         with self.assertRaises(IllegalArgument) as caught:

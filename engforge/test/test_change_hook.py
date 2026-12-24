@@ -144,7 +144,7 @@ class LeakyRig(System):
     host = Slot.define(CounterHost)
     LEFT = []
 
-    @Solver.procedure(combos="leak")
+    @Solver.procedure(tag="leak")
     def open_one(self):
         if not LeakyRig.LEFT:
             inner = self.host.eval()
@@ -300,8 +300,8 @@ class TestChangeLog(unittest.TestCase):
             leaked = Scope(other, {}, root=True)
             leaked.__enter__()  # never exited
             other.a = 5.0
-        # a problem abandoned inside another (P1 review round 2): it never finished, so what it
-        # changed is put back, as for a problem that raised (before: kept, owned by no problem)
+        # a problem abandoned inside another never finished: what it changed is put back, as for a
+        # problem that raised
         self.assertEqual(other.a, 1.0)
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
         self.assertFalse(bool(graph.active))
@@ -309,7 +309,6 @@ class TestChangeLog(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_a_problem_left_open_in_a_point_is_named_by_the_next_point(self):
-        # the verification round: the next point failed with "somethings wrong! change of comp!"
         LeakyPoint.LEFT.clear()
         rig = LeakyPoint(host=CounterHost(part=Counter()))
         with self.assertRaises(IllegalArgument) as ctx:
@@ -320,17 +319,17 @@ class TestChangeLog(unittest.TestCase):
         LeakyPoint.LEFT.clear()
 
     def test_an_interrupt_is_not_a_failure_to_go_on_past(self):
-        # the verification round: on_fail="skip" went on past a KeyboardInterrupt
+        # (on_fail="skip" goes on past an error of the model, not past a KeyboardInterrupt)
         with self.assertRaises(KeyboardInterrupt):
             Interrupted().eval(go=[0.0, 1.0], on_fail="skip")()
         self.assertFalse(bool(graph.active))
 
     def test_a_problem_left_open_in_the_opening_pass_is_not_the_session_after(self):
-        # found by the review's diagnosis: a root opened by a procedure before the problem around
-        # it became the active root was stacked under it, and made active again when it closed
+        # a root opened by a procedure in the opening pass, before the problem around it is the
+        # active root, is not stacked under it
         LeakyRig.LEFT.clear()
         rig = LeakyRig(host=CounterHost(part=Counter()))
-        rig.eval(combos="leak")()
+        rig.eval(tags="leak")()
         self.assertEqual(len(LeakyRig.LEFT), 1)
         self.assertFalse(bool(graph.active))
         self.assertEqual(graph.active, [])
@@ -349,9 +348,8 @@ class TestChangeLog(unittest.TestCase):
                 part.k = 5.0
         self.assertIn("another problem open inside it", str(said.exception))
         # leaving the block refused to run the points (the inner is still open): an error, so every
-        # field is back, and what the exact revert's refresh wrote again too (before: `out` stayed
-        # 20.0, the refresh's write logged by none: the inner, whose logs were closed, was still
-        # the innermost problem of the part)
+        # field is back, and what the exact revert's refresh wrote again too (the inner, whose logs
+        # are closed, is no problem of the part by then)
         self.assertEqual((part.k, part.out), (2.0, 0.0))
         self.assertEqual((graph.open_problems, graph.membership), ([], {}))
         self.assertFalse(bool(graph.active))

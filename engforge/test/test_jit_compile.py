@@ -34,11 +34,11 @@ class Box(System):
     x: float = field(default=1.0)
     part: Part = Slot.define(Part)
 
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(-100.0, "min", combos="fit")
-    xv.add_var_constraint(100.0, "max", combos="fit")
-    r = Solver.con_eq("resid", 0.0, combos="fit")  # x = 2 k
-    r3 = Solver.con_eq("resid3", 0.0, combos="fit", active=False)  # x = 6 k, when made active
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(-100.0, "min", tag="fit")
+    xv.add_var_constraint(100.0, "max", tag="fit")
+    r = Solver.con_eq("resid", 0.0, tag="fit")  # x = 2 k
+    r3 = Solver.con_eq("resid3", 0.0, tag="fit", active=False)  # x = 6 k, when made active
 
     @system_property
     def resid(self) -> float:
@@ -85,7 +85,7 @@ class Binds:
 
 
 def fit(box) -> float:
-    box.solve(combos="fit")()
+    box.solve(tags="fit")()
     return box.x
 
 
@@ -100,16 +100,16 @@ class TestKeptBinding(unittest.TestCase):
 
     def test_the_answer_and_evaluations_are_the_same_from_a_kept_binding(self):
         b = Box(part=Part(k=1.7))
-        first = b.solve(combos="fit")()
+        first = b.solve(tags="fit")()
         x1, n1 = b.x, first["output"][0]["ans"].nfev
         b.x = 1.0
-        second = b.solve(combos="fit")()
+        second = b.solve(tags="fit")()
         self.assertEqual((b.x, second["output"][0]["ans"].nfev), (x1, n1))  # bit for bit
 
     def test_the_nested_inner_solves_bind_once(self):
         p = Plant(sizer=Sizer())
         with Binds() as binds:
-            p.solve(combos="outer")()
+            p.solve(tags="outer")()
         self.assertAlmostEqual(p.d, 9.0, places=6)
         self.assertEqual(binds.n, 2)  # the outer problem once, the sizer's inner problem once
 
@@ -160,7 +160,7 @@ class TestKeptBinding(unittest.TestCase):
         b = Box(part=Part())
         fit(b)
         with Binds() as binds:
-            b.solve(combos="fit,other")()
+            b.solve(tags="fit,limits")()
         self.assertEqual(binds.n, 1)
 
     def test_a_declaration_made_inactive_binds_again(self):
@@ -182,7 +182,7 @@ class TestKeptBinding(unittest.TestCase):
     def test_lifted_children_keep_their_own_values(self):
         for _ in range(2):  # the second problem takes the kept binding
             m = Mini()
-            with m.solve(vars="a", obj="SUM(runs.q)", combos="opt") as pb:
+            with m.solve(vars="a", obj="SUM(runs.q)", tags="opt") as pb:
                 kids = [pb.eval(c=cval, name="runs", lift="g") for cval in (1.0, 3.0)]
             self.assertAlmostEqual(m.a, 2.0, places=5)
             gs = sorted(k.result.dataframe["g"].iloc[-1] for k in kids)
@@ -200,26 +200,26 @@ class TestKeptBinding(unittest.TestCase):
         h = Header(pipes=bank)
         h.pipes.wide = False
         h.dP = 7.0
-        h.solve()()
+        h.solve(vars="")()
         h.pipes["c"] = Pipe(K=16.0, dP=0.0)
         h.dP = 9.0
         with Binds() as binds:
-            h.solve()()
+            h.solve(vars="")()
         self.assertEqual(binds.n, 3)  # one point per member, each the current one: three arrangements
         self.assertEqual({k: p.dP for k, p in h.pipes.data.items()}, {"a": 9.0, "b": 9.0, "c": 9.0})
         with Binds() as binds:
-            h.solve()()
+            h.solve(vars="")()
         self.assertEqual(binds.n, 0)  # each kept
         h.dP = 5.0
         with mock.patch.object(compiled, "VERIFY_JIT", True):
-            h.solve()()  # the kept binding is the one the tree gives
+            h.solve(vars="")()  # the kept binding is the one the tree gives
         self.assertEqual({k: p.dP for k, p in h.pipes.data.items()}, {"a": 5.0, "b": 5.0, "c": 5.0})
 
     def test_unknowns_named_with_bounds_take_the_kept_binding(self):
         b = Box(part=Part())
         with mock.patch.object(compiled, "VERIFY_JIT", True), Binds() as binds:
             for _ in range(2):  # (vars= is applied to the problem's own copy of the binding)
-                b.solve(combos="fit", vars={"part.k": {"min": 0.1, "max": 5.0}})()
+                b.solve(tags="fit", vars={"part.k": {"min": 0.1, "max": 5.0}})()
         self.assertEqual(binds.n, 1)
 
     def test_a_declaration_family_made_since_is_no_difference(self):

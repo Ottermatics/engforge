@@ -21,8 +21,8 @@ class SpringMass(System):
     x_neutral: float = attrs.field(default=0.5)
 
     res = Solver.constraint_equality("sumF")
-    var_a = Solver.declare_var("a", combos="a", active=False)
-    var_b = Solver.declare_var("u", combos="u", active=False)
+    var_a = Solver.declare_var("a", tag="a", active=False)
+    var_b = Solver.declare_var("u", tag="u", active=False)
     var_b.add_var_constraint(0.0, kind="min")
     var_b.add_var_constraint(1.0, kind="max")
 

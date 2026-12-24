@@ -1,7 +1,4 @@
-"""Behavior pinned across the 1.0 core rework: results that must not move, and the defects found.
-
-A defect test states the correct behavior and is marked ``expectedFailure`` until it is fixed.
-"""
+"""Results that must not move, each against its closed form."""
 
 import math
 import unittest
@@ -112,7 +109,7 @@ class Feed(System):
     x: float = field(default=1.0)
     feed = Signal.define("probe.inp", "x")
     xv = Solver.declare_var("x")
-    obj = Solver.objective("probe.miss", combos="default", kind="min")
+    obj = Solver.objective("probe.miss", tag="default", kind="min")
 
 
 class TestPinned(unittest.TestCase):
@@ -121,9 +118,8 @@ class TestPinned(unittest.TestCase):
         res = f.simulate(dt=0.05, duration=1.0, run_solver=True)()
         df = res.dataframe
         self.assertEqual(len(res.cases), 1)
-        self.assertEqual(len(df), 21)  # a row every 0.05 (S4: until then, one per rate evaluation)
-        # with q = 2 + h solved at every step, h' = h / 2: h(1) = e^0.5. Until P3 the solve of a
-        # step was applied one rate evaluation late and this row read 1.645810 and 3.645936.
+        self.assertEqual(len(df), 21)  # a row every 0.05
+        # with q = 2 + h solved at every step, h' = h / 2: h(1) = e^0.5
         self.assertAlmostEqual(df["h"].iloc[-1], math.exp(0.5), places=8)
         self.assertAlmostEqual(df["q"].iloc[-1], 2.0 + math.exp(0.5), places=8)
         # the system is put back, fields and clock
@@ -157,8 +153,6 @@ class Shelf(System):
 
 class TestDefects(unittest.TestCase):
     def test_a_sweep_fills_an_empty_slot(self):
-        # found in the P1 review: an empty slot had no reference, so the point's component was
-        # dropped with a warning and its row carried the empty-slot numbers
         s = Shelf(part=None)
         df = s.eval(part=[Part(gain=5.0), Part(gain=7.0)])().dataframe
         self.assertEqual(df["gain"].tolist(), [5.0, 7.0])

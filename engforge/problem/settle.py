@@ -628,8 +628,8 @@ def _procedure(run, name, fn):
         run.debug(f"procedure {name}")
     if key in _running_procedures:
         raise IllegalArgument(
-            f"procedure {name} started a problem that runs {name} again; tag it "
-            f"@Solver.procedure(combos=...) with a combo the inner problem does not select"
+            f"procedure {name} started a problem that runs {name} again; declare it "
+            f"@Solver.procedure(tag=...) with a tag the inner problem does not select"
         )
     _running_procedures.add(key)
     # (mapping: what it writes and reads, and the problems it runs, are its)

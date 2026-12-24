@@ -28,16 +28,16 @@ class Tank(System):
     q: float = field(default=1.0)
     miss: float = field(default=0.0)
     fill = Time.integrate("h", "dh")
-    qv = Solver.declare_var("q", combos="fit")
-    qv.add_var_constraint(0.0, "min", combos="fit")
-    qv.add_var_constraint(5.0, "max", combos="fit")
-    best = Solver.objective("miss", combos="fit")
+    qv = Solver.declare_var("q", tag="fit")
+    qv.add_var_constraint(0.0, "min", tag="fit")
+    qv.add_var_constraint(5.0, "max", tag="fit")
+    best = Solver.objective("miss", tag="fit")
 
     @system_property
     def dh(self) -> float:
         return self.q - self.h
 
-    @Solver.procedure(mode="each", combos="fit")
+    @Solver.procedure(mode="each", tag="fit")
     def run(self):
         h1 = self.simulate(dt=0.1, duration=1.0)().dataframe["h"].iloc[-1]
         self.miss = (h1 - 0.5) ** 2
@@ -141,7 +141,7 @@ def clean():
 class TestLoopAndStepCode(unittest.TestCase):
     def test_the_loop_and_the_step_code_give_the_same_answer_bit_for_bit(self):
         embedded = Tank()
-        embedded.solve(combos="fit")()
+        embedded.solve(tags="fit")()
 
         loop = Tank()
         with loop.solve(vars="q", obj="miss") as proc:

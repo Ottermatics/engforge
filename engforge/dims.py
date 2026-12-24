@@ -5,6 +5,8 @@ with ``X = Dim.define_axis("x", units="m")`` and look it up with ``Dim("x")``. A
 along an axis with ``X.integrate(var, rate)`` (``Time.integrate(...)`` for time).
 """
 
+from engforge.attributes import takes_keywords
+
 __all__ = ["Dim"]
 
 
@@ -47,12 +49,13 @@ class Dim:
         cls._registry[name] = axis
         return axis
 
-    def integrate(self, var: str, rate, mode="euler", active=True, combos="default"):
+    @takes_keywords
+    def integrate(self, var: str, rate, *, mode="euler", tag=None, active=True):
         """declare an integrator that marches `var` along this axis at `rate` (a path to a field
         or a property): the derivative of `var` along the axis is `rate`"""
         from engforge.attr_dynamics import Integrator
 
-        return Integrator.integrate(var, rate, mode=mode, active=active, combos=combos, axis=self)
+        return Integrator.integrate(var, rate, mode=mode, active=active, tag=tag, axis=self)
 
     def __copy__(self):
         return self

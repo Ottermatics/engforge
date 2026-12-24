@@ -198,6 +198,16 @@ def _refuse_unforged(cls):
     )
 
 
+def _name_declarations(cls):
+    """the declarations of `cls` are its attributes, by their names (attrs takes a field's away)"""
+    from engforge.attributes import ATTR_BASE
+
+    for field in attr.fields(cls):
+        made = field.type
+        if isinstance(made, type) and issubclass(made, ATTR_BASE) and vars(made).get("config_cls") is cls:
+            setattr(cls, field.name, made)
+
+
 def forge(cls=None, **kwargs):
     """Wrap all Configurations with this decorator with the following behavior
     1) we use the callback when any property changes
@@ -224,6 +234,7 @@ def forge(cls=None, **kwargs):
                 **kwargs,
             )
 
+            _name_declarations(acls)
             _refuse_reserved(acls)
             # must be here since can't inspect till after fields corrected
             run_pre_compile(acls)  # custom class compiler (ALL mro hooks)
@@ -242,6 +253,7 @@ def forge(cls=None, **kwargs):
         )
         if FORGE_DEBUG.in_env:
             change_all_log_levels(inst=acls, new_log_level=FORGE_DEBUG.secret)
+        _name_declarations(acls)
         _refuse_reserved(acls)
         # must be here since can't inspect till after fields corrected
         run_pre_compile(acls)  # custom class compiler (ALL mro hooks)

@@ -59,12 +59,24 @@ class System(SolverMixin, SolveableInterface):
         return copy.deepcopy(self)
 
     def xdsm(self, path=None, **selection) -> dict:
-        """the XDSM of this system's problem for `selection` (``combos=``, ``vars=``, ... and
+        """the XDSM of this system's problem for `selection` (``tags=``, ``vars=``, ... and
         inputs, where a list draws the sweep), as an XDSMjs JSON document written to `path` when
         given. Read from the declarations: nothing runs. See `engforge.xdsm`."""
         from engforge.xdsm import xdsm
 
         return xdsm(self, path, **selection)
+
+    @property
+    def tags(self) -> dict:
+        """what a problem can ask for by a tag (``tags=``): ``{tag: [paths]}`` of what this system declares
+        and holds now that carries it, an unknown and a state by their field (`engforge.selection`)"""
+        from engforge.binding import declared
+
+        found = {}
+        for one in declared(self):
+            for tag in one.tags:
+                found.setdefault(tag, {})[one.path] = None
+        return {tag: list(found[tag]) for tag in sorted(found)}
 
     @property
     def identity(self):

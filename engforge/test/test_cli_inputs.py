@@ -32,13 +32,13 @@ class TestLoadInputSets(unittest.TestCase):
         path = write_json(
             {
                 "inputs": {"a": [1, 2]},
-                "settings": {"combos": "fit"},
+                "settings": {"tags": "fit"},
                 "sequence": [{"comp.y": 5.0}],
             }
         )
         sets = load_input_sets(path)
         self.assertEqual(sets["inputs"], {"a": [1, 2]})
-        self.assertEqual(sets["settings"], {"combos": "fit"})
+        self.assertEqual(sets["settings"], {"tags": "fit"})
         self.assertEqual(sets["sequence"], [{"comp.y": 5.0}])
 
     def test_unknown_section_fails_loudly(self):

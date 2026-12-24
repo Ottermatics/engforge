@@ -18,11 +18,13 @@ import scipy.optimize as sciopt
 from scipy.integrate import BDF, DOP853, LSODA, RK23, RK45, Radau
 
 from engforge import configuration
+from engforge.access import warn_user
+from engforge.binding import declared
 from engforge.expressions import STRATEGIES
 from engforge.problem import checks, compiled, kernel, settle
 from engforge.problem.checks import _marching_children
 from engforge.problem.compiled import Layout, _rate_plan
-from engforge.problem.options import IllegalArgument, RunError
+from engforge.problem.options import IllegalArgument, ProblemWarning, RunError
 from engforge.problem.scope import Scope, _feasible
 from engforge.problem.settle import _running_procedures
 from engforge.problem.graph import graph
@@ -157,24 +159,20 @@ def march_stepper(dt=None, integrator=None, max_dt=None):
     return cls, opts
 
 
-min_opt = {"finite_diff_rel_step": 0.25, "maxiter": 10000}
-
-
-#: the optimizer's settings of the solves a transient makes at its rates (``run_solver=True``),
-#: before the problem's ``config=``
-STEP_SOLVE_DEFAULTS = {
-    "tol": 1e-10,
-    "method": "SLSQP",
-    "jac": "cs",
-    "hess": "cs",
-    "options": min_opt,
-}
+#: the optimizer's settings of the solves a transient makes at its rates (``run_solver=True``), where
+#: its equations are not solved as a root; the problem's ``config=`` goes before them
+STEP_SOLVE_DEFAULTS = {"tol": 1e-10, "method": "SLSQP", "options": {"maxiter": 10000}}
 
 
 #: a root whose worst residual is below this is accepted as solved even if the least-squares status
 #: flag is not "success" (MINPACK can report no-progress while sitting on a linear system's root);
 #: a larger residual means it did not converge and the minimizer fallback runs.
 ROOT_ACCEPT = 1e-7
+
+
+#: of the residuals' differences at a steady state (scaled by equation and by unknown), a direction
+#: seen this much less than the one seen most is one the rates do not fix: its differences are round-off
+FREE_DIRECTION = 1e-6
 
 
 #: default tolerance of a solve that runs inside another problem (see `Problem.__enter__`); tighter
@@ -365,7 +363,7 @@ def integrate(run, duration=None, dt=None, integrator=None, max_dt=None):
     if not intl_refs:
         raise IllegalArgument(
             f"{type(system).__name__}.simulate: nothing to integrate: {system.identity} holds no "
-            f"integrated state the selection takes (combos={sesh._slv_kw.get('combos')!r})"
+            f"integrated state the problem asks for (tags={str(sesh.selection)!r})"
         )
 
     X0 = np.array([v.value(v.comp, sesh) for v in intl_refs.values()], dtype=float)
@@ -545,7 +543,7 @@ def _at_time(run, t, x, dt, Xss=None, Yobj=None):
 
     # the unknowns of this state are solved before the rates read them
     if run.run_solver and Xss and Yobj and run.solveable:
-        ss_out = solve_min(sesh, Xss, Yobj, post=False, steps=False, **_step_minimizer_kw(run))
+        ss_out = solve_min(sesh, Xss, Yobj, post=False, steps=False, defaults=STEP_SOLVE_DEFAULTS)
         if ss_out["ans"].success:
             if run.log_level <= 9:
                 run.info(f'exiting solver {t} {ss_out["Xans"]} {ss_out["Xstart"]}')
@@ -733,7 +731,7 @@ def _rates_read(run, changed) -> bool:
     return any(address in watch[0] for address in changed)
 
 
-def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
+def solve_min(run, Xref=None, Yref=None, post=True, steps=True, defaults=None, **kw):
     """solve the selected problem from the current state: minimize the objectives over the
     unknowns under the problem's constraints, and leave the answer applied to the system.
 
@@ -749,6 +747,9 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
         code and children run there, and the loop body of a problem being iterated (not in the
         solve of a transient's rate evaluation). The answer's step runs once, at the answer
         that is kept.
+    :param defaults: the optimizer's settings where neither the call nor the problem's ``config=``
+        gives them (a transient's rate evaluation gives its own). They choose no method for a set of
+        equations solved as a root
     :param kw: optimizer arguments (method, tol, options, Xo, ...); ``guess``: a start for the
         unknowns it names (the previous point's answer), the others start where they are
     :return: a dictionary: Xstart, Ystart, Xans, Yobj, Ycon, success, ans
@@ -782,6 +783,7 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
         # nothing moves: the solve evaluates, and its one step is the state as it is (as an
         # eval point's: its step code, children and a loop body run there)
         if steps:
+            _warn_nothing_to_solve(run)
             kernel._begin_step(run)  # (to its row: `_solve_point`)
             kernel._step(run, final=True)
         output["Ystart"] = Ref.refset_get(Yref, prob=sesh)
@@ -832,7 +834,9 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, **kw):
     # the root where SLSQP on the 1+r**2 objective stalls (~1e-6). A root that does not converge
     # falls back to the minimizer, which solves what a root cannot.
     use_root = _use_root_solver(run, Xref, constraints, kw)
-    use_nm = _use_objective_solver(run, Xref, constraints, kw)
+    use_nm = defaults is None and _use_objective_solver(run, Xref, constraints, kw)
+    for option, value in (defaults or {}).items():
+        kw.setdefault(option, value)
     stopped = False
     for attempt in (1, 2):
         evaluate = _evaluator(run, layout, Yref, weights, constraints, steps)
@@ -964,6 +968,45 @@ def _best_tried(evaluators):
     )
 
 
+def _warn_nothing_to_solve(run):
+    """a solve or a search with no unknown: it evaluates, and that is a `ProblemWarning`, once a run, naming
+    the unknowns its system declares. Not one whose call names none on purpose (``vars=""``), nor one
+    whose unknowns a problem around it solves (`compiled._leave_unknowns_around` says so)"""
+    sesh = run.root
+    given = sesh._slv_kw.get("vars")
+    if sesh._said_empty or sesh.plan._left_out or (given is not None and compiled._names_none(given)):
+        return
+    sesh._said_empty = True
+    there = list(declared(sesh.system))
+    tags = {d.path: d.tags for d in there if d.kind == "parts" and d.tags}
+    missing = sesh.plan._sys_refs["missing"]
+
+    def shown(d):
+        """an unknown with why it is not there: its slot is empty, or the tags it is asked for by, its own
+        and those of the slots it is in"""
+        if d.path in missing:
+            return f"{d.path} (its slot is empty)"
+        own = [f"tag {', '.join(map(repr, d.tags))}"] if d.tags else []
+        own += [f"{part}: tag {', '.join(map(repr, by))}" for part, by in tags.items() if d.path.startswith(f"{part}.")]
+        return f"{d.path} ({'; '.join(own)})" if own else d.path
+
+    unknowns = list(dict.fromkeys(shown(d) for d in there if d.kind == "unknowns"))
+    if unknowns:
+        more = f" and {len(unknowns) - 8} more" if len(unknowns) > 8 else ""
+        why = (
+            f"With tags={str(sesh.selection)!r} it has none of its system's unknowns, "
+            f"{', '.join(unknowns[:8])}{more}: ask for one by its tag or its path (tags=), or name it (vars=)"
+        )
+    else:
+        why = f"{type(sesh.system).__name__} declares no unknown (Solver.declare_var): name one with vars="
+    warn_user(
+        f"{sesh.system.identity}: the {sesh.verb or 'solve'} has nothing to solve, and evaluates. {why}. "
+        f'vars="" says that it solves for nothing on purpose',
+        ProblemWarning,
+        sesh.__dict__.get("_place"),
+    )
+
+
 def _warn_all_nan(run, evaluators, Xref, Yref, answer):
     """a stopped solve none of whose points tried gave numbers in everything: where a limit gave nan
     at every one, it answers at the least objective of them, whether its limits are met not known;
@@ -1036,10 +1079,9 @@ def _warn_if_flat(run, evaluators, Xref, Yref):
 
 
 def _use_root_solver(run, Xref, constraints, kw) -> bool:
-    """whether this solve is a square set of equations the engine solves as a root: no
-    declared objective, as many equations as unknowns, no inequality or box constraints, a
-    steady problem (not a transient's rate solve), and no method asked for at the call (an
-    explicit `method=` opts out, so the transient rate solve on SLSQP is never taken here)."""
+    """whether this solve is a square set of equations the engine solves as a root: no declared
+    objective, as many equations as unknowns (the rates of a steady solve are equations), no
+    inequality or box constraints, and no method or options asked for with ``config=``."""
     sesh = run.root
     if kw.get("method") is not None:
         return False
@@ -1047,13 +1089,6 @@ def _use_root_solver(run, Xref, constraints, kw) -> bool:
         return False  # minimizer options (maxiter, ftol, …) were asked for: honor the minimizer
     if sesh.plan.problem_objs:
         return False  # a declared objective is minimized, not rooted
-    # a dynamic steady-state (steady= augments the system with rate=target equations) keeps the
-    # minimizer — a double-integrator with no steady state must report failure, not root to a
-    # spurious point. Gate on whether rate equations are actually present, NOT on how the steady solve is
-    # spelled: a purely algebraic system has none even for steady=True, so solve() and solve(steady=True)
-    # root the same system identically (they otherwise diverged on a multi-root system).
-    if sesh.dynamic_rate_eq:
-        return False
     # the equations double as scipy equality constraints; an INEQUALITY or a finite bound is
     # something root cannot honor, so those keep the (constrained) minimizer
     if any(c.get("type") == "ineq" for c in constraints):
@@ -1074,8 +1109,10 @@ def _run_root_solver(run, layout, Xo, steps, kw):
     handling and the success threshold expect). A residual below ``ROOT_ACCEPT`` is ACCEPTED as
     solved even when the status flag is not success — MINPACK hybrd reports "no progress" once a
     linear system's residual hits its roundoff floor, and that exact root must be used, not
-    discarded for a redundant (and less accurate) minimizer fallback. Returns None to fall back
-    when the residual is genuinely not small.
+    discarded for a redundant (and less accurate) minimizer fallback. In a steady solve whose rates do
+    not fix every state (a body nothing holds rests at any place, and the root found may be far from the
+    start) the answer is the steady state nearest the start (`_nearest_root`), warned of, naming the
+    states. Returns None to fall back when the residual is genuinely not small.
 
     The engine's refusal at a candidate (`IllegalArgument`) raises at once: the minimizer would
     meet it again. Another error stops the root solve, is warned of, naming it, and the minimizer
@@ -1091,12 +1128,10 @@ def _run_root_solver(run, layout, Xo, steps, kw):
         ys = evaluate(np.asarray(x, dtype=float))[2]
         return np.array([float(ys[n]) for n in names], dtype=float)
 
-    options = dict(kw.get("options") or {})
-    options.setdefault("xtol", 1e-12)  # hybr's default ~1.5e-8 only reaches ~1e-8 residual
     try:
         res = sciopt.root(
             residual, np.asarray(Xo, dtype=float), method="hybr",
-            tol=kw.get("tol"), options=options,
+            options={"xtol": 1e-12},  # its default, ~1.5e-8, only reaches ~1e-8 residual
         )
     except IllegalArgument:
         raise  # (the engine refused: the minimizer would meet it again)
@@ -1109,7 +1144,66 @@ def _run_root_solver(run, layout, Xo, steps, kw):
     # on the exact root of a linear system): a small residual is solved, and is used, not thrown
     res.success = bool(getattr(res, "success", False) or maxabs < ROOT_ACCEPT)
     res.fun = maxabs  # the worst residual, for the success threshold
+    if res.success and sesh.dynamic_rate_eq:
+        free, nearest = _nearest_root(residual, res.x, Xo)
+        if free:
+            names = [layout.names[i] for i in free]
+            at = "the answer is the steady state nearest the start"
+            if nearest is None:
+                at = "none was found near the start"
+            run.warning(
+                f"the steady state is not fixed: {', '.join(names)} can move{' together' * (len(names) > 1)} "
+                f"and every rate stays as it is; {at}"
+            )
+            if nearest is None:
+                return None
+            res.x, res.fun = nearest
     return res
+
+
+def _nearest_root(residual, x, start) -> tuple:
+    """``(free, nearest)`` of the equations at their root `x`: the positions of the unknowns they do not
+    fix, those that move in a direction no residual sees, and the root nearest `start` along those
+    directions, as ``(its x, its worst residual)`` (None: none is found there). Each unknown is moved
+    alone, by the step an optimizer's differences take; what the residuals do is scaled by equation and
+    by unknown, distances with it, and a direction seen less than `FREE_DIRECTION` of the one seen most
+    is free. The root goes to the start along them, and back onto the equations by the same differences
+    for as long as that brings it nearer. Nothing is free where a moved unknown has no residual (the
+    model raises there, or gives nan)."""
+    x, start = np.asarray(x, dtype=float), np.asarray(start, dtype=float)
+
+    def at(point):
+        try:
+            return residual(point)
+        except IllegalArgument:
+            raise  # (the engine refused, as at any candidate)
+        except Exception:
+            return np.full(len(x), np.nan)
+
+    here, steps = at(x), 1.5e-8 * np.maximum(1.0, np.abs(x))
+    alone = np.eye(len(x)) * steps
+    seen = np.column_stack([(at(x + step) - here) / step.sum() for step in alone])
+    if not np.isfinite(seen).all():
+        return [], None
+    scale = lambda sizes: np.where(sizes > 0, sizes, 1.0)
+    equations = scale(np.abs(seen).max(axis=1))
+    unknowns = scale(np.abs(seen / equations[:, None]).max(axis=0))
+    left, sizes, right = np.linalg.svd(seen / equations[:, None] / unknowns)
+    held = sizes > FREE_DIRECTION * sizes[0]
+    loose = right[~held]
+    free = [i for i in range(len(x)) if (np.abs(loose[:, i]) > 0.1).any()]
+    if not free:
+        return [], None
+    near, nearest = x + loose.T @ (loose @ (unknowns * (start - x))) / unknowns, None
+    back = right[held].T / sizes[held] @ left[:, held].T
+    for _ in range(20):
+        off = at(near)
+        worst = float(np.max(np.abs(off)))
+        if not worst < (nearest[1] if nearest else np.inf):
+            break
+        nearest = near, worst
+        near = near - back @ (off / equations) / unknowns
+    return free, nearest if nearest and nearest[1] < ROOT_ACCEPT else None
 
 
 def _use_objective_solver(run, Xref, constraints, kw) -> bool:
@@ -1188,17 +1282,6 @@ def _run_objective_solver(evaluate, Xo, kw):
             f"penalty), first at x = {', '.join(repr(v) for v in at)}: {said}"
         )
     return res
-
-
-def _step_minimizer_kw(run) -> dict:
-    """the optimizer settings of a transient's step solves: the engine's defaults, then the
-    problem's ``config=``"""
-    sesh = run.root
-    kw = dict(STEP_SOLVE_DEFAULTS)
-    rc = getattr(sesh, "_run_config", None)
-    if rc is not None:
-        kw.update(rc.minimizer_kwargs())
-    return kw
 
 
 def _read_ahead_at(run, layout, xs) -> bool:
@@ -1335,9 +1418,10 @@ def handle_solution(run, answer, Xref, Yref, output):
     kernel._check_pending(run)  # (a child's put-back input the answer reads: stop)
     kernel._check_kept_names(run)  # (what kept problems of one name changed: refused)
     output["Yobj"] = {p: yit.value(yit.comp, run) for p, yit in Yref.items()}
-    output["Ycon"] = {
-        name: con["value"]() for con, name in zip(cons["constraints"], cons["info"])
-    }
+    output["Ycon"] = {}
+    for con, name in zip(cons["constraints"], cons["info"]):
+        value = con["value"]()  # (two limits of one name, ``x.min`` under two tags: the tighter)
+        output["Ycon"][name] = min(output["Ycon"][name], value) if name in output["Ycon"] else value
 
     de = answer.fun
     # the default threshold is on a residual: an objective's value at its optimum may be any

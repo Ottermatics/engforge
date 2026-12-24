@@ -25,7 +25,6 @@ class TestKitchen(unittest.TestCase):
         ex = load(EXAMPLE)
         room, k = ex.room_from_two_readings(ex.Cup())
         # the integrator is good to 5e-13 here (brentq around a simulate, outside the engine):
-        # 1e-8 asks the nested solves for a root, not a small sum of squares (since I3: room 3e-9,
-        # k 1e-9)
+        # 1e-8 asks the nested solves for a root, not a small sum of squares
         self.assertLess(abs(room - 70.0 / 3.0), 1e-8 * 70.0 / 3.0)
         self.assertLess(abs(k - math.log(10.0 / 7.0) / 5.0), 1e-8 * math.log(10.0 / 7.0) / 5.0)

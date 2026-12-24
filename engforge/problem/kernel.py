@@ -157,8 +157,8 @@ def _step(run, final=False):
             key = (id(fn.__self__), name.rsplit(".", 1)[-1])
             if key in _running_procedures:
                 raise IllegalArgument(
-                    f"step code {name} started a problem that runs {name} again; tag it "
-                    f"@Solver.procedure(mode='each', combos=...) with a combo the inner problem "
+                    f"step code {name} started a problem that runs {name} again; declare it "
+                    f"@Solver.procedure(mode='each', tag=...) with a tag the inner problem "
                     f"does not select"
                 )
             _running_procedures.add(key)

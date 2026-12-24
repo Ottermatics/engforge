@@ -204,8 +204,8 @@ class Twig(Component):
 class Tree(System):
     a: float = field(default=1.0)
     twig: Twig = Slot.define(Twig)
-    av = Solver.declare_var("a", combos="fit")
-    eq = Solver.con_eq("a", 2.0, combos="fit")
+    av = Solver.declare_var("a", tag="fit")
+    eq = Solver.con_eq("a", 2.0, tag="fit")
 
     @system_property(save=False)
     def pulled(self):
@@ -255,7 +255,7 @@ class TestThePropertyTable(unittest.TestCase):
 
     def test_the_diagram_draws_what_it_reads(self):
         t = Tree(twig=Twig())
-        edges = {(e["from"], e["to"]) for e in t.xdsm(combos="fit", map=True)["edges"]}
+        edges = {(e["from"], e["to"]) for e in t.xdsm(tags="fit", map=True)["edges"]}
         self.assertIn(("c_twig", "system"), edges)  # pulled (on the system) reads twig.x
 
     def test_the_table_is_the_class_own(self):

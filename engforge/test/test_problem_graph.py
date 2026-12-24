@@ -152,7 +152,7 @@ class TestVerification(unittest.TestCase):
                 return 2 * self.x
 
         try:
-            with self.assertRaises(SchemaError) as ctx:  # was: at the first problem
+            with self.assertRaises(SchemaError) as ctx:
                 Bad()
             self.assertIn("Bad.v1: unknown 'label': is a str field; it must be int or float", str(ctx.exception))
             with self.assertRaises(SchemaError) as ctx:
@@ -235,8 +235,8 @@ class TestOrderAndRedefinition(unittest.TestCase):
             good = model(float)
         try:
             mine = [c for c in graph.registry if c.__qualname__ == good.__qualname__]
-            self.assertEqual(mine, [good])  # was: 31 classes, kept for good
-            self.assertNotIn(bad, graph.findings)  # was: graph.verify() failed on it from then on
+            self.assertEqual(mine, [good])
+            self.assertNotIn(bad, graph.findings)
             graph.verify(good())
         finally:
             forget(good)
@@ -283,7 +283,7 @@ class TestObjectChecks(unittest.TestCase):
             v = Solver.declare_var("part.T")
 
         try:
-            with self.assertRaises(SchemaError) as ctx:  # was: could not convert string to float
+            with self.assertRaises(SchemaError) as ctx:
                 Plant(part=Worded()).solve()()
             self.assertIn("Plant.v: unknown 'part.T': is a str field", str(ctx.exception))
         finally:
@@ -298,7 +298,7 @@ class TestObjectChecks(unittest.TestCase):
         try:
             r = Rig(legs=Legs(component_type=Leg))
             r.legs["a"] = Leg()
-            with self.assertRaises(SchemaError) as ctx:  # was: key dP not found
+            with self.assertRaises(SchemaError) as ctx:
                 r.eval()()
             self.assertIn("only a signal target fans out", str(ctx.exception))
         finally:
@@ -324,7 +324,7 @@ class TestUnknowns(unittest.TestCase):
         # process registered: three at most, sorted, out of the whole suite's)
         self.assertRegex(reason, r"^'T' is on .+, (a subclass|subclasses) of what slot 'side' holds$")
 
-        w = Wall(side=Hot())  # constructs: per-instance validation used to refuse this
+        w = Wall(side=Hot())
         self.assertEqual(w.eval()().dataframe["side.T"].tolist(), [350.0])
 
         w.side = Cold()
@@ -425,13 +425,13 @@ class TestStructure(unittest.TestCase):
         h1, h2 = Holder(part=p), Holder(part=p)
         self.assertEqual((h1.scaled, h2.scaled), (40.0, 40.0))
         h1.part.x = 7.0
-        self.assertEqual((h1.scaled, h2.scaled), (70.0, 70.0))  # h2 read 40: one parent only
+        self.assertEqual((h1.scaled, h2.scaled), (70.0, 70.0))
 
     def test_a_system_in_a_slot(self):
         o = Outer(inner=Holder(part=Part(x=2.0)))
         self.assertEqual(o.total, 3.0)
         o.inner.part.x = 14.0
-        self.assertEqual(o.total, 15.0)  # read 3: a System had no parent
+        self.assertEqual(o.total, 15.0)
 
     def test_a_component_swapped_in_is_followed(self):
         h = Holder(part=Part())
@@ -473,7 +473,7 @@ class TestCopiesAndCollections(unittest.TestCase):
         self.assertEqual(h.scaled, 40.0)
         c = h.clone()  # deepcopy: its domain is its own
         c.part.x = 7.0
-        self.assertEqual((c.scaled, h.scaled), (70.0, 40.0))  # the clone read 40
+        self.assertEqual((c.scaled, h.scaled), (70.0, 40.0))
         with Scope(c, {}):
             c.part.x = 9.0
             h.part.x = 2.0  # the original is outside the clone's problem
@@ -492,7 +492,7 @@ class TestCopiesAndCollections(unittest.TestCase):
         b = Bag(items=CellList(component_type=Cell))
         b.items.append(Cell(T=1.0))
         self.assertEqual(b.total, 1.0)
-        b.items.extend([Cell(T=2.0)])  # behind the hook before: total stayed 1
+        b.items.extend([Cell(T=2.0)])
         self.assertEqual(b.total, 3.0)
         b.items.insert(0, Cell(T=100.0))
         self.assertEqual(b.total, 103.0)
@@ -518,7 +518,7 @@ class TestCopiesAndCollections(unittest.TestCase):
         try:
             leaf = Cell(T=1.0)
             t = Top(m1=Mid(leaf=leaf), m2=Mid(leaf=leaf))
-            res = t.eval(**{"m2.leaf.T": 5.0})()  # recorded as m1.leaf: this input was dropped
+            res = t.eval(**{"m2.leaf.T": 5.0})()
             self.assertEqual(res.dataframe["m1.leaf.T"].tolist(), [5.0])
             self.assertEqual(leaf.T, 1.0)
         finally:
@@ -645,7 +645,7 @@ class TestLifecycle(unittest.TestCase):
         problem_graph.ClassSchema.__init__ = counting
         try:
             for _ in range(20):
-                first()  # was: a ClassSchema per declaration of every object
+                first()
             first().eval()()
             self.assertLessEqual(made.count(first), 1)
         finally:
@@ -668,7 +668,7 @@ class TestLifecycle(unittest.TestCase):
         try:
             graph.verify(ns["Loop"]())
             mine = [c.__name__ for c in graph.G if isinstance(c, type) and c.__module__ == "cell_again"]
-            self.assertEqual(sorted(mine), ["Loop", "Pump"])  # was: a Pump for every run
+            self.assertEqual(sorted(mine), ["Loop", "Pump"])
         finally:
             forget(ns["Loop"], ns["Pump"])
 
@@ -714,12 +714,12 @@ class PumpLoop(System):
     dP: float = field(default=2.0)
     h: float = field(default=0.0)
     s = Signal.define("pump.dP", "dP")
-    fan = Signal.define("bank.dP", "dP", combos="spread")
-    v = Solver.declare_var("pump.w", combos="flow")
-    e = Solver.constraint_equality("pump.head", 0.0, combos="flow")
+    fan = Signal.define("bank.dP", "dP", tag="spread")
+    v = Solver.declare_var("pump.w", tag="flow")
+    e = Solver.constraint_equality("pump.head", 0.0, tag="flow")
     hi = Time.integrate("h", "pump.head")
 
-    @Solver.procedure(combos="flow")
+    @Solver.procedure(tag="flow")
     def size(self):
         pass
 
@@ -730,7 +730,7 @@ class PumpLoop(System):
 
 class TestClassLayer(unittest.TestCase):
     """graph.G maps the classes: their attributes, their declarations, the paths the declarations
-    name and the combos they are tagged with"""
+    name and the tags they carry"""
 
     def setUp(self):
         graph.verify(PumpLoop(pump=Impeller(), bank=Impellers()))  # maps what is pending
@@ -790,7 +790,7 @@ class TestClassLayer(unittest.TestCase):
     def test_a_path_the_classes_cannot_decide_names_the_slot_it_goes_through(self):
         graph.verify(Wall(side=Hot()))  # Wall.side accepts any component; only some have a T
         edge = self.G.get_edge_data(("decl", Wall, "s"), ("attr", Wall, "side"))[("signal target", "side.T")]
-        self.assertEqual((edge["path"], edge["rest"]), ("side.T", "T"))  # was: no edge at all
+        self.assertEqual((edge["path"], edge["rest"]), ("side.T", "T"))
         graph.verify(Header(legs=Legs(component_type=Leg)))  # members' class given per instance
         edge = self.G.get_edge_data(("decl", Header, "s"), ("attr", Header, "legs"))[("signal target", "legs.dP")]
         self.assertEqual((edge["path"], edge["rest"], edge["fan"]), ("legs.dP", "dP", True))
@@ -828,7 +828,7 @@ class TestClassLayer(unittest.TestCase):
                 q: float = field(default=0.0)
 
             graph.verify(Hot())  # Pile verified again
-            self.assertEqual(self.G.nodes[Pile].get("kind"), "class")  # was: removed, made again bare
+            self.assertEqual(self.G.nodes[Pile].get("kind"), "class")
             self.assertIn(ComponentDict, self.out(Pile, "inherits"))
             forget(Another)
         finally:
@@ -855,28 +855,27 @@ class TestClassLayer(unittest.TestCase):
             graph.verify(Hot())
             self.assertIn((Rig1, "s", "signal target"), graph.unknowns)  # HotPart has a glow
             again = cell("cell_unknowns", hot_part.format(attr="shine"), Base1=Base1)["HotPart"]
-            graph.verify(Hot())  # was: Rig1 kept its verdict, made with the HotPart before
+            graph.verify(Hot())
             self.assertNotIn((Rig1, "s", "signal target"), graph.unknowns)
             self.assertIn("Rig1.s: signal target 'p.glow'", graph.findings[Rig1][0])
             forget(again)
         finally:
             forget(Base1, Rig1, first)
 
-    def test_the_combos_index_the_declarations(self):
-        def tagged(combo):
-            return sorted(u[2] for u, _ in self.G.in_edges(("combo", combo)) if u[1] is PumpLoop)
+    def test_the_tags_index_the_declarations(self):
+        tagged = {}
+        for u, v in self.G.edges():
+            if isinstance(v, tuple) and v[0] == "tag" and u[1] is PumpLoop:
+                tagged.setdefault(v[1], []).append(u[2])
+        tagged = {tag: sorted(names) for tag, names in tagged.items()}
+        self.assertEqual(tagged, {"flow": ["e", "size", "v"], "spread": ["fan"]})  # (what is given a tag)
 
-        self.assertEqual(tagged("*"), ["always", "s"])  # untagged: part of every problem
-        self.assertEqual(tagged("flow"), ["e", "size", "v"])
-        self.assertEqual(tagged("spread"), ["fan"])
-        self.assertEqual(tagged("time"), ["hi"])
-
-    def test_combos_and_variables_are_names_without_the_spaces_around_them(self):
+    def test_tags_and_variables_are_names_without_the_spaces_around_them(self):
         @forge
         class Spaced(System):
             x: float = field(default=5.0)
             y: float = field(default=0.0)
-            s = Signal.define("y", "x", combos="flow, design")
+            s = Signal.define("y", "x", tag="flow, design")
 
         @forge
         class Two(System):
@@ -897,13 +896,12 @@ class TestClassLayer(unittest.TestCase):
 
         try:
             sp = Spaced()
-            self.assertEqual(sp.eval(combos="design")().dataframe["y"].tolist(), [5.0])  # was: [0.0]
-            self.assertEqual(sp.eval(combos=" flow ,  design ")().dataframe["y"].tolist(), [5.0])
+            self.assertEqual(sp.eval(tags="design")().dataframe["y"].tolist(), [5.0])
+            self.assertEqual(sp.eval(tags=" flow ,  design ")().dataframe["y"].tolist(), [5.0])
             graph.verify(sp)
-            index = sorted(v[1] for v in self.out(("decl", Spaced, "s"), "tagged"))
-            self.assertEqual(index, ["default", "design", "flow", "signals"])  # as a selection matches
-            # combos= names the unknowns and the equations to take, by their names
-            df = Two().solve(combos="x, y, ex, ey")().dataframe
+            self.assertEqual(sorted(v[1] for v in self.out(("decl", Spaced, "s"), "tagged")), ["design", "flow"])
+            # tags= names the unknowns and the equations to take, by their names
+            df = Two().solve(tags="x, y, ex, ey")().dataframe
             self.assertAlmostEqual(df["x"].iloc[-1], 1.0, places=6)
             self.assertAlmostEqual(df["y"].iloc[-1], 2.0, places=6)
         finally:
@@ -914,7 +912,7 @@ class TestClassLayer(unittest.TestCase):
             @forge
             class Again(System):
                 x: float = field(default=1.0)
-                v = Solver.declare_var("x", combos="only_again")
+                v = Solver.declare_var("x", tag="only_again")
         """
         first = cell("cell_again_nodes", src)["Again"]
         graph.verify(first())
@@ -924,12 +922,12 @@ class TestClassLayer(unittest.TestCase):
             self.assertNotIn(first, self.G)
             self.assertFalse([n for n in self.G if isinstance(n, tuple) and n[1] is first])
             graph.verify(second())
-            self.assertIn(("combo", "only_again"), self.G)
+            self.assertIn(("tag", "only_again"), self.G)
         finally:
             gc.collect()
             forget(second)
         self.assertNotIn(second, self.G)
-        self.assertNotIn(("combo", "only_again"), self.G)  # nothing is tagged with it any more
+        self.assertNotIn(("tag", "only_again"), self.G)  # nothing is tagged with it any more
 
     def test_a_class_defined_again_stays_while_a_slot_accepts_it(self):
         old = cell("cell_piece", PIECE)["Piece"]
@@ -962,7 +960,7 @@ class TestClassLayer(unittest.TestCase):
         try:
             self.assertNotIn(old, self.G)
             graph.verify(Late(piece=old()))
-            self.assertTrue(self.G.nodes[old].get("superseded"))  # was: back as a live class
+            self.assertTrue(self.G.nodes[old].get("superseded"))
             forget(Late)
             self.assertNotIn(old, self.G)
         finally:
@@ -988,7 +986,7 @@ class TestSubclasses(unittest.TestCase):
             hi = Time.integrate("y", "comp.head")
 
         try:
-            a = Adds()  # was: 'Adds' object has no attribute 'comp' (built before its slot)
+            a = Adds()
             self.assertEqual(a.eval()().dataframe["comp.dP"].tolist(), [3.0])
         finally:
             forget(Adds)
@@ -1010,7 +1008,7 @@ class TestSubclasses(unittest.TestCase):
             hi = Time.integrate("h", "y")
 
         try:
-            t = Tank1()  # was: 'member_descriptor' object has no attribute 'target'
+            t = Tank1()
             graph.verify(t)
             self.assertEqual(names(Tank1, "s", "signal target"), ["y"])
             self.assertEqual(names(Tank1, "v", "unknown"), ["y"])
@@ -1044,7 +1042,7 @@ class TestSubclasses(unittest.TestCase):
             graph.verify(r)
             self.assertEqual(graph.G.nodes[("decl", Replaced, "step")]["kind"], "signal")
             self.assertNotIn(("decl", Replaced, "size"), graph.G)
-            self.assertEqual(r.eval()().dataframe["y"].tolist(), [1.0])  # was: 'float' has no __self__
+            self.assertEqual(r.eval()().dataframe["y"].tolist(), [1.0])
         finally:
             forget(Steps, Replaced)
 
@@ -1061,7 +1059,7 @@ class TestSubclasses(unittest.TestCase):
                 self.y = 1.0
 
         try:
-            with self.assertRaises(SchemaError) as ctx:  # was: dropped without a word
+            with self.assertRaises(SchemaError) as ctx:
                 Resized().eval()()
             self.assertIn("Resized.size: procedure: the field 'size'", str(ctx.exception))
         finally:
@@ -1075,7 +1073,7 @@ class TestSubclasses(unittest.TestCase):
             s = Signal.define("dP", "total")  # into every member
 
         try:
-            Fans()  # was: 'Fans' object has no attribute 'data' (its truth was its length)
+            Fans()
         finally:
             forget(Fans)
 
@@ -1092,7 +1090,7 @@ class TestConstructionChecks(unittest.TestCase):
             s = Signal.define("side.glow", "g")
 
         try:
-            e = Early()  # was refused: no registered class had a glow yet
+            e = Early()
 
             @forge
             class Glowing(Component):
@@ -1105,7 +1103,7 @@ class TestConstructionChecks(unittest.TestCase):
             forget(Early)
 
     def test_a_component_without_the_target_is_refused_when_built(self):
-        with self.assertRaises(SchemaError) as ctx:  # was built, and refused at the first problem
+        with self.assertRaises(SchemaError) as ctx:
             Wall(side=Cold())
         self.assertIn("Wall.s: signal target 'side.T': the Cold there has no field", str(ctx.exception))
 
@@ -1164,7 +1162,7 @@ class TestConstructionChecks(unittest.TestCase):
             s = Signal.define("y", "part.q")
 
         try:
-            top = Top1(side=Mid1(inner=Leaf1()))  # was refused at the first problem by the classes
+            top = Top1(side=Mid1(inner=Leaf1()))
             self.assertEqual(top.eval()().dataframe["side.inner.T"].tolist(), [5.0])
             self.assertEqual(Lamp(part=Shiny()).eval()().dataframe["y"].tolist(), [5.0])
         finally:
@@ -1181,14 +1179,14 @@ class TestConstructionChecks(unittest.TestCase):
             v = Solver.declare_var("body.T")
 
         try:
-            with self.assertRaises(SchemaError) as ctx:  # was: "key T not found"
+            with self.assertRaises(SchemaError) as ctx:
                 Unk()
             self.assertIn("Unk.v: unknown 'body.T': the Body there has no field", str(ctx.exception))
         finally:
             forget(Body, Unk)
 
     def test_a_wrong_value_in_a_slot_is_named_as_such(self):
-        with self.assertRaises(SchemaError) as ctx:  # was: "the float there has no field ... 'T'"
+        with self.assertRaises(SchemaError) as ctx:
             Wall(side=5.0)
         self.assertIn("Wall.s: signal target 'side.T': the slot 'side' holds 5.0", str(ctx.exception))
 
@@ -1200,7 +1198,7 @@ class TestConstructionChecks(unittest.TestCase):
             s = Signal.define("a", "b")
 
         try:
-            with self.assertRaises(SchemaError) as ctx:  # was: "Opt has no field ... 'a'"
+            with self.assertRaises(SchemaError) as ctx:
                 Opt()
             self.assertIn("Opt.s: signal target 'a': the field 'a' is typed", str(ctx.exception))
         finally:
@@ -1230,7 +1228,7 @@ class TestProblemStartChecks(unittest.TestCase):
 
         try:
             o = Optional9()  # builds: the slot is empty, a later class may complete the path
-            with self.assertRaises(SchemaError) as ctx:  # was: run without the signal, no word
+            with self.assertRaises(SchemaError) as ctx:
                 o.eval()()
             msg = str(ctx.exception)
             self.assertIn("Optional9.s: signal target 'side.T': the slot 'side' is empty", msg)
@@ -1245,7 +1243,7 @@ class TestProblemStartChecks(unittest.TestCase):
             v = Solver.declare_var("tray.dP")
 
         try:
-            with self.assertRaises(SchemaError) as ctx:  # was: solved without it, no word
+            with self.assertRaises(SchemaError) as ctx:
                 Rack9(tray=Tray()).solve()()
             self.assertIn("only a signal target fans out", str(ctx.exception))
         finally:
@@ -1258,7 +1256,7 @@ class TestProblemStartChecks(unittest.TestCase):
             g: float = field(default=0.0)
             s = Signal.define("g", "tray.total")  # the collection's own field
 
-        try:  # was: g stayed 0.0 until the collection had a member
+        try:
             self.assertEqual(Rack8(tray=Tray()).eval()().dataframe["g"].tolist(), [7.0])
         finally:
             forget(Rack8)
@@ -1298,7 +1296,7 @@ class TestReverification(unittest.TestCase):
             class Elsewhere5(Component):  # not a Base5: cannot change what p.glow names
                 q: float = field(default=0.0)
 
-            self.assertFalse(set(holders) & set(graph.pending))  # was: every class with an unknown
+            self.assertFalse(set(holders) & set(graph.pending))
             graph.verify(Hot())
 
             @forge
@@ -1329,7 +1327,7 @@ class TestReverification(unittest.TestCase):
             graph.verify(Hot())
             self.assertIn((Rig7, "s", "signal target"), graph.unknowns)
             forget(Glow7)
-            graph.verify(Hot())  # was: Rig7 kept the verdict Glow7 made
+            graph.verify(Hot())
             self.assertNotIn((Rig7, "s", "signal target"), graph.unknowns)
             self.assertIn(Rig7, graph.findings)
         finally:
@@ -1355,7 +1353,7 @@ class TestReverification(unittest.TestCase):
         try:
             h = Holder6(bag=AnyBag(), loose=Legs(component_type=Lamp6))
             h.bag["a"], h.loose["b"] = Lamp6(), Lamp6()
-            for _ in range(3):  # was: RecursionError at the first problem after every new class
+            for _ in range(3):
                 self.assertEqual(h.eval()().dataframe[["bag.a.glow", "loose.b.glow"]].values.tolist(), [[3.0, 3.0]])
 
                 @forge
@@ -1386,7 +1384,7 @@ class TestReverification(unittest.TestCase):
 
         ProblemGraph._resolve = counting
         try:
-            graph.verify(Hot())  # was: millions of resolutions, seconds
+            graph.verify(Hot())
             self.assertEqual(len(calls), len(set(calls)))  # each (class, path) resolved once
             self.assertIn(Deep, graph.findings)
         finally:

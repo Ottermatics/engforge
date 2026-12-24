@@ -30,10 +30,10 @@ class Bowl(System):
     x: float = field(default=0.0)
     w: float = field(default=5.0)
 
-    xv = Solver.declare_var("x", combos="pick")
-    xv.add_var_constraint(-3.0, "min", combos="pick")
-    xv.add_var_constraint(4.0, "max", combos="pick")
-    best = Solver.objective("f", combos="pick")
+    xv = Solver.declare_var("x", tag="pick")
+    xv.add_var_constraint(-3.0, "min", tag="pick")
+    xv.add_var_constraint(4.0, "max", tag="pick")
+    best = Solver.objective("f", tag="pick")
 
     @system_property
     def f(self) -> float:
@@ -118,8 +118,8 @@ class TestBuilding(unittest.TestCase):
         written = graph.stamp
         built = {
             "eval": b.eval(w=1.0),
-            "solve": b.solve(combos="pick"),
-            "search": b.search(combos="pick", config=QUICK),
+            "solve": b.solve(tags="pick"),
+            "search": b.search(tags="pick", config=QUICK),
             "simulate": t.simulate(dt=0.01, duration=1.0),
         }
         for verb, pb in built.items():
@@ -140,7 +140,7 @@ class TestBuilding(unittest.TestCase):
     def test_a_problem_dropped_without_running_warns_at_that_statement(self):
         b = Bowl()
         with self.assertWarns(RuntimeWarning) as caught:
-            b.solve(combos="pick"); line = inspect.currentframe().f_lineno  # fmt: skip
+            b.solve(tags="pick"); line = inspect.currentframe().f_lineno  # fmt: skip
         text = str(caught.warning)
         self.assertIn("never run", text)
         self.assertIn("solve", text)
@@ -153,8 +153,8 @@ class TestBuilding(unittest.TestCase):
         b, t = Bowl(), Tank()
         for verb, build in {
             "eval": lambda: b.eval(),
-            "solve": lambda: b.solve(combos="pick"),
-            "search": lambda: b.search(combos="pick"),
+            "solve": lambda: b.solve(tags="pick"),
+            "search": lambda: b.search(tags="pick"),
             "simulate": lambda: t.simulate(dt=0.01, duration=1.0),
         }.items():
             with self.subTest(verb=verb):
@@ -166,7 +166,7 @@ class TestBuilding(unittest.TestCase):
         b = Bowl()
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            b.solve(combos="pick")()  # called
+            b.solve(tags="pick")()  # called
             with b.eval():  # opened
                 pass
             kept = b.eval()
@@ -184,7 +184,7 @@ class TestBuilding(unittest.TestCase):
             with self.assertRaises(IllegalArgument):
                 b.eval(vars="x")
             with self.assertRaises(IllegalArgument):
-                b.eval()(combos="other")  # refused at the call
+                b.eval()(tags="other")  # refused at the call
             with self.assertRaises(ZeroDivisionError):
                 with b.eval():
                     1 / 0
@@ -238,11 +238,11 @@ class TestBuilding(unittest.TestCase):
 
     def test_what_the_problem_says_it_is(self):
         b = Bowl()
-        pb = b.solve(combos="pick")
+        pb = b.solve(tags="pick")
         self.assertIn("not run", repr(pb))
         pb()
         self.assertIn("ran", repr(pb))
-        bad = b.solve(combos="pick", vars="nothing_there")  # refused when it opens
+        bad = b.solve(tags="pick", vars="nothing_there")  # refused when it opens
         with self.assertRaises(IllegalArgument):
             bad()
         self.assertIn("failed", repr(bad))
@@ -259,7 +259,7 @@ class TestBuilding(unittest.TestCase):
 class TestCalling(unittest.TestCase):
     def test_a_call_runs_every_point_and_returns_the_result(self):
         b = Bowl()
-        pb = b.solve(combos="pick", w=[1.0, 2.0])
+        pb = b.solve(tags="pick", w=[1.0, 2.0])
         res = pb()
         self.assertIsInstance(res, Result)
         self.assertIs(pb.result, res)
@@ -270,7 +270,7 @@ class TestCalling(unittest.TestCase):
 
     def test_a_second_call_runs_again(self):
         b = Bowl()
-        pb = b.solve(combos="pick")
+        pb = b.solve(tags="pick")
         first = pb()
         b.x = -1.0
         second = pb()
@@ -289,8 +289,8 @@ class TestCalling(unittest.TestCase):
 
     def test_a_call_takes_no_options(self):
         b, t = Bowl(), Tank()
-        pb = b.solve(combos="pick")
-        for option in ("combos", "revert", "after", "on_fail", "config", "inputs"):
+        pb = b.solve(tags="pick")
+        for option in ("tags", "revert", "after", "on_fail", "config", "inputs"):
             with self.subTest(option=option):
                 with self.assertRaises(IllegalArgument) as caught:
                     pb(**{option: None})  # it belongs to the problem as it was built
@@ -308,7 +308,7 @@ class TestCalling(unittest.TestCase):
         with self.assertRaises(IllegalArgument):
             b.eval(lod=3.0)  # no field of that name: refused at the verb, nothing to run
         with self.assertRaises(IllegalArgument):
-            b.solve(combos="pick", inputs=[{"lod": 1.0}])
+            b.solve(tags="pick", inputs=[{"lod": 1.0}])
         pb = b.eval()
         with self.assertRaises(IllegalArgument):
             pb(lod=3.0)  # and at a call, before the problem opens
@@ -393,7 +393,7 @@ class TestCalling(unittest.TestCase):
 class TestOpening(unittest.TestCase):
     def test_leaving_the_block_runs_the_points(self):
         b = Bowl()
-        with b.solve(combos="pick") as p:
+        with b.solve(tags="pick") as p:
             self.assertIsInstance(p, Problem)
             self.assertIn("open", repr(p))
             self.assertTrue(bool(graph.active))
@@ -408,7 +408,7 @@ class TestOpening(unittest.TestCase):
             b.w = 9.0
         self.assertEqual(p.result.dataframe["w"].tolist(), [9.0])
         self.assertEqual(b.w, 5.0)
-        with b.solve(combos="pick"):  # solve keeps it
+        with b.solve(tags="pick"):  # solve keeps it
             b.w = 9.0
         self.assertEqual(b.w, 9.0)
         self.assertAlmostEqual(b.x, 2.0, places=5)
@@ -434,7 +434,7 @@ class TestOpening(unittest.TestCase):
 
     def test_an_error_in_the_block_puts_the_system_back_and_runs_no_point(self):
         b = Bowl()
-        pb = b.solve(combos="pick")
+        pb = b.solve(tags="pick")
         with self.assertRaises(ZeroDivisionError):
             with pb:
                 b.w = 9.0
@@ -518,7 +518,7 @@ class TestOpening(unittest.TestCase):
         b, r = Bowl(), Root()
 
         def held():
-            with b.solve(combos="pick"):
+            with b.solve(tags="pick"):
                 yield
 
         outer = held()
@@ -549,7 +549,7 @@ class TestOpening(unittest.TestCase):
     def test_a_problem_run_in_the_block_is_nested_in_it(self):
         b = Bowl()
         with b.eval() as p:
-            b.solve(combos="pick")()
+            b.solve(tags="pick")()
             self.assertAlmostEqual(b.x, 2.0, places=5)
         self.assertAlmostEqual(p.result.dataframe["x"].iloc[0], 2.0, places=5)
         self.assertEqual(b.x, 0.0)  # what the nested solve kept went back with the eval
@@ -562,8 +562,8 @@ class TestOpening(unittest.TestCase):
         self.assertEqual((t.h, t.q, t.time), (0.0, 1.0, 0.0))
 
 
-class TestRoundTwo(unittest.TestCase):
-    """what the second review of P1 found"""
+class TestWhatACallTakes(unittest.TestCase):
+    """inputs and options at a call, and what a problem keeps from one call to the next"""
 
     def test_a_field_named_like_no_option_is_an_input_and_an_option_is_no_field(self):
         n = Named()
@@ -596,7 +596,7 @@ class TestRoundTwo(unittest.TestCase):
     def test_a_misspelt_path_through_a_slot_is_refused(self):
         h = Holder(part=Part())
         with self.assertRaises(IllegalArgument):
-            h.eval(**{"part.vv": 2.0})  # before: built, ran, and the input was dropped
+            h.eval(**{"part.vv": 2.0})
         with self.assertRaises(IllegalArgument):
             h.eval(**{"part.twice": 2.0})  # a property is not an input
         with self.assertRaises(IllegalArgument):

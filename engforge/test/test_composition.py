@@ -92,7 +92,7 @@ class TestComposition(unittest.TestCase):
         self.assertNotEqual(sysstart, compstart)  # no signals transfering input
 
         log.warning(f"test signals: {sysstart} {compstart}| {outsys} {outcomp}")
-        only_after = {"combos": "after_sig,!post_sig"}
+        only_after = {"tags": "after_sig,!post_sig"}
         with Scope(self.system, only_after, revert=False) as pbx:  # (it keeps what it changed)
             sysend = self.system.input
             compend = self.system.comp.input

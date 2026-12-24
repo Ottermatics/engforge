@@ -3,7 +3,7 @@
 The same two balances answer two questions. Design: the duty is the spec (speed, flow, turbine
 inlet temperature); what turbine throat area and work capacity put the spool exactly there?
 Off-design: the turbine is built; pull the turbine inlet temperature back, where does the spool
-settle? The physics is written once; which symbols move is the run's choice (combos).
+settle? The physics is written once; which symbols move is the run's choice (tags).
 
 - The spool owns the shaft speed and the mass flow. One signal with two targets hands the flow to
   both machines ("comp.W,turb.W"): a signal is one value, and the off-design unknowns are declared
@@ -53,8 +53,8 @@ class Turbine(Component):
     A_t: float = field(default=0.3)
     S_t: float = field(default=1.0)
 
-    size_A = Solver.declare_var("A_t", combos="design")
-    size_S = Solver.declare_var("S_t", combos="design")
+    size_A = Solver.declare_var("A_t", tag="design")
+    size_S = Solver.declare_var("S_t", tag="design")
 
     @system_property
     def flow_capacity(self) -> float:
@@ -79,11 +79,11 @@ class Spool(System):
     pass_flow = Signal.define("comp.W,turb.W", "W")
     see_PR = Signal.define("turb.PR", "comp.PR")
 
-    run_N = Solver.declare_var("N", combos="offdesign")
-    run_W = Solver.declare_var("W", combos="offdesign")
+    run_N = Solver.declare_var("N", tag="offdesign")
+    run_W = Solver.declare_var("W", tag="offdesign")
 
-    continuity = Solver.con_eq("W", "turb.flow_capacity", combos="design,offdesign")
-    shaft = Solver.con_eq("turb.pwr_delivered", "comp.pwr_absorbed", combos="design,offdesign")
+    continuity = Solver.con_eq("W", "turb.flow_capacity", tag="design,offdesign")
+    shaft = Solver.con_eq("turb.pwr_delivered", "comp.pwr_absorbed", tag="design,offdesign")
 
 
 def spool(**kw) -> Spool:
@@ -92,14 +92,14 @@ def spool(**kw) -> Spool:
 
 def design(sp: Spool) -> tuple:
     """size the turbine for the duty the spool holds now: (A_t, S_t), kept on the turbine"""
-    sp.solve(combos="design")()
+    sp.solve(tags="design")()
     return sp.turb.A_t, sp.turb.S_t
 
 
 def offdesign(sp: Spool, thetas: list) -> list:
     """the spool at each turbine inlet temperature, warm-started point to point:
     [(theta, N, W, PR)]"""
-    df = sp.solve(combos="offdesign", **{"turb.theta": thetas})().dataframe
+    df = sp.solve(tags="offdesign", **{"turb.theta": thetas})().dataframe
     return list(zip(df["turb.theta"], df["N"], df["W"], df["comp.PR"]))
 
 

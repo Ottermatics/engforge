@@ -8,7 +8,7 @@ import unittest
 
 from engforge import System, Component, forge, field, Slot
 from engforge.attr_solver import Solver
-from engforge.problem import Scope, IllegalArgument
+from engforge.problem import IllegalArgument, ProblemWarning, Scope
 from engforge.properties import system_property
 
 
@@ -27,8 +27,8 @@ def make(policy):
         base: float = field(default=1.0)
         leg: Leg = Slot.define(Leg, none_ok=True)
 
-        v = Solver.declare_var("leg.x", combos="s", on_missing=policy)
-        v.add_var_constraint(0.0, "min", combos="s")
+        v = Solver.declare_var("leg.x", tag="s", on_missing=policy)
+        v.add_var_constraint(0.0, "min", tag="s")
 
         @system_property
         def resid(self) -> float:
@@ -41,21 +41,23 @@ class TestNoneSlotVar(unittest.TestCase):
     def test_skip_is_silent_and_runs(self):
         Host = make("skip")
         h = Host(leg=None)  # empty slot
-        h.solve(combos="s")()  # must not raise
+        with self.assertWarns(ProblemWarning) as said:  # (the solve is left with no unknown)
+            h.solve(tags="s")()
+        self.assertIn("leg.x (its slot is empty)", str(said.warning))
         # var dropped: not in the problem
-        with Scope(h, {"combos": "s"}) as px:
+        with Scope(h, {"tags": "s"}) as px:
             self.assertNotIn("leg.x", px.root.all_problem_vars)
 
     def test_error_raises_at_establishment(self):
         Host = make("error")
         h = Host(leg=None)
         with self.assertRaises(IllegalArgument):
-            h.solve(combos="s")()
+            h.solve(tags="s")()
 
     def test_filled_slot_solves_normally(self):
         Host = make("warn")
         h = Host(leg=Leg())  # slot present → var is live, no missing warning
-        with Scope(h, {"combos": "s"}) as px:
+        with Scope(h, {"tags": "s"}) as px:
             self.assertIn("leg.x", px.root.all_problem_vars)
             self.assertEqual(px.root.plan._sys_refs.get("missing", {}), {})
 

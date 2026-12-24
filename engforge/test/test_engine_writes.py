@@ -66,10 +66,10 @@ class Rig(System):
     g: Gauge = Slot.define(Gauge)
 
     copy_a = Signal.define("g.p", "a")  # g.p <- a, before each evaluation
-    av = Solver.declare_var("a", combos="fit")
-    av.add_var_constraint(-10.0, "min", combos="fit")
-    av.add_var_constraint(10.0, "max", combos="fit")
-    r = Solver.con_eq("resid", 0.0, combos="fit")  # 2 g.p = 3: a = 1.5 through the signal
+    av = Solver.declare_var("a", tag="fit")
+    av.add_var_constraint(-10.0, "min", tag="fit")
+    av.add_var_constraint(10.0, "max", tag="fit")
+    r = Solver.con_eq("resid", 0.0, tag="fit")  # 2 g.p = 3: a = 1.5 through the signal
 
     @system_property
     def resid(self) -> float:
@@ -127,7 +127,7 @@ class TestEngineWrites(unittest.TestCase):
     def test_a_solve_writes_its_fields_without_setattr(self):
         rig = Rig(g=Gauge())
         with FieldSetattrs(Rig, Gauge) as calls:
-            rig.solve(combos="fit")()
+            rig.solve(tags="fit")()
         self.assertAlmostEqual(rig.a, 1.5)
         self.assertEqual(calls.n, 0)
 
@@ -235,7 +235,7 @@ class TestEngineWrites(unittest.TestCase):
         the_tally.clear()
         rig = Rig(g=Gauge())
         with mapping() as tally:
-            rig.solve(combos="fit")()
+            rig.solve(tags="fit")()
         # the signal's copy (a copy of the value already there is no write: not at every opening)
         self.assertEqual(set(tally.row(Rig, "copy_a").writes), {"g.p"})
 
@@ -244,7 +244,7 @@ class TestEngineWrites(unittest.TestCase):
         for mapped in (False, True):  # (a mapped run writes through setattr)
             rig = Rig(g=Gauge(), a=0.3)
             with mapping() if mapped else contextlib.nullcontext():
-                res = rig.solve(combos="fit")()
+                res = rig.solve(tags="fit")()
             out.append((rig.a, rig.g.p, res["output"][0]["ans"].nfev))
         self.assertEqual(out[0], out[1])  # bit for bit
 

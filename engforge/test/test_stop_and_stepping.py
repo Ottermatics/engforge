@@ -41,7 +41,7 @@ def h_at(t, q=1.0):
 
 @forge
 class Driven(System):
-    """dh/dt = u x - h; u and x are unknowns of every problem (declared with no combos)"""
+    """dh/dt = u x - h; u and x are unknowns of every problem (declared with no tags)"""
 
     u: float = field(default=1.0)
     x: float = field(default=1.0)
@@ -57,13 +57,13 @@ class Driven(System):
 
 @forge
 class Tuned(System):
-    """f = (k - 2u)^2: k is solved (combos="fit"); u is an unknown of every problem"""
+    """f = (k - 2u)^2: k is solved (tagged fit); u is an unknown of every problem"""
 
     u: float = field(default=1.0)
     m: float = field(default=0.0)
     k: float = field(default=0.0)
     uv = Solver.declare_var("u")
-    kv = Solver.declare_var("k", combos="fit")
+    kv = Solver.declare_var("k", tag="fit")
 
     @system_property
     def f(self) -> float:
@@ -72,9 +72,9 @@ class Tuned(System):
 
 @forge
 class Given(Basin):
-    """its step code gives two problems with lift= (selected by combos="give")"""
+    """its step code gives two problems with lift= (selected by tags="give")"""
 
-    @Solver.procedure(mode="each", combos="give")
+    @Solver.procedure(mode="each", tag="give")
     def give(self):
         return [self.eval(q=v, lift="h") for v in (1.0, 3.0)]
 
@@ -95,13 +95,13 @@ class Rooted(System):
 
 @forge
 class Limited(System):
-    """g = (x - 2)^2, and a limit cv >= 0 (selected by combos="con") where cv is nan at every x"""
+    """g = (x - 2)^2, and a limit cv >= 0 (selected by tags="con") where cv is nan at every x"""
 
     x: float = field(default=1.0)
     xv = Solver.declare_var("x")
     xv.add_var_constraint(-5.0, "min")
     xv.add_var_constraint(5.0, "max")
-    lim = Solver.constraint_inequality("cv", 0.0, combos="con")
+    lim = Solver.constraint_inequality("cv", 0.0, tag="con")
 
     @system_property
     def g(self) -> float:
@@ -473,7 +473,7 @@ class TestStop(unittest.TestCase):
         seen = []
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            with s.search(vars="x", obj="g", combos="con", config=QUICK) as proc:
+            with s.search(vars="x", obj="g", tags="con", config=QUICK) as proc:
                 while proc.next():
                     seen.append((proc.final, s.x, s.g))
                     if len(seen) == 6:
@@ -1259,7 +1259,7 @@ class TestWhatAProblemOwnsAndWhatStepsIt(unittest.TestCase):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             with self.assertRaises(IllegalArgument) as said:
-                b.solve(vars="q", obj="SUM(give.h)", combos="give")()
+                b.solve(vars="q", obj="SUM(give.h)", tags="give")()
             del said
             gc.collect()
         self.assertFalse([str(w.message) for w in caught if "never run" in str(w.message)])

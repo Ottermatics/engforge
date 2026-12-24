@@ -1,13 +1,16 @@
 """The options a problem's run and a verb take: the defaults of each, the options of each verb and
 the names a field cannot take (`RESERVED`), how a verb's keywords split into its options and its
 inputs (`split_options`), how options are read out of what a verb is given (`get_extra_kws`), what
-`on_fail=` makes a run do (`ON_FAIL`), the errors a problem raises (`IllegalArgument`: it refuses what
-it is given; `RunError`: its run failed), and the problem log."""
+its ``tags=`` ask for (`asked`), what `on_fail=` makes a run do (`ON_FAIL`), the errors a problem
+raises (`IllegalArgument`: it refuses what it is given; `RunError`: its run failed), the warning of a
+run that may not be what was meant (`ProblemWarning`), and the problem log."""
 
 import itertools
+from collections.abc import Mapping
 
 from engforge.expressions import split_top
 from engforge.logging import LoggingMixin
+from engforge.selection import DEFAULT, Selection, nearest
 
 
 class ProbLog(LoggingMixin):
@@ -29,11 +32,16 @@ class RunError(Exception):
     (``on_fail="raise"``), a march whose rates went NaN"""
 
 
+class ProblemWarning(UserWarning):
+    """a problem runs as it is given, and that may not be what was meant: a solve with nothing to solve"""
+
+
 #: the selection and the formulation a run reads (`Scope.establish_system`), with their defaults.
+#: ``tags`` is what the problem asks for of what its system declares (`asked`; None: not given).
 #: ``vars``, ``obj``, ``kind`` and ``zeros`` name the problem at the call: each one given replaces
-#: that part of what the combos select (compiled._named_at_call)
+#: that part of what the tags select (compiled._named_at_call)
 slv_dflt_options = dict(
-    combos="default",
+    tags=None,
     vars=None,
     obj=None,
     kind=None,  # of the objective named with obj=: "min" (default) or "max"
@@ -48,12 +56,11 @@ RUN_OPTIONS = frozenset(("revert", "on_fail", "settle_tol", "config", "run_solve
 #: what the root context of a problem takes as its options (Scope.__init__ and
 #: establish_system): the rest of what a verb is given is its input matrix
 ROOT_OPTIONS = frozenset(slv_dflt_options) | RUN_OPTIONS | {"steady"}
-#: options that name things: their names may be given as any iterable (dict keys, an array, a
-#: generator), read as a list by `establish_system`
-NAME_OPTIONS = ("combos", "vars")
+#: options that name things: their names may be given as any iterable (`read_names`)
+NAME_OPTIONS = ("tags", "vars")
 #: the options of each verb. Every keyword of a verb that is none of them is an input: a field or a
 #: slot of the system (or a dotted path into it)
-_EVERY_VERB = ("inputs", "combos", "revert", "after", "on_fail", "settle_tol", "name", "lift")
+_EVERY_VERB = ("inputs", "tags", "revert", "after", "on_fail", "settle_tol", "name", "lift")
 _SOLVES = ("vars", "obj", "kind", "zeros", "config")
 VERB_OPTIONS = {
     "eval": _EVERY_VERB,
@@ -95,6 +102,30 @@ def on_fail_flags(value) -> tuple:
         ) from None
 
 
+def read_names(options):
+    """the names in `options` (`NAME_OPTIONS`) given as an iterable that is no text, list, tuple or
+    mapping (dict keys, a set, an array, a generator) as a list, in place: they are read more than once"""
+    for option in NAME_OPTIONS:
+        given = options.get(option)
+        if given is None or isinstance(given, (str, list, tuple, Mapping)) or not hasattr(given, "__iter__"):
+            continue
+        options[option] = sorted(given) if isinstance(given, (set, frozenset)) else list(given)
+
+
+def asked(options) -> Selection:
+    """what a problem given `options` asks for of what its system declares: its ``tags=``. Without them
+    ``default``, or, where the call names its unknowns, objective or equations, nothing by a tag (what is
+    named, and what has no tag)"""
+    given = options.get("tags")
+    if given is None:
+        named = any(options.get(option) is not None for option in ("vars", "obj", "zeros"))
+        given = () if named else DEFAULT
+    try:
+        return Selection(given)
+    except TypeError as error:
+        raise IllegalArgument(f"tags={given!r}: {error}") from None
+
+
 def split_options(system, verb, kwargs) -> tuple:
     """``(options, inputs)``: the keywords `kwargs` of `verb` split into the verb's options and its
     inputs. An option of another verb is refused, naming the verbs that take it; a keyword that is
@@ -120,10 +151,13 @@ def split_options(system, verb, kwargs) -> tuple:
 
 
 def unknown_keyword(system, verb, key) -> IllegalArgument:
-    """the refusal of the keyword `key` at `verb`: no option of it, and no field or slot of `system`"""
+    """the refusal of the keyword `key` at `verb`: no option of it, and no field or slot of `system`; the
+    option or the field nearest to it is named"""
+    close = nearest(key, [*VERB_OPTIONS[verb], *sorted(verb_inputs(system))])
+    near = f": did you mean {close}=?" if close else ""
     return IllegalArgument(
         f"{key}=: {type(system).__name__} has no field or slot {key!r}, and {key} is no option of "
-        f"{verb} (its options: {', '.join(VERB_OPTIONS[verb])})"
+        f"{verb}{near} (its options: {', '.join(VERB_OPTIONS[verb])})"
     )
 
 
@@ -167,7 +201,7 @@ def get_extra_kws(
     rmv=False,
     use_defaults=True,
 ):
-    """extracts the combo input from the kwargs"""
+    """extracts the tag input from the kwargs"""
     _check_keys = _check_keys.copy()
     cur_in = kwargs
     output = {}

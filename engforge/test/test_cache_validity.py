@@ -116,6 +116,27 @@ class Tree(System):
         return sum(m.k for m in self.leaves.data.values())
 
 
+@forge
+class Whole(System):
+    """its value is made of whatever it holds, and says so; dn/dt = 1"""
+
+    a: float = field(default=1.0)
+    n: float = field(default=0.0)
+    part: Part = Slot.define(Part)
+    leaves = Slot.define_iterator(Leaves)
+    tick = Time.integrate("n", "rate")
+
+    @system_property
+    def rate(self) -> float:
+        return 1.0
+
+    @system_property(cache=True, reads="*")
+    def all_of_it(self) -> float:
+        counted("all_of_it")
+        held = self.part.x + sum(m.k for m in self.leaves.data.values())
+        return self.__dict__["a"] + held + self.time
+
+
 class times_n(system_property):
     """its value is its getter's times the object's `n`"""
 
@@ -149,6 +170,33 @@ class Batch(Component):
 def host(**kw) -> Host:
     CALLS.clear()
     return Host(part=Part(), **kw)
+
+
+class TestAGetterThatReadsAnything(unittest.TestCase):
+    """``cache=True, reads="*"``: the value is kept until anything is written, anywhere"""
+
+    def test_any_write_makes_it_stale(self):
+        s = Whole(part=Part(), leaves=Leaves())
+        s.leaves["one"] = Leaf(k=1.0)
+        CALLS.clear()
+        self.assertEqual((s.all_of_it, s.all_of_it, CALLS["all_of_it"]), (3.0, 3.0, 1))
+        writes = (
+            (lambda: setattr(s, "a", 2.0), 4.0),
+            (lambda: setattr(s.part, "x", 5.0), 8.0),
+            (lambda: setattr(s, "part", Part(x=6.0)), 9.0),
+            (lambda: setattr(s.leaves["one"], "k", 2.0), 10.0),
+            (lambda: s.leaves.__setitem__("two", Leaf(k=3.0)), 13.0),
+            (lambda: s.mark_changed(), 13.0),
+            (lambda: setattr(Part(), "y", 7.0), 13.0),  # (an object it does not hold)
+        )
+        for calls, (write, value) in enumerate(writes, start=2):
+            write()
+            self.assertEqual((s.all_of_it, s.all_of_it, CALLS["all_of_it"]), (value, value, calls))
+
+    def test_it_follows_the_clock(self):
+        s = Whole(part=Part(), leaves=Leaves())
+        df = s.simulate(dt=0.5, duration=1.0)().dataframe
+        self.assertEqual(df["all_of_it"].tolist(), [2.0, 2.5, 3.0])
 
 
 class TestWhatMakesAValueStale(unittest.TestCase):
@@ -203,7 +251,7 @@ class TestWhatMakesAValueStale(unittest.TestCase):
         with h.eval():
             self.assertEqual(h.sibling, 16.0)
             s.x = 16.0
-            self.assertEqual(h.sibling, 17.0)  # (kept per problem, this read 16.0)
+            self.assertEqual(h.sibling, 17.0)
 
     def test_a_put_back_recomputes(self):
         h = host()

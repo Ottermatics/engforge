@@ -53,12 +53,12 @@ class Rig(System):
     misfit = Time.integrate("err", "sq_err")
 
     # the bounds of what the fit may move; naming "k,c" at the call makes them the unknowns
-    stiff = Solver.declare_var("k", combos="fit")
-    stiff.add_var_constraint(1.0, kind="min", combos="fit")
-    stiff.add_var_constraint(50.0, kind="max", combos="fit")
-    damp = Solver.declare_var("c", combos="fit")
-    damp.add_var_constraint(0.0, kind="min", combos="fit")
-    damp.add_var_constraint(5.0, kind="max", combos="fit")
+    stiff = Solver.declare_var("k", tag="fit")
+    stiff.add_var_constraint(1.0, kind="min")
+    stiff.add_var_constraint(50.0, kind="max")
+    damp = Solver.declare_var("c", tag="fit")
+    damp.add_var_constraint(0.0, kind="min")
+    damp.add_var_constraint(5.0, kind="max")
 
     @system_property
     def force(self) -> float:

@@ -102,7 +102,7 @@ def edges(doc) -> dict:
 
 class TestXDSM(unittest.TestCase):
     def test_a_solve_inside_a_procedure(self):
-        doc = Plant(sizer=Sizer()).xdsm(combos="outer")
+        doc = Plant(sizer=Sizer()).xdsm(tags="outer")
         self.assertEqual(
             doc["nodes"],
             [
@@ -116,7 +116,7 @@ class TestXDSM(unittest.TestCase):
         self.assertEqual(doc["optpb"], "over d\ng: gap = 0.0\nunknowns - equations = 0")
 
     def test_a_sweep_draws_the_doe_around_the_driver(self):
-        doc = Plant(sizer=Sizer()).xdsm(combos="outer", d=[2.0, 3.0])
+        doc = Plant(sizer=Sizer()).xdsm(tags="outer", d=[2.0, 3.0])
         self.assertEqual(doc["nodes"][0], {"id": "doe", "name": "DOE", "type": "doe"})
         self.assertEqual(edges(doc)[("doe", "solver")], "d")
         self.assertEqual(doc["workflow"], ["doe", ["solver", ["system", "p_size"]]])
@@ -145,24 +145,23 @@ class TestXDSM(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_nothing_runs_where_references_are_built_by_computing(self):
-        # round 3 of the P4 review: drawing built a problem, whose references made econ compute
-        # its whole lifecycle (68 getter calls; a getter that raised made the system undrawable)
+        # (a getter may be slow, or raise: drawing the system reads none)
         RAN.clear()
         BookedField(books=Books()).xdsm()
         self.assertEqual(RAN, [])
 
     def test_the_selection_is_what_solve_selects(self):
-        # combos=[...] draws the unknowns, an array sweep draws a DOE, and so do rows of inputs
+        # tags=[...] draws the unknowns, an array sweep draws a DOE, and so do rows of inputs
         p = lambda: Plant(sizer=Sizer())
-        by_text = p().xdsm(combos="outer")
-        self.assertEqual(p().xdsm(combos=["outer"]), by_text)
-        swept = p().xdsm(combos="outer", d=np.array([2.0, 3.0]))
+        by_text = p().xdsm(tags="outer")
+        self.assertEqual(p().xdsm(tags=["outer"]), by_text)
+        swept = p().xdsm(tags="outer", d=np.array([2.0, 3.0]))
         self.assertEqual(swept["nodes"][0]["id"], "doe")
-        sequenced = p().xdsm(combos="outer", inputs=[{"d": 2.0}, {"d": 3.0}])
+        sequenced = p().xdsm(tags="outer", inputs=[{"d": 2.0}, {"d": 3.0}])
         self.assertEqual(edges(sequenced)[("doe", "solver")], "d")
 
     def test_node_ids_are_unique(self):
-        # round 3 of the P4 review: "." was written "_", so slot a_b and slot a's b were one node
+        # (slot a_b and slot a's b are two nodes)
         doc = Twin(a_b=Leafy(), a=Mid(b=Leafy())).xdsm()
         ids = [n["id"] for n in doc["nodes"]]
         self.assertEqual(len(ids), len(set(ids)))
@@ -176,7 +175,7 @@ class TestXDSM(unittest.TestCase):
     def test_the_document_is_written_as_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "plant.json")
-            doc = Plant(sizer=Sizer()).xdsm(path, combos="outer")
+            doc = Plant(sizer=Sizer()).xdsm(path, tags="outer")
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(json.load(f), doc)
 
@@ -186,8 +185,8 @@ class TestSpool(unittest.TestCase):
     """one model, two problems: the spool's unknowns switch from the hardware (design) to the
     operating point (offdesign), and its signals broadcast them to both children"""
 
-    def doc(self, combos):
-        return design_offdesign.spool(theta=1.0).xdsm(combos=combos)
+    def doc(self, tags):
+        return design_offdesign.spool(theta=1.0).xdsm(tags=tags)
 
     def test_design(self):
         doc = self.doc("design")
@@ -223,8 +222,8 @@ class Trunk(System):
     a: float = field(default=1.0)
     b: float = field(default=0.0)
     twig: Twig = Slot.define(Twig)
-    av = Solver.declare_var("a", combos="fit")
-    eq = Solver.con_eq("b", 3.0, combos="fit")
+    av = Solver.declare_var("a", tag="fit")
+    eq = Solver.con_eq("b", 3.0, tag="fit")
 
     @system_property
     def total(self) -> float:
@@ -253,8 +252,8 @@ class Bough(Component):
 class Crown(System):
     a: float = field(default=1.0)
     t: Bough = Slot.define(Bough)
-    av = Solver.declare_var("a", combos="fit")
-    eq = Solver.con_eq("a", 2.0, combos="fit")
+    av = Solver.declare_var("a", tag="fit")
+    eq = Solver.con_eq("a", 2.0, tag="fit")
 
     @system_property
     def total(self) -> float:
@@ -271,12 +270,12 @@ class TestTheRows(unittest.TestCase):
 
     def test_without_the_rows_unchanged(self):
         t = Trunk(twig=Twig())
-        self.assertEqual(json.dumps(t.xdsm(combos="fit")), json.dumps(t.xdsm(combos="fit", map=False)))
+        self.assertEqual(json.dumps(t.xdsm(tags="fit")), json.dumps(t.xdsm(tags="fit", map=False)))
 
     def test_the_rows_add_procedure_edges_and_getter_reads(self):
         t = Trunk(twig=Twig())
         names = lambda doc: {(e["from"], e["to"]) for e in doc["edges"]}
-        plain, mapped = t.xdsm(combos="fit"), t.xdsm(combos="fit", map=True)
+        plain, mapped = t.xdsm(tags="fit"), t.xdsm(tags="fit", map=True)
         self.assertTrue(names(plain) < names(mapped))
         self.assertIn(("p_set_b", "system"), names(mapped))  # the procedure writes b on the system
         self.assertIn(("c_twig", "system"), names(mapped))  # total (on the system) reads twig.x
@@ -284,7 +283,7 @@ class TestTheRows(unittest.TestCase):
 
     def test_a_known_function_draws_its_own_edges_past_one_the_rule_cannot_follow(self):
         c = Crown(t=Bough())
-        names = {(e["from"], e["to"]) for e in c.xdsm(combos="fit", map=True)["edges"]}
+        names = {(e["from"], e["to"]) for e in c.xdsm(tags="fit", map=True)["edges"]}
         self.assertIn(("c_t", "system"), names)  # total reads t.odd
         self.assertIn(("c_t", "p_p"), names)  # p reads t.x and t.odd
         self.assertIn(("p_p", "c_t"), names)  # p writes t.y

@@ -38,11 +38,11 @@ class Cup(System):
 
     cool = Time.integrate("temp", "dtemp")
 
-    kv = Solver.declare_var("k", combos="fit,best")
-    kv.add_var_constraint(1e-4, "min", combos="fit,best")
-    kv.add_var_constraint(1.0, "max", combos="fit,best")
-    read = Solver.con_eq("miss", 0.0, combos="fit")
-    best = Solver.objective("miss_sq", kind="min", combos="best")
+    kv = Solver.declare_var("k", tag="fit,best")
+    kv.add_var_constraint(1e-4, "min")
+    kv.add_var_constraint(1.0, "max")
+    read = Solver.con_eq("miss", 0.0, tag="fit")
+    best = Solver.objective("miss_sq", kind="min", tag="best")
 
     @system_property
     def dtemp(self) -> float:
@@ -71,15 +71,15 @@ class Kitchen(System):
     t_late: float = field(default=10.0)
     temp_late: float = field(default=56.0)
 
-    rv = Solver.declare_var("room", combos="room")
-    rv.add_var_constraint(0.0, "min", combos="room")
-    rv.add_var_constraint(60.0, "max", combos="room")
-    late = Solver.con_eq("late_miss", 0.0, combos="room")
+    rv = Solver.declare_var("room", tag="room")
+    rv.add_var_constraint(0.0, "min")
+    rv.add_var_constraint(60.0, "max")
+    late = Solver.con_eq("late_miss", 0.0, tag="room")
 
-    @Solver.procedure(combos="room")
+    @Solver.procedure(tag="room")
     def fit_cup(self):
         self.cup.room = self.room
-        self.cup.solve(combos="fit")()  # a nested problem: k for this room
+        self.cup.solve(tags="fit")()  # a nested problem: k for this room
 
     @system_property
     def late_miss(self) -> float:
@@ -107,18 +107,18 @@ if __name__ == "__main__":
     assert cup.k == 0.1
 
     print("solve: fit k to the reading; the answer stays on the cup")
-    cup.solve(combos="fit")()
+    cup.solve(tags="fit")()
     print(f"  k = {cup.k:.6f}/min   closed form {k_fit:.6f}")
     assert close(cup.k, k_fit, 1e-6)
 
     print("solve(revert=True): the answer is in the Result, the cup is put back")
     other = Cup(k=0.3)
-    res = other.solve(combos="fit", revert=True)()
+    res = other.solve(tags="fit", revert=True)()
     assert close(res.dataframe["k"].iloc[-1], k_fit, 1e-6) and other.k == 0.3
 
     print("a sweep: each point's solve starts from the last answer")
     sweep = Cup()
-    res = sweep.solve(combos="fit", temp_read=[70.0, 60.0, 50.0])()
+    res = sweep.solve(tags="fit", temp_read=[70.0, 60.0, 50.0])()
     for read, k in zip(res.dataframe["temp_read"], res.dataframe["k"]):
         print(f"  read {read:.0f} C -> k = {k:.6f}/min")
         assert close(k, k_for(read), 1e-6)
@@ -126,7 +126,7 @@ if __name__ == "__main__":
 
     print("search: global optimization over k's bounds, from a poor start")
     far = Cup(k=0.9)
-    far.search(combos="best", config={"options": {"seed": 0}})()
+    far.search(tags="best", config={"options": {"seed": 0}})()
     print(f"  k = {far.k:.6f}/min")
     assert close(far.k, k_fit, 1e-4)
 
@@ -154,7 +154,7 @@ if __name__ == "__main__":
 
     print("a solve inside a procedure: the room temperature from two readings")
     kitchen = Kitchen(cup=Cup())
-    kitchen.solve(combos="room")()
+    kitchen.solve(tags="room")()
     print(f"  room = {kitchen.room:.6f} C (closed form 70/3), k = {kitchen.cup.k:.6f}/min")
     assert close(kitchen.room, 70.0 / 3.0, 1e-5)
     assert close(kitchen.cup.k, math.log(10.0 / 7.0) / 5.0, 1e-5)

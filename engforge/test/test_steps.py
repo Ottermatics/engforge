@@ -1,4 +1,4 @@
-"""I1: the step point. Step code (`@Solver.procedure(mode="each")`) and a problem's children run
+"""The step point. Step code (`@Solver.procedure(mode="each")`) and a problem's children run
 where a step's state is settled and before anything is read: once per eval point, once per distinct
 x a solve evaluates and once more at its answer, once per output time of a transient; never in a
 settle pass, a rate evaluation or the refresh after a revert. A verb called on a problem builds a
@@ -22,19 +22,19 @@ class Square(System):
 
     x: float = field(default=1.0)
     y: float = field(default=0.0)
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(0.0, "min", combos="fit")
-    xv.add_var_constraint(10.0, "max", combos="fit")
-    eq = Solver.con_eq("y", 4.0, combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(0.0, "min", tag="fit")
+    xv.add_var_constraint(10.0, "max", tag="fit")
+    eq = Solver.con_eq("y", 4.0, tag="fit")
     RUNS = []
     KID = []
 
-    @Solver.procedure(mode="each", combos="fit")
+    @Solver.procedure(mode="each", tag="fit")
     def square(self):
         Square.RUNS.append(self.x)
         self.y = self.x**2
 
-    @Solver.procedure(mode="each", combos="kid")
+    @Solver.procedure(mode="each", tag="kid")
     def kid(self):
         Square.KID.append(self.x)
 
@@ -72,14 +72,14 @@ class Asker(System):
     x: float = field(default=1.0)
     got: float = field(default=0.0)
 
-    @Solver.procedure(mode="each", combos="yield")
+    @Solver.procedure(mode="each", tag="yield")
     def ask(self):
-        res = yield self.eval(combos="none")
+        res = yield self.eval()
         self.got = float(len(res.dataframe)) + 10.0
 
-    @Solver.procedure(mode="each", combos="return")
+    @Solver.procedure(mode="each", tag="return")
     def hand(self):
-        return self.eval(combos="none")
+        return self.eval()
 
 
 @forge
@@ -89,16 +89,16 @@ class Watched(System):
     pot: Pot = Slot.define(Pot)
     x: float = field(default=0.0)
     SEEN = []
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(-5.0, "min", combos="fit")
-    xv.add_var_constraint(5.0, "max", combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(-5.0, "min", tag="fit")
+    xv.add_var_constraint(5.0, "max", tag="fit")
 
     def cost(sys, prob=None):
         Watched.SEEN.append(sys.pot.time)
         sys.pot.simulate(dt=0.1, duration=0.5, revert=False)()
         return (sys.x - 1.0) ** 2
 
-    best = Solver.objective(cost, combos="fit")
+    best = Solver.objective(cost, tag="fit")
 
 
 @forge
@@ -122,13 +122,13 @@ class Root2(System):
 
     x: float = field(default=-1.0)
     s: float = field(default=0.0)
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(0.0, "min", combos="fit")
-    xv.add_var_constraint(4.0, "max", combos="fit")
-    best = Solver.objective("miss", combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(0.0, "min", tag="fit")
+    xv.add_var_constraint(4.0, "max", tag="fit")
+    best = Solver.objective("miss", tag="fit")
     SEEN = []
 
-    @Solver.procedure(mode="each", combos="fit")
+    @Solver.procedure(mode="each", tag="fit")
     def root(self):
         Root2.SEEN.append(self.x)
         self.s = math.sqrt(self.x)
@@ -151,7 +151,7 @@ class Doubler(System):
     def dbl(self):
         self.y = 2.0 * self.q
 
-    @Solver.procedure(mode="each", combos="bump")
+    @Solver.procedure(mode="each", tag="bump")
     def bump(self):
         self.q = self.q + 10.0
 
@@ -176,7 +176,7 @@ class Rack(System):
     cell = Slot.define(Cell)
     NEW = []
 
-    @Solver.procedure(mode="each", combos="swap")
+    @Solver.procedure(mode="each", tag="swap")
     def swap(self):
         if self.time == 0.5 and not Rack.NEW:
             Rack.NEW.append(Cell(q=2.0))
@@ -190,7 +190,7 @@ class RackE(System):
     cell = Slot.define(Cell)
     NEW = []
 
-    @Solver.procedure(combos="preswap")
+    @Solver.procedure(tag="preswap")
     def swap(self):
         if self.time >= 0.5 and not RackE.NEW:
             RackE.NEW.append(Cell(q=2.0))
@@ -204,7 +204,7 @@ class RackCopy(System):
     cell = Slot.define(Cell)
     NEW = []
 
-    @Solver.procedure(mode="each", combos="copy")
+    @Solver.procedure(mode="each", tag="copy")
     def copy(self):
         if self.time == 0.5 and not RackCopy.NEW:
             RackCopy.NEW.append(Cell(q=self.cell.q, h=self.cell.h))
@@ -213,15 +213,15 @@ class RackCopy(System):
 
 @forge
 class Counted(System):
-    """y = x**2 by a pre procedure, which counts its runs; y = 4 at x = 2 (combos fit)"""
+    """y = x**2 by a pre procedure, which counts its runs; y = 4 at x = 2 (tagged fit)"""
 
     x: float = field(default=1.0)
     y: float = field(default=0.0)
     q: float = field(default=0.0)
-    xv = Solver.declare_var("x", combos="fit")
-    xv.add_var_constraint(0.0, "min", combos="fit")
-    xv.add_var_constraint(10.0, "max", combos="fit")
-    eq = Solver.con_eq("y", 4.0, combos="fit")
+    xv = Solver.declare_var("x", tag="fit")
+    xv.add_var_constraint(0.0, "min", tag="fit")
+    xv.add_var_constraint(10.0, "max", tag="fit")
+    eq = Solver.con_eq("y", 4.0, tag="fit")
     RUNS = []
 
     @Solver.procedure
@@ -232,19 +232,19 @@ class Counted(System):
 
 @forge
 class Booking(System):
-    """step code writes w; a pre procedure (combos side) runs a problem of its own"""
+    """step code writes w; a pre procedure (tagged side) runs a problem of its own"""
 
     w: float = field(default=0.0)
     x: float = field(default=0.0)
-    xv = Solver.declare_var("x", combos="side")
-    xv.add_var_constraint(-5.0, "min", combos="side")
-    xv.add_var_constraint(5.0, "max", combos="side")
+    xv = Solver.declare_var("x", tag="side")
+    xv.add_var_constraint(-5.0, "min", tag="side")
+    xv.add_var_constraint(5.0, "max", tag="side")
 
-    @Solver.procedure(combos="side")
+    @Solver.procedure(tag="side")
     def side(self):
-        self.eval(combos="none")()
+        self.eval()()
 
-    @Solver.procedure(mode="each", combos="side")
+    @Solver.procedure(mode="each", tag="side")
     def mark(self):
         self.w = self.x + 1.0
 
@@ -256,7 +256,7 @@ class TestStepCode(unittest.TestCase):
 
     def test_a_solve_runs_its_step_code_once_per_candidate_and_at_the_answer(self):
         s = Square()
-        out = s.solve(combos="fit")()["output"][0]
+        out = s.solve(tags="fit")()["output"][0]
         self.assertTrue(out["success"])
         self.assertAlmostEqual(s.x, 2.0, places=6)
         runs = Square.RUNS
@@ -264,7 +264,7 @@ class TestStepCode(unittest.TestCase):
         self.assertEqual(runs[-1], s.x)
 
     def test_an_eval_runs_it_once_per_point(self):
-        df = Square().eval(x=[1.0, 3.0], combos="fit")().dataframe
+        df = Square().eval(x=[1.0, 3.0], tags="fit")().dataframe
         self.assertEqual(Square.RUNS, [1.0, 3.0])
         self.assertEqual(df["y"].tolist(), [1.0, 9.0])
 
@@ -298,8 +298,8 @@ class TestChildren(unittest.TestCase):
 
     def test_a_verb_on_an_open_problem_attaches_a_child_it_runs_at_each_step(self):
         s = Square()
-        with s.solve(combos="fit") as pb:
-            child = pb.eval(combos="kid")
+        with s.solve(tags="fit") as pb:
+            child = pb.eval(tags="kid")
         self.assertAlmostEqual(s.x, 2.0, places=6)
         self.assertEqual(len(Square.KID), len(Square.RUNS))  # with every step, the answer too
         self.assertEqual(Square.KID[-1], s.x)
@@ -311,9 +311,9 @@ class TestChildren(unittest.TestCase):
         # `with pb.solve(...) as fit: fit.simulate(...)` (control_gains): the child's block runs
         # nothing; it lays out what the child runs at each of its own steps
         s = Square()
-        with s.eval(x=[1.0, 3.0], combos="none") as pb:
-            with pb.solve(combos="fit") as fit:
-                fit.eval(combos="kid")
+        with s.eval(x=[1.0, 3.0]) as pb:
+            with pb.solve(tags="fit") as fit:
+                fit.eval(tags="kid")
             self.assertEqual((Square.RUNS, Square.KID), ([], []))  # declared, not run
         self.assertTrue(Square.RUNS)  # the child solve ran at both points of the eval
         self.assertEqual(len(Square.KID), len(Square.RUNS))  # its child at each of its steps
@@ -321,41 +321,41 @@ class TestChildren(unittest.TestCase):
 
     def test_a_yielded_problem_sends_its_result_back(self):
         a = Asker()
-        a.eval(combos="yield", revert=False)()
+        a.eval(tags="yield", revert=False)()
         self.assertEqual(a.got, 11.0)
 
     def test_a_returned_problem_is_run_by_the_problem(self):
         a = Asker()
-        res = a.eval(combos="return")()
+        res = a.eval(tags="return")()
         kids = res.cases[0].children
         self.assertEqual([k.name for k in kids], ["hand"])
 
 
 class TestStartRead(unittest.TestCase):
     def test_the_start_is_read_through_the_evaluation(self):
-        # until I1 the start was read outside the candidates: a kept transient in the objective
-        # moved the time every candidate then started from
+        # (read outside a candidate, a kept transient in the objective would move the time every
+        # candidate starts from)
         Watched.SEEN.clear()
         w = Watched()
-        out = w.solve(combos="fit")()["output"][0]
+        out = w.solve(tags="fit")()["output"][0]
         self.assertTrue(out["success"])
         self.assertAlmostEqual(w.x, 1.0, places=5)
         self.assertEqual(set(Watched.SEEN), {0.0})
 
 
-class TestStepReview(unittest.TestCase):
-    """found in the review of I1 and I2"""
+class TestWhatAStepReads(unittest.TestCase):
+    """the start, the bounds, a write at a step and a component put in at one"""
 
     def test_a_solve_with_no_unknown_has_the_step_of_an_eval_point(self):
         NoVar.RUNS.clear()
         nv = NoVar()
-        with nv.solve() as pb:
+        with nv.solve(vars="") as pb:
             kid = pb.eval(name="kid")
         self.assertEqual(len(NoVar.RUNS), 2)  # its own step, and the step of its child's point
         self.assertIsNotNone(kid.result)
         self.assertEqual(nv.out, 3.0)
         finals = []
-        with NoVar().solve() as proc:
+        with NoVar().solve(vars="") as proc:
             while proc.next():
                 finals.append(proc.final)
         self.assertEqual(finals, [True])
@@ -363,7 +363,7 @@ class TestStepReview(unittest.TestCase):
     def test_the_start_is_read_within_the_bounds(self):
         Root2.SEEN.clear()
         r = Root2()
-        out = r.solve(combos="fit")()["output"][0]
+        out = r.solve(tags="fit")()["output"][0]
         self.assertTrue(out["success"])
         self.assertEqual(out["Xstart"], {"x": 0.0})  # the start the solve read
         self.assertAlmostEqual(r.x, 2.25, places=5)
@@ -371,32 +371,32 @@ class TestStepReview(unittest.TestCase):
 
     def test_a_write_at_a_step_reaches_the_pre_procedures(self):
         d = Doubler()
-        df = d.eval(q=[1.0, 2.0], combos="bump")().dataframe
+        df = d.eval(q=[1.0, 2.0], tags="bump")().dataframe
         self.assertEqual(list(zip(df["q"], df["y"], df["z"])), [(11.0, 22.0, 11.0), (12.0, 24.0, 12.0)])
 
     def test_a_component_put_in_a_slot_at_an_output_time_is_marched(self):
         Rack.NEW.clear()
         rk = Rack(cell=Cell())
-        rk.simulate(dt=0.25, duration=1.0, revert=False, combos="swap")()
+        rk.simulate(dt=0.25, duration=1.0, revert=False, tags="swap")()
         (new,) = Rack.NEW
         self.assertIs(rk.cell, new)
         self.assertAlmostEqual(new.h, 2.0 * (1 - math.exp(-0.5)), places=5)
 
 
-class TestStepReviewOfI3(unittest.TestCase):
-    """found in the verification round of I3"""
+class TestWhatAStepSettles(unittest.TestCase):
+    """the passes around a step's children and its loop body"""
 
     def test_a_pre_procedure_does_not_change_what_a_march_holds(self):
         RackE.NEW.clear()
         with self.assertRaises(IllegalArgument) as said:
-            RackE(cell=Cell()).simulate(dt=0.25, duration=1.5, revert=False, combos="preswap")()
+            RackE(cell=Cell()).simulate(dt=0.25, duration=1.5, revert=False, tags="preswap")()
         self.assertIn("step code", str(said.exception))
         self.assertFalse(bool(graph.active))
 
     def test_the_loop_body_sees_the_step_settled(self):
         d = Doubler()
         seen = []
-        with d.eval(q=[1.0, 2.0], combos="bump") as proc:
+        with d.eval(q=[1.0, 2.0], tags="bump") as proc:
             while proc.next():
                 seen.append((d.q, d.y, d.z))
         self.assertEqual(seen, [(11.0, 22.0, 11.0), (12.0, 24.0, 12.0)])
@@ -404,11 +404,11 @@ class TestStepReviewOfI3(unittest.TestCase):
     def test_a_child_that_puts_back_what_it_wrote_costs_no_pass(self):
         # its own point runs the pre procedure as any child's does; nothing more for what it put back
         Counted.RUNS.clear()
-        with Counted().solve(combos="fit") as pb:
+        with Counted().solve(tags="fit") as pb:
             pb.eval(name="ev")
         plain = len(Counted.RUNS)
         Counted.RUNS.clear()
-        with Counted().solve(combos="fit") as pb:
+        with Counted().solve(tags="fit") as pb:
             pb.eval(q=2.0, name="ev")
         self.assertEqual(len(Counted.RUNS), plain)
 
@@ -416,14 +416,14 @@ class TestStepReviewOfI3(unittest.TestCase):
         # the copy has the cell's values: it is still another component, which the march integrates
         RackCopy.NEW.clear()
         rk = RackCopy(cell=Cell())
-        rk.simulate(dt=0.25, duration=1.0, revert=False, combos="copy")()
+        rk.simulate(dt=0.25, duration=1.0, revert=False, tags="copy")()
         (new,) = RackCopy.NEW
         self.assertIs(rk.cell, new)
         self.assertAlmostEqual(new.h, 1 - math.exp(-1.0), places=5)
 
     def test_the_pass_after_a_step_books_no_problem_twice(self):
         b = Booking()
-        res = b.solve(obj="(x - 1) ** 2", combos="side")()
+        res = b.solve(obj="(x - 1) ** 2", tags="side")()
         names = [r.name for r in res.cases[0].children]
         self.assertEqual(names.count(None), 1)  # the pre procedure's problem, of the answer's pass
 
@@ -434,7 +434,7 @@ class TestFreeProblem(unittest.TestCase):
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter("always")
             with s.eval() as pb:
-                s.eval(combos="kid")  # built on the system, never run
+                s.eval(tags="kid")  # built on the system, never run
             gc.collect()
         text = " ".join(str(w.message) for w in said)
         self.assertIn("was never run", text)
@@ -453,9 +453,9 @@ class Conditioned(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", combos="opt")
-    dv.add_var_constraint(-99.0, "min", combos="opt")
-    dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt")
+    dv.add_var_constraint(-99.0, "min", tag="opt")
+    dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -471,7 +471,7 @@ class TestChildConditions(unittest.TestCase):
     def test_a_reverting_childs_input_read_live_stops_the_run(self):
         m = Conditioned()
         with self.assertRaises(IllegalArgument) as caught:
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")  # eval reverts: c would be 1 again when q is read
         self.assertIn("revert=False", str(caught.exception))
         self.assertIn("sub.<value>", str(caught.exception))
@@ -479,13 +479,13 @@ class TestChildConditions(unittest.TestCase):
 
     def test_a_kept_childs_input_is_the_steps(self):
         m = Conditioned()
-        with m.solve(vars="d", obj="q", combos="opt") as pb:
+        with m.solve(vars="d", obj="q", tags="opt") as pb:
             pb.eval(c=3.0, name="sub", revert=False)
         self.assertAlmostEqual(m.d, 12.0, places=4)
 
     def test_a_childs_value_read_by_name_is_the_childs(self):
         m = Conditioned()
-        with m.solve(vars="d", obj="sub.q", combos="opt") as pb:
+        with m.solve(vars="d", obj="sub.q", tags="opt") as pb:
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 12.0, places=4)
 

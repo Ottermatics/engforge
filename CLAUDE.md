@@ -84,8 +84,10 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
   integrator of it (`min=` / `max=` its limits); the other verbs refuse one. An integrator's
   `add_var_constraint` limits its state in a march (`drivers.integral_rate`).
 - Declarations: `Solver.declare_var`, `Solver.constraint_equality` / `con_eq`,
-  `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`, selected by `combos=` (tags and
-  names, `!x` leaves out). The options of each verb are in `engforge/problem/options.py`
+  `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`. What a problem has of them, and of
+  the signals, integrators, procedures and slots, is one rule (`engforge/selection.py`): what has no
+  tag (`tag=`) is always there, what has one where the call asks for it (`tags=`: tags, paths, kinds,
+  patterns with `*`, `!x` leaves out); an entry that names nothing is refused. The options of each verb are in `engforge/problem/options.py`
   (`VERB_OPTIONS`); no field or slot takes their names (`RESERVED`).
 - Expressions (`engforge/expressions.py`): an objective, an equation's side or `obj=` / `zeros=`
   may be an expression (`"RSS(p1, p2, cfg.y)"`): paths of the system (of the declaring object, in
@@ -108,7 +110,7 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
   stopped one is read where it stopped. Parsed
   with `ast` against a fixed grammar, never run; arithmetic is numpy's. Functions and the
   strategies that combine declarations (WSUM, SS) are registered (`function`, `strategy`).
-- `@Solver.procedure(combos=None, mode="pre"|"post"|"both"|"each")`: a method the problem runs
+- `@Solver.procedure(tag=None, mode="pre"|"post"|"both"|"each")`: a method the problem runs
   with the pre signals on every evaluation, or with the post signals at the answer and before every
   row (a transient's at its output times), or (`each`: step code) once per step of the problem
   (each eval point, each x a solve evaluates and its answer, each output time). The pre signals and
@@ -168,13 +170,13 @@ All component attributes and saved system properties are recorded in every row.
 
 ## Engineering Domain Libraries — NOT IN THIS REPO
 
-`engforge/eng/*` was **removed** in the 1.0 split. Core engforge is the
+There is no `engforge/eng/*`. Core engforge is the
 problem-response engine (declarations, solver, dynamics, results) and carries no
 domain physics and no heavy domain dependencies.
 
 The domains live in sibling repos, each depending on engforge:
 
-| Domain | Package | What moved there |
+| Domain | Package | What it holds |
 |---|---|---|
 | Fluids / thermo | `engforge-thermo` | `FluidMaterial`, CoolProp materials, compressor/turbine/HX/pump, pipe networks |
 | Structures | `engforge-structures` | beam/FEA (PyNite), section + geometric properties, solid materials |
@@ -286,7 +288,7 @@ The project uses a comprehensive CI/CD pipeline that can be validated locally:
 Core deps are deliberately minimal (attrs, numpy, scipy, pandas,
 networkx, greenlet, randomname, termcolor). greenlet runs the points of a problem
 stepped in its block (`while pb.next():`) so it can pause at each step. There is **no auto-installation** and no
-`engforge.datastores` — storage sinks moved to `engforge-data`.
+`engforge.datastores`: storage sinks are `engforge-data`'s.
 
 **Extras in this repo:**
 - **`[docs]`**: sphinx toolchain

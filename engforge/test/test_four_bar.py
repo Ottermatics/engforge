@@ -9,39 +9,39 @@ class FourBar(System):
     r1: float = 0.02
     gamma_zero: float = 10 * 3.1415 / 180  # radians
     gamma: float = 0
-    r1_slv = Solver.declare_var("r1", combos="indep,r1")
-    r1_slv.add_var_constraint(0.0, kind="min", combos="lim")
-    r1_slv.add_var_constraint(0.05, kind="max", combos="lim")
+    r1_slv = Solver.declare_var("r1", tag="indep,r1")
+    r1_slv.add_var_constraint(0.0, kind="min", tag="lim")
+    r1_slv.add_var_constraint(0.05, kind="max", tag="lim")
 
-    gz_slv = Solver.declare_var("gamma_zero", combos="indep,zero")
-    gz_slv.add_var_constraint(0.0, kind="min", combos="lim")
-    gz_slv.add_var_constraint(15 * 3.1415 / 180, kind="max", combos="lim")
+    gz_slv = Solver.declare_var("gamma_zero", tag="indep,zero")
+    gz_slv.add_var_constraint(0.0, kind="min", tag="lim")
+    gz_slv.add_var_constraint(15 * 3.1415 / 180, kind="max", tag="lim")
 
-    gam_slv = Solver.declare_var("gamma", combos="indep,gamma")
-    gam_slv.add_var_constraint(0.0, kind="min", combos="lim")
-    gam_sig = Signal.define("gamma", "gamma_zero", combos="gam_sig")
+    gam_slv = Solver.declare_var("gamma", tag="indep,gamma")
+    gam_slv.add_var_constraint(0.0, kind="min", tag="lim")
+    gam_sig = Signal.define("gamma", "gamma_zero", tag="gam_sig")
 
     # arm
     theta: float = 0  # radians
     ra: float = 0.03
-    theta_slv = Solver.declare_var("theta", combos="indep,theta")
-    theta_slv.add_var_constraint(0.0, kind="min", combos="lim")
-    theta_slv.add_var_constraint(3.14159, kind="max", combos="lim")
+    theta_slv = Solver.declare_var("theta", tag="indep,theta")
+    theta_slv.add_var_constraint(0.0, kind="min", tag="lim")
+    theta_slv.add_var_constraint(3.14159, kind="max", tag="lim")
 
     # r2
     x2: float = 0.05
     h2: float = 0.0
-    x2_slv = Solver.declare_var("x2", combos="indep,x2")
-    x2_slv.add_var_constraint(0.025, kind="min", combos="lim")
-    x2_slv.add_var_constraint(0.05, kind="max", combos="lim")
+    x2_slv = Solver.declare_var("x2", tag="indep,x2")
+    x2_slv.add_var_constraint(0.025, kind="min", tag="lim")
+    x2_slv.add_var_constraint(0.05, kind="max", tag="lim")
 
-    h2_slv = Solver.declare_var("h2", combos="indep,h2")
-    h2_slv.add_var_constraint(-0.01, kind="min", combos="lim")
-    h2_slv.add_var_constraint(0.01, kind="max", combos="lim")
+    h2_slv = Solver.declare_var("h2", tag="indep,h2")
+    h2_slv.add_var_constraint(-0.01, kind="min", tag="lim")
+    h2_slv.add_var_constraint(0.01, kind="max", tag="lim")
 
-    len_slv = Solver.con_eq("l3_zero", "l3_gamma", combos="goal,leneq")
-    goal_slv = Solver.objective("gamma_goal", kind="max", combos="goal,gamma")
-    l3_max = Solver.objective("l3_zero", kind="max", combos="goal,l3max")
+    len_slv = Solver.con_eq("l3_zero", "l3_gamma", tag="goal,leneq")
+    goal_slv = Solver.objective("gamma_goal", kind="max", tag="goal,gamma")
+    l3_max = Solver.objective("l3_zero", kind="max", tag="goal,l3max")
 
     @system_property
     def gamma_goal(self) -> float:
@@ -85,6 +85,6 @@ if __name__ == "__main__":
     import numpy as np
 
     fb = FourBar()
-    df = fb.solve(combos="*")().dataframe
+    df = fb.solve(tags="*")().dataframe
 
-    fb.solve(combos="goal,gamma,theta,lim", theta=np.linspace(0, 3.14159))()
+    fb.solve(tags="goal,gamma,theta,lim", theta=np.linspace(0, 3.14159))()

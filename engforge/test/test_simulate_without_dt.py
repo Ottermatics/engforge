@@ -49,9 +49,9 @@ class Servo(System):
     J: float = field(default=0.0)
     kp: float = field(default=1.0)
     rho: float = field(default=0.1)
-    tune = Solver.declare_var("kp", combos="tune")
-    tune.add_var_constraint(0.0, "min", combos="tune")
-    tune.add_var_constraint(10.0, "max", combos="tune")
+    tune = Solver.declare_var("kp", tag="tune")
+    tune.add_var_constraint(0.0, "min", tag="tune")
+    tune.add_var_constraint(10.0, "max", tag="tune")
     plant = Time.integrate("x", "dx")
     cost = Time.integrate("J", "dJ")
 
@@ -161,11 +161,11 @@ class TestASearchOverSimulatesWithoutDt(unittest.TestCase):
 
 @forge
 class Watched(Tank):
-    """its step code (selected by combos="watch") reads the state at each output time"""
+    """its step code (selected by tags="watch") reads the state at each output time"""
 
     seen: float = field(default=0.0)
 
-    @Solver.procedure(mode="each", combos="watch")
+    @Solver.procedure(mode="each", tag="watch")
     def watch(self):
         self.seen = self.h
 
@@ -256,7 +256,7 @@ class TestDtWhereCodeRunsAtEachOutputTime(unittest.TestCase):
         return text
 
     def test_step_code_a_laid_out_child_or_a_loop_body_needs_dt(self):
-        self.assertIn("step code", self.refused(lambda: Watched().simulate(duration=1.0, combos="watch")()))
+        self.assertIn("step code", self.refused(lambda: Watched().simulate(duration=1.0, tags="watch")()))
 
         def laid():
             t = Tank()
@@ -282,7 +282,7 @@ class TestDtWhereCodeRunsAtEachOutputTime(unittest.TestCase):
 
     def test_given_dt_they_run_at_that_spacing(self):
         w = Watched()
-        rows = w.simulate(duration=1.0, dt=0.25, combos="watch")().dataframe
+        rows = w.simulate(duration=1.0, dt=0.25, tags="watch")().dataframe
         self.assertEqual(rows["time"].tolist(), [0.0, 0.25, 0.5, 0.75, 1.0])
         np.testing.assert_array_equal(rows["seen"].to_numpy(), rows["h"].to_numpy())
         t = Tank()

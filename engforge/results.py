@@ -7,7 +7,6 @@ case (`Case.record`). A `Result` is a Mapping, so ``result["output"][i]`` and
 DataFrame, on the Result of the outermost run."""
 
 import collections
-import re
 import uuid
 import warnings
 from collections.abc import Mapping
@@ -16,6 +15,7 @@ import numpy as np
 import pandas
 
 from engforge.env_var import EnvVariable
+from engforge.selection import matcher
 
 
 class Case:
@@ -386,14 +386,6 @@ class Refused(Exception):
         self.why, self.loop, self.steps, self.column = why, loop, steps, column
 
 
-def _matcher(label):
-    """whether a label is `label`, or matches it where it has a ``*`` (any part of a label)"""
-    if "*" not in label:
-        return lambda name: name == label
-    rx = re.compile("^" + ".*".join(re.escape(p) for p in label.split("*")) + "$", re.S)
-    return lambda name: bool(name) and rx.match(name) is not None
-
-
 def _resolve(spec, last):
     """the steps ``spec`` names of a loop whose last step is `last` (negative ones counted from the
     end, ranges with both ends in): a set, or None for every one"""
@@ -518,7 +510,7 @@ class Record:
         default: a key naming one of them replaces its default and those of the loops inside it. A loop
         below them whose selected runs span several of its steps, not named in `keys`, is refused, as
         are runs that were left or failed, or ran inside a loop run that was"""
-        matches = _matcher(label)
+        matches = matcher(label)
         named = {k: v for k, v in keys.items() if k not in ("case", "nth")}
         j = next((i for i, (_, name, _) in enumerate(chain) if name in named), len(chain))
         fixed = chain[:j]
@@ -610,7 +602,7 @@ class Record:
             if values is None:
                 head, _, rest = column.partition(".")
                 below = ""
-                if rest and any(_matcher(head)(x.label) for x in self.blocks.values()):
+                if rest and any(matcher(head)(x.label) for x in self.blocks.values()):
                     below = (
                         f"; {head} labels runs of its own, in the record by their label wherever they ran: "
                         f"{column} (a key names the loop they ran in where it ran several steps: "
@@ -649,7 +641,7 @@ class Record:
             )
         if chain and not named:  # (the steps of the reading problem where it ran)
             k, (run, name, _) = len(chain) - 1, chain[-1]
-            matches = _matcher(label)
+            matches = matcher(label)
             steps = sorted({b.loops[k][2] for b in self.blocks.values()
                             if matches(b.label) and len(b.loops) > k and b.loops[k][0] == run
                             and b.loops[k][2] is not None})

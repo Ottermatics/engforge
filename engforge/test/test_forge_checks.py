@@ -12,7 +12,7 @@ from engforge.properties import system_property
 
 class TestUnderscoreFields(unittest.TestCase):
     def test_an_attrs_field_named_with_an_underscore_is_refused(self):
-        # forge drops fields named _x; the value left on the class was the attrs field marker
+        # (forge drops a field named _x: its value on the class would be the attrs field marker)
         with self.assertRaises(TypeError) as ctx:
 
             @forge

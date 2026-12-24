@@ -59,7 +59,7 @@ class Reads:
 class TestCompiledPass(unittest.TestCase):
     def test_a_pass_reads_no_signal_table(self):
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
-        with Scope(s, {"combos": "design"}, root=True) as pb:
+        with Scope(s, {"tags": "design"}, root=True) as pb:
             with Reads() as reads:
                 settle.apply_pre_signals(pb)
         self.assertEqual(reads.n, 0)
@@ -67,28 +67,28 @@ class TestCompiledPass(unittest.TestCase):
     def test_a_pass_reads_no_signal_table_at_any_log_level(self):
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
         with mock.patch.object(Scope, "log_level", 1):  # (the run logs each signal)
-            with Scope(s, {"combos": "design"}, root=True) as pb:
+            with Scope(s, {"tags": "design"}, root=True) as pb:
                 with Reads() as reads:
                     settle.apply_pre_signals(pb)
         self.assertEqual(reads.n, 0)
 
     def test_a_pass_writes_what_the_loop_writes(self):
-        for make, combos, change in (
+        for make, tags, change in (
             (lambda: dod.spool(theta=1.0, A_t=0.3, S_t=1.0), "design", ("A_t", 0.25)),
             (network, "balance", ("dP", 7.5)),
         ):
             after = []
             for mapped in (False, True):  # (a mapped pass runs the loop)
                 system = make()
-                with Scope(system, {"combos": combos}, root=True) as pb:
+                with Scope(system, {"tags": tags}, root=True) as pb:
                     setattr(system, *change)
                     with mapping() if mapped else contextlib.nullcontext():
                         settle.apply_pre_signals(pb)
                     after.append(fields(system))
-            self.assertEqual(after[0], after[1], combos)  # bit for bit
+            self.assertEqual(after[0], after[1], tags)  # bit for bit
 
     def test_a_solve_is_the_same_through_the_loop(self):
-        for make, combos, answer in (
+        for make, tags, answer in (
             (lambda: dod.spool(theta=1.0, A_t=0.3, S_t=1.0), "design", lambda s: (s.A_t, s.S_t)),
             (network, "balance", lambda m: (m.dP,)),
         ):
@@ -96,14 +96,14 @@ class TestCompiledPass(unittest.TestCase):
             for mapped in (False, True):
                 system = make()
                 with mapping() if mapped else contextlib.nullcontext():
-                    res = system.solve(combos=combos)()
+                    res = system.solve(tags=tags)()
                 out.append((answer(system), res["output"][0]["ans"].nfev))
-            self.assertEqual(out[0], out[1], combos)  # bit for bit
+            self.assertEqual(out[0], out[1], tags)  # bit for bit
 
     def test_a_mapped_pass_reads_no_signal_table_either(self):
         the_tally.clear()
         s = dod.spool(theta=1.0, A_t=0.3, S_t=1.0)
-        with Scope(s, {"combos": "design"}, root=True) as pb:
+        with Scope(s, {"tags": "design"}, root=True) as pb:
             with mapping() as tally:
                 with Reads() as reads:
                     settle.apply_pre_signals(pb)

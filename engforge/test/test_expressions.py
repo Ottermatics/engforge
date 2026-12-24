@@ -37,9 +37,9 @@ class Parts(System):
     x: float = field(default=0.0)
     c: float = field(default=1.0)
     cfg: Cfg = Slot.define(Cfg)
-    xv = Solver.declare_var("x", combos="rss,sum")
-    rss = Solver.objective("RSS(p1, p2, p3 + p4, cfg.y)", combos="rss")
-    total = Solver.con_eq("SUM(p1, p2)", "c", combos="sum")
+    xv = Solver.declare_var("x", tag="rss,sum")
+    rss = Solver.objective("RSS(p1, p2, p3 + p4, cfg.y)", tag="rss")
+    total = Solver.con_eq("SUM(p1, p2)", "c", tag="sum")
 
     @system_property
     def p1(self) -> float:
@@ -79,9 +79,9 @@ class Lag(System):
     J: float = field(default=0.0)
     kp: float = field(default=1.0)
     rho: float = field(default=0.1)
-    kv = Solver.declare_var("kp", combos="tune")
-    kv.add_var_constraint(0.0, "min", combos="tune")
-    kv.add_var_constraint(10.0, "max", combos="tune")
+    kv = Solver.declare_var("kp", tag="tune")
+    kv.add_var_constraint(0.0, "min", tag="tune")
+    kv.add_var_constraint(10.0, "max", tag="tune")
     plant = Time.integrate("x", "dx")
     cost = Time.integrate("J", "dJ")
 
@@ -101,7 +101,7 @@ class Lag(System):
     def quality(self) -> float:
         return self.spot.w * self.J
 
-    @Solver.procedure(mode="each", combos="embedded")
+    @Solver.procedure(mode="each", tag="embedded")
     def runs(self):
         return [self.simulate(spot=s, duration=1.0, dt=0.1) for s in SPOTS]
 
@@ -125,11 +125,11 @@ class Builder(System):
     """its step code runs a Lag it does not hold, at the gain k"""
 
     k: float = field(default=1.0)
-    kv = Solver.declare_var("k", combos="b")
-    kv.add_var_constraint(0.0, "min", combos="b")
-    kv.add_var_constraint(10.0, "max", combos="b")
+    kv = Solver.declare_var("k", tag="b")
+    kv.add_var_constraint(0.0, "min", tag="b")
+    kv.add_var_constraint(10.0, "max", tag="b")
 
-    @Solver.procedure(mode="each", combos="b")
+    @Solver.procedure(mode="each", tag="b")
     def runs(self):
         return Lag(spot=Spot(), kp=self.k).simulate(duration=1.0, dt=0.1)
 
@@ -138,7 +138,7 @@ class Builder(System):
 class Inner(System):
     y: float = field(default=2.0)
 
-    @Solver.procedure(mode="each", combos="kids")
+    @Solver.procedure(mode="each", tag="kids")
     def runs(self):
         return self.eval()
 
@@ -149,9 +149,9 @@ class Outer(System):
 
     inner: Inner = Slot.define(Inner)
     x: float = field(default=0.0)
-    xv = Solver.declare_var("x", combos="kids")
-    xv.add_var_constraint(-5.0, "min", combos="kids")
-    xv.add_var_constraint(5.0, "max", combos="kids")
+    xv = Solver.declare_var("x", tag="kids")
+    xv.add_var_constraint(-5.0, "min", tag="kids")
+    xv.add_var_constraint(5.0, "max", tag="kids")
 
 
 def spots():
@@ -224,13 +224,13 @@ class TestPathsOfTheSystem(unittest.TestCase):
 
     def test_the_declared_expression_is_the_one_at_the_call(self):
         declared, called = Parts(cfg=Cfg()), Parts(cfg=Cfg())
-        declared.solve(combos="rss")()
+        declared.solve(tags="rss")()
         called.solve(vars="x", obj="RSS(p1, p2, p3 + p4, cfg.y)")()
         self.assertEqual(declared.x, called.x)
 
     def test_an_equation_between_expressions(self):
         s = Parts(cfg=Cfg())
-        out = s.solve(combos="sum")()["output"][0]
+        out = s.solve(tags="sum")()["output"][0]
         self.assertTrue(out["success"])
         self.assertAlmostEqual(s.x, 2.0, places=6)
 
@@ -301,7 +301,7 @@ class TestChildValues(unittest.TestCase):
         SPOTS[:] = spots()
         try:
             embedded = Lag(spot=Spot())
-            embedded.solve(vars="kp", obj="SUM(runs.quality[-1])", combos="embedded")()
+            embedded.solve(vars="kp", obj="SUM(runs.quality[-1])", tags="embedded")()
         finally:
             SPOTS.clear()
         self.assertEqual(embedded.kp, laid_out.kp)
@@ -377,8 +377,8 @@ def trace(cases, times, name="r"):
     )
 
 
-class TestReviewOfI3(unittest.TestCase):
-    """found in the verification round of I3"""
+class TestWhatAChildsValuesAre(unittest.TestCase):
+    """which rows and times an expression over children reads, and what it refuses"""
 
     def test_a_row_function_does_not_bridge_a_gap_a_mask_makes(self):
         # y = 1 on t = 0 .. 4: the mask keeps [0, 1] and [3, 4]; the integral over them is 2, and
@@ -457,7 +457,7 @@ class TestReviewOfI3(unittest.TestCase):
                 parse("SHIFTED(p, nope=1)").evaluate({"p": 3.0}.get)
         finally:
             del FUNCTIONS["SHIFTED"]
-        with self.assertRaises(ExpressionError):  # removed: no longer read
+        with self.assertRaises(ExpressionError):  # (taken out of the registry)
             parse("SHIFTED(p)")
 
     def test_what_parse_refuses_it_refuses_as_an_expression_error(self):
@@ -479,7 +479,7 @@ class TestReviewOfI3(unittest.TestCase):
 
     def test_the_problems_step_code_runs_on_a_system_it_does_not_hold(self):
         b = Builder()
-        out = b.solve(obj="SUM(runs.quality[-1])", combos="b")()["output"][0]
+        out = b.solve(obj="SUM(runs.quality[-1])", tags="b")()["output"][0]
         self.assertTrue(out["success"])
         held = Lag(spot=Spot())  # the same problem, its Lag held and laid out
         with held.solve(vars="kp", obj="SUM(sim.quality[-1])") as pb:
@@ -489,13 +489,13 @@ class TestReviewOfI3(unittest.TestCase):
     def test_a_component_s_step_code_names_its_problems_by_its_path(self):
         o = Outer(inner=Inner())
         expr = "SUM(inner.runs.y) + (x - 1) ** 2"
-        out = o.solve(obj=expr, combos="kids")()["output"][0]
+        out = o.solve(obj=expr, tags="kids")()["output"][0]
         self.assertTrue(out["success"])
         self.assertAlmostEqual(o.x, 1.0, places=5)
         self.assertAlmostEqual(out["Yobj"][expr], 2.0 + (o.x - 1.0) ** 2, places=12)
 
     def test_the_xdsm_draws_what_an_expression_reads(self):
-        doc = Parts(cfg=Cfg()).xdsm(combos="rss")
+        doc = Parts(cfg=Cfg()).xdsm(tags="rss")
         froms = {e["from"] for e in doc["edges"] if e["to"] == "opt"}
         self.assertIn("c_cfg", froms)
 

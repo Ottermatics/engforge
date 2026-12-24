@@ -26,10 +26,10 @@ class M7(System):
     g: float = field(default=0.0)
     c: float = field(default=1.0)
 
-    va = Solver.declare_var("a", combos="opt"); va.add_var_constraint(-99.0, "min", combos="opt"); va.add_var_constraint(99.0, "max", combos="opt")
-    vb = Solver.declare_var("b", combos="opt"); vb.add_var_constraint(-99.0, "min", combos="opt"); vb.add_var_constraint(99.0, "max", combos="opt")
-    vd = Solver.declare_var("d", combos="opt"); vd.add_var_constraint(-99.0, "min", combos="opt"); vd.add_var_constraint(99.0, "max", combos="opt")
-    vg = Solver.declare_var("g", combos="opt"); vg.add_var_constraint(-99.0, "min", combos="opt"); vg.add_var_constraint(99.0, "max", combos="opt")
+    va = Solver.declare_var("a", tag="opt"); va.add_var_constraint(-99.0, "min", tag="opt"); va.add_var_constraint(99.0, "max", tag="opt")
+    vb = Solver.declare_var("b", tag="opt"); vb.add_var_constraint(-99.0, "min", tag="opt"); vb.add_var_constraint(99.0, "max", tag="opt")
+    vd = Solver.declare_var("d", tag="opt"); vd.add_var_constraint(-99.0, "min", tag="opt"); vd.add_var_constraint(99.0, "max", tag="opt")
+    vg = Solver.declare_var("g", tag="opt"); vg.add_var_constraint(-99.0, "min", tag="opt"); vg.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -43,7 +43,7 @@ class Unfollowed(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -53,14 +53,14 @@ class Unfollowed(System):
 
 @forge
 class Declared(System):
-    """q is a declared objective and r a declared equation: a problem that selects them by combos
+    """q is a declared objective and r a declared equation: a problem that selects them by tags
     reads c through them, as one naming them at the call (obj=, zeros=) would"""
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", combos="opt,eq"); dv.add_var_constraint(-99.0, "min", combos="opt,eq"); dv.add_var_constraint(99.0, "max", combos="opt,eq")
-    best = Solver.objective("q", combos="opt")
-    zero = Solver.con_eq("r", 0.0, combos="eq")
+    dv = Solver.declare_var("d", tag="opt,eq"); dv.add_var_constraint(-99.0, "min", tag="opt,eq"); dv.add_var_constraint(99.0, "max", tag="opt,eq")
+    best = Solver.objective("q", tag="opt")
+    zero = Solver.con_eq("r", 0.0, tag="eq")
 
     @system_property
     def q(self) -> float:
@@ -96,9 +96,9 @@ class TestGrandchildCondition(unittest.TestCase):
         """outer solve(a); per condition a middle solve(d,g) whose grandchild eval sets c"""
         m = M7()
         mids = []
-        with m.solve(vars="a", obj="SUM(mid.q)", combos="opt") as outer:
+        with m.solve(vars="a", obj="SUM(mid.q)", tags="opt") as outer:
             for ci in conds:
-                with outer.solve(name="mid", vars="d,g", obj="q", combos="opt") as mid:
+                with outer.solve(name="mid", vars="d,g", obj="q", tags="opt") as mid:
                     mid.eval(c=ci, name="sub", **sub)
                 mids.append(mid)
         return m, mids
@@ -124,20 +124,20 @@ class TestGrandchildCondition(unittest.TestCase):
     def test_a_direct_condition_on_the_mid_is_its_own(self):
         m = M7()
         mids = []
-        with m.solve(vars="a", obj="SUM(mid.q)", combos="opt") as outer:
+        with m.solve(vars="a", obj="SUM(mid.q)", tags="opt") as outer:
             for ci in CONDS:
-                mids.append(outer.solve(c=ci, name="mid", vars="d,g", obj="q", combos="opt"))
+                mids.append(outer.solve(c=ci, name="mid", vars="d,g", obj="q", tags="opt"))
         self.assertEqual(recorded_cs(mids), [1.0, 5.0])
         self.assertAlmostEqual(m.a, 3.0, places=3)
 
 
 class TestDeclaredReads(unittest.TestCase):
-    """the objective and equations a problem selects by combos read live as named ones do"""
+    """the objective and equations a problem selects by tags read live as named ones do"""
 
     def test_a_declared_objective_reading_a_reverting_childs_input_stops_the_run(self):
         m = Declared()
         with self.assertRaises(IllegalArgument) as caught:
-            with m.solve(combos="opt") as pb:
+            with m.solve(tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")
         message = str(caught.exception)
         self.assertIn("'sub'", message)
@@ -147,20 +147,20 @@ class TestDeclaredReads(unittest.TestCase):
     def test_a_declared_equation_reading_a_reverting_childs_input_stops_the_run(self):
         m = Declared()
         with self.assertRaises(IllegalArgument):
-            with m.solve(combos="eq") as pb:
+            with m.solve(tags="eq") as pb:
                 pb.eval(c=3.0, name="sub")
         self.assertFalse(bool(graph.active))
 
     def test_a_kept_childs_input_reaches_the_declared_objective(self):
         m = Declared()
-        with m.solve(combos="opt") as pb:
+        with m.solve(tags="opt") as pb:
             pb.eval(c=3.0, name="sub", revert=False)
         self.assertAlmostEqual(m.d, 12.0, places=4)
 
 
 @forge
 class Dflt(System):
-    """an objective and a limit declared for every problem (no combos)"""
+    """an objective and a limit declared for every problem (no tags)"""
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
@@ -184,14 +184,14 @@ class TwoKids(System):
     d: float = field(default=0.0)
     c: float = field(default=1.0)
     e: float = field(default=0.0)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
         me = self
         return (me.d - 4.0 * getattr(me, "c")) ** 2
 
-    @Solver.procedure(mode="each", combos="wr")
+    @Solver.procedure(mode="each", tag="wr")
     def wr(self):
         self.c = 10.0 * self.e
 
@@ -213,7 +213,7 @@ class Host(System):
     d: float = field(default=0.0)
     k1: Kb = Slot.define(Kb, default_ok=False)
     k2: Kb = Slot.define(Kb, default_ok=False)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -228,8 +228,8 @@ class Twice(System):
     d: float = field(default=0.0)
     g: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
-    gv = Solver.declare_var("g", combos="mid"); gv.add_var_constraint(-99.0, "min", combos="mid"); gv.add_var_constraint(99.0, "max", combos="mid")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    gv = Solver.declare_var("g", tag="mid"); gv.add_var_constraint(-99.0, "min", tag="mid"); gv.add_var_constraint(99.0, "max", tag="mid")
 
     @system_property
     def q(self) -> float:
@@ -248,7 +248,7 @@ class Branchy(System):
     d: float = field(default=0.0)
     c: float = field(default=1.0)
     use: float = field(default=0.0)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -263,7 +263,7 @@ class StatedReader(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property(reads=["d"])
     def q(self) -> float:
@@ -275,7 +275,7 @@ class StatedReader(System):
 class SetsItsOwn(Unfollowed):
     """step code writes c before the child runs: the child puts back the step's own value"""
 
-    @Solver.procedure(mode="each", combos="opt")
+    @Solver.procedure(mode="each", tag="opt")
     def own(self):
         self.c = 3.0
 
@@ -286,7 +286,7 @@ class Rewrites(Unfollowed):
 
     e: float = field(default=0.5)
 
-    @Solver.procedure(combos="opt")
+    @Solver.procedure(tag="opt")
     def setc(self):
         self.c = 1.0 + 0.0 * self.e
 
@@ -297,7 +297,7 @@ class Clamps(Unfollowed):
 
     e: float = field(default=0.5)
 
-    @Solver.procedure(combos="opt")
+    @Solver.procedure(tag="opt")
     def clamp(self):
         self.c = min(self.c, 10.0)
 
@@ -309,7 +309,7 @@ class Followed(System):
     d: float = field(default=0.0)
     c: float = field(default=1.0)
     e: float = field(default=0.5)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
@@ -328,18 +328,18 @@ class Aliased(Followed):
 class GivesAChild(Followed):
     """step code gives a reverting eval of c: a child of the step's case"""
 
-    @Solver.procedure(mode="each", combos="opt")
+    @Solver.procedure(mode="each", tag="opt")
     def given(self):
         return self.eval(c=3.0, name="given")
 
 
 @forge
 class AliasedInChild(Followed):
-    """c2 is c under another name only where its signal is selected: in the default problem (a
-    child's), not in one that selects "opt" """
+    """c2 is c under another name only in a problem that asks for its signal: a child's, not the one
+    around it"""
 
     c2: float = field(default=1.0)
-    alias = Signal.define("c2", "c", combos="sig")
+    alias = Signal.define("c2", "c", tag="sig")
 
 
 @forge
@@ -363,7 +363,7 @@ class SolvesC(System):
     c: float = field(default=1.0)
     c2: float = field(default=1.0)
     alias = Signal.define("c2", "c")
-    cv = Solver.declare_var("c", combos="opt"); cv.add_var_constraint(-99.0, "min", combos="opt"); cv.add_var_constraint(99.0, "max", combos="opt")
+    cv = Solver.declare_var("c", tag="opt"); cv.add_var_constraint(-99.0, "min", tag="opt"); cv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def q2(self) -> float:
@@ -374,7 +374,7 @@ class SolvesC(System):
 class WritesC(Followed):
     """step code writes c"""
 
-    @Solver.procedure(mode="each", combos="opt")
+    @Solver.procedure(mode="each", tag="opt")
     def step(self):
         self.c = 2.0
 
@@ -383,7 +383,7 @@ class WritesC(Followed):
 class WritesThenGives(Followed):
     """step code writes c, then gives a reverting eval of c"""
 
-    @Solver.procedure(mode="each", combos="opt")
+    @Solver.procedure(mode="each", tag="opt")
     def step(self):
         self.c = 2.0
         return self.eval(c=3.0, name="w")
@@ -405,10 +405,10 @@ class Reads(System):
     e: float = field(default=0.0)
     e2: float = field(default=0.0)
     k: Part = Slot.define(Part)
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
-    cv = Solver.declare_var("c", combos="inner")
-    zero = Solver.con_eq("zc", 0.0, combos="inner")
-    eqd = Solver.con_eq("d", "c", combos="eqd")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
+    cv = Solver.declare_var("c", tag="inner")
+    zero = Solver.con_eq("zc", 0.0, tag="inner")
+    eqd = Solver.con_eq("d", "c", tag="eqd")
     to_c2 = Signal.define("c2", "c")
 
     @Solver.procedure
@@ -451,9 +451,9 @@ class OpensAndGives(System):
     a: float = field(default=1.0)
     got: float = field(default=0.0)
 
-    @Solver.procedure(mode="each", combos="open")
+    @Solver.procedure(mode="each", tag="open")
     def runs(self):
-        with self.eval(a=2.0, combos="none") as p:
+        with self.eval(a=2.0) as p:
             res = yield p  # (given while it is open: the step runs its points there)
         self.got = float(len(res.dataframe)) + 10.0
 
@@ -462,7 +462,7 @@ class OpensAndGives(System):
 class Remakes(Reads):
     """step code puts a new Part in the slot at every step"""
 
-    @Solver.procedure(mode="each", combos="opt")
+    @Solver.procedure(mode="each", tag="opt")
     def remake(self):
         self.k = Part(c=self.k.c)
 
@@ -471,7 +471,7 @@ class Remakes(Reads):
 class KeepsThenReverts(Followed):
     """step code gives a kept eval of c, then a reverting one"""
 
-    @Solver.procedure(mode="each", combos="opt")
+    @Solver.procedure(mode="each", tag="opt")
     def step(self):
         return [self.eval(c=3.0, name="k", revert=False), self.eval(c=5.0, name="r")]
 
@@ -491,25 +491,25 @@ class TestNoFalseStop(unittest.TestCase):
 
     def test_a_child_given_one_of_the_unknowns_runs(self):
         m = Declared()
-        with m.solve(combos="opt") as pb:
+        with m.solve(tags="opt") as pb:
             pb.eval(d=5.0, name="probe")  # (the solve writes d before every read)
         self.assertAlmostEqual(m.d, 4.0, places=4)
 
     def test_a_child_given_the_problems_own_input_runs(self):
         m = Declared()
-        with m.solve(combos="opt", c=3.0) as pb:
+        with m.solve(tags="opt", c=3.0) as pb:
             pb.eval(c=3.0, name="sub")  # (it puts back the problem's own c)
         self.assertAlmostEqual(m.d, 12.0, places=4)
 
     def test_a_child_given_the_problems_own_sequence_input_runs(self):
         m = Declared()
-        with m.solve(combos="opt", inputs=[{"c": 3.0}]) as pb:
+        with m.solve(tags="opt", inputs=[{"c": 3.0}]) as pb:
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 12.0, places=4)
 
     def test_a_problem_opened_again_checks_its_children_again(self):
         m = Declared()
-        pb = m.solve(combos="opt")
+        pb = m.solve(tags="opt")
         with pb:
             pass
         with self.assertRaises(IllegalArgument):
@@ -526,7 +526,7 @@ class TestAssumedRead(unittest.TestCase):
     def test_an_assumed_read_that_happens_stops_the_run(self):
         m = Unfollowed()
         with self.assertRaises(IllegalArgument) as caught:
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")
         message = str(caught.exception)
         self.assertIn("'sub'", message)
@@ -538,7 +538,7 @@ class TestAssumedRead(unittest.TestCase):
     def test_a_reader_the_map_cannot_follow_stops_even_where_it_reads_no_input(self):
         m = Branchy()  # (q reads c only when `use` is set; here it is not: the map cannot know)
         with self.assertRaises(IllegalArgument) as caught:
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")
         self.assertIn("reads=", str(caught.exception))
         self.assertFalse(bool(graph.active))
@@ -547,7 +547,7 @@ class TestAssumedRead(unittest.TestCase):
         m = StatedReader()
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")
         self.assertEqual(trap_warnings(seen), [])
         self.assertAlmostEqual(m.d, 4.0, places=4)
@@ -556,7 +556,7 @@ class TestAssumedRead(unittest.TestCase):
         m = Unfollowed()
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub", revert=False)
         self.assertEqual(trap_warnings(seen), [])
         self.assertAlmostEqual(m.d, 12.0, places=4)
@@ -565,9 +565,9 @@ class TestAssumedRead(unittest.TestCase):
     def test_a_second_child_that_writes_and_puts_back_the_field_leaves_it_armed(self):
         m = TwoKids()
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")
-                pb.eval(e=0.5, name="b", combos="wr")  # writes c = 5 at its step, puts it back
+                pb.eval(e=0.5, name="b", tags="wr")  # writes c = 5 at its step, puts it back
         self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
 
@@ -575,7 +575,7 @@ class TestAssumedRead(unittest.TestCase):
         for given in ({"k1.c": 3.0, "k2.c": 3.0}, {"k2.c": 3.0, "k1.c": 3.0}, {"k2.c": 3.0}):
             h = Host(k1=Kb(), k2=Ks())
             with self.assertRaises(IllegalArgument, msg=str(given)):
-                with h.solve(vars="d", obj="q", combos="opt") as pb:
+                with h.solve(vars="d", obj="q", tags="opt") as pb:
                     pb.eval(**given, name="sub")
             self.assertNotIn("c", Kb.__dict__)
             self.assertNotIn("c", Ks.__dict__)
@@ -583,9 +583,9 @@ class TestAssumedRead(unittest.TestCase):
     def test_a_field_armed_by_two_problems_stands_for_each(self):
         m = Twice()
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=3.0, name="sub")
-                with pb.solve(name="mid", vars="g", obj="qm", combos="mid") as mid:
+                with pb.solve(name="mid", vars="g", obj="qm", tags="mid") as mid:
                     mid.eval(c=1.0, name="gc")  # (the value c holds: no write)
         self.assertFalse(bool(graph.active))
         self.assertNotIn("c", type(m).__dict__)
@@ -593,7 +593,7 @@ class TestAssumedRead(unittest.TestCase):
     def test_the_loop_body_setting_the_value_the_field_holds_stops_the_run(self):
         # (an unchanged write is no write: it does not make the put-back value the step's own)
         m = Unfollowed(c=3.0)
-        pb = m.solve(vars="d", obj="q", combos="opt")
+        pb = m.solve(vars="d", obj="q", tags="opt")
         pb.eval(c=5.0, name="sub")
         with self.assertRaises(IllegalArgument):
             with pb:
@@ -605,7 +605,7 @@ class TestAssumedRead(unittest.TestCase):
     def test_a_pre_procedure_setting_the_value_the_field_holds_stops_the_run(self):
         m = Rewrites()
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=5.0, name="sub")
                 pb.eval(e=0.75, name="keep", revert=False)  # (the settle after it runs setc again)
         self.assertFalse(bool(graph.active))
@@ -614,7 +614,7 @@ class TestAssumedRead(unittest.TestCase):
     def test_a_procedure_passing_the_put_back_value_on_stops_the_run(self):
         m = Clamps()
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c=5.0, name="sub")
                 pb.eval(e=0.75, name="keep", revert=False)  # (the settle after it runs clamp again)
         self.assertFalse(bool(graph.active))
@@ -622,7 +622,7 @@ class TestAssumedRead(unittest.TestCase):
 
     def test_the_steps_own_value_put_back_is_no_trap(self):
         m = SetsItsOwn()
-        with m.solve(vars="d", obj="q", combos="opt") as pb:
+        with m.solve(vars="d", obj="q", tags="opt") as pb:
             pb.eval(c=5.0, name="sub")
         self.assertAlmostEqual(m.d, 12.0, places=4)  # q read c = 3, the step's own
         self.assertNotIn("c", type(m).__dict__)
@@ -635,70 +635,70 @@ class TestWhichInputs(unittest.TestCase):
     def test_a_child_given_an_alias_of_the_field_stops_the_run(self):
         m = Aliased()
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 pb.eval(c2=3.0, name="sub")  # (written to c)
         self.assertFalse(bool(graph.active))
 
     def test_a_problem_given_an_alias_of_the_field_owns_it(self):
         m = Aliased()
-        with m.solve(vars="d", obj="q", combos="opt", c2=5.0) as pb:  # (written to c)
+        with m.solve(vars="d", obj="q", tags="opt", c2=5.0) as pb:  # (written to c)
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 20.0, places=4)
 
     def test_an_input_a_row_leaves_out_is_not_the_problems_own(self):
         m = Followed()
         with self.assertRaises(IllegalArgument):  # (at the second point c is the put-back value)
-            with m.solve(vars="d", obj="q", combos="opt", inputs=[{"c": 2.0}, {"e": 0.7}]) as pb:
+            with m.solve(vars="d", obj="q", tags="opt", inputs=[{"c": 2.0}, {"e": 0.7}]) as pb:
                 pb.eval(c=3.0, name="sub")
         self.assertFalse(bool(graph.active))
 
     def test_an_input_every_row_sets_is_the_problems_own(self):
         m = Followed()
-        with m.solve(vars="d", obj="q", combos="opt", inputs=[{"c": 2.0}, {"c": 2.5, "e": 0.7}]) as pb:
+        with m.solve(vars="d", obj="q", tags="opt", inputs=[{"c": 2.0}, {"c": 2.5, "e": 0.7}]) as pb:
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 10.0, places=4)
 
     def test_a_reverting_problem_step_code_gives_stops_the_run(self):
         m = GivesAChild()
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt"):
+            with m.solve(vars="d", obj="q", tags="opt"):
                 pass
         self.assertFalse(bool(graph.active))
 
     def test_a_child_given_an_alias_by_its_own_signals_stops_the_run(self):
         m = AliasedInChild()
         with self.assertRaises(IllegalArgument):  # (the child writes c: its signal is on in it)
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
-                pb.eval(c2=3.0, name="sub")
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
+                pb.eval(c2=3.0, name="sub", tags="sig")
         self.assertFalse(bool(graph.active))
 
     def test_an_alias_given_to_the_child_of_the_problems_own_quantity_runs(self):
         m = Chained()
-        with m.solve(vars="d", obj="q3", combos="opt", c=2.0) as pb:
+        with m.solve(vars="d", obj="q3", tags="opt", c=2.0) as pb:
             pb.eval(c2=3.0, name="sub")  # (written to c: the problem's own, put back to 2)
         self.assertAlmostEqual(m.d, 8.0, places=4)
 
     def test_an_unknown_given_to_the_child_by_another_name_runs(self):
         m = SolvesC()
-        with m.solve(vars="c", obj="q2", combos="opt") as pb:
+        with m.solve(vars="c", obj="q2", tags="opt") as pb:
             pb.eval(c2=3.0, name="sub")  # (written to c: the solver's)
         self.assertAlmostEqual(m.c, 6.0, places=4)
 
     def test_the_step_writing_the_field_and_giving_the_child_runs(self):
         m = WritesThenGives()
-        with m.solve(vars="d", obj="q", combos="opt"):
+        with m.solve(vars="d", obj="q", tags="opt"):
             pass
         self.assertAlmostEqual(m.d, 8.0, places=4)
 
     def test_the_step_writing_the_field_beside_an_attached_child_runs(self):
         m = WritesC()
-        with m.solve(vars="d", obj="q", combos="opt") as pb:
+        with m.solve(vars="d", obj="q", tags="opt") as pb:
             pb.eval(c=3.0, name="sub")
         self.assertAlmostEqual(m.d, 8.0, places=4)
 
     def test_the_loop_body_writing_the_field_after_the_child_runs(self):
         m = Followed()
-        pb = m.solve(vars="d", obj="q", combos="opt")
+        pb = m.solve(vars="d", obj="q", tags="opt")
         pb.eval(c=3.0, name="sub")
         with pb:
             while pb.next():
@@ -707,18 +707,18 @@ class TestWhichInputs(unittest.TestCase):
 
     def test_a_kept_child_before_a_reverting_one_keeps_its_value(self):
         m = KeepsThenReverts()
-        with m.solve(vars="d", obj="q", combos="opt"):
+        with m.solve(vars="d", obj="q", tags="opt"):
             pass
         self.assertAlmostEqual(m.d, 12.0, places=4)
         n = Followed()
-        with n.solve(vars="d", obj="q", combos="opt") as pb:
+        with n.solve(vars="d", obj="q", tags="opt") as pb:
             pb.eval(c=3.0, name="k", revert=False)
             pb.eval(c=5.0, name="r")
         self.assertAlmostEqual(n.d, 12.0, places=4)
 
     def test_the_steps_own_write_after_the_child_is_read_without_a_warning(self):
         m = Unfollowed()
-        pb = m.solve(vars="d", obj="q", combos="opt")
+        pb = m.solve(vars="d", obj="q", tags="opt")
         pb.eval(c=3.0, name="sub")
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -737,7 +737,7 @@ class Pot(System):
     h: float = field(default=0.0)
     k: float = field(default=1.0)
     hi = Time.integrate("h", "dh")
-    dv = Solver.declare_var("d", combos="opt"); dv.add_var_constraint(-99.0, "min", combos="opt"); dv.add_var_constraint(99.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt"); dv.add_var_constraint(-99.0, "min", tag="opt"); dv.add_var_constraint(99.0, "max", tag="opt")
 
     @system_property
     def dh(self) -> float:
@@ -755,9 +755,9 @@ class Tank(System):
     x: float = field(default=0.0)
     q: float = field(default=1.0)
     s: float = field(default=0.0)
-    fill = Time.integrate("s", "q", combos="march")
-    xv = Solver.declare_var("x", combos="opt")
-    o = Solver.objective("loss", combos="opt")
+    fill = Time.integrate("s", "q")
+    xv = Solver.declare_var("x", tag="opt")
+    o = Solver.objective("loss", tag="opt")
 
     @system_property
     def loss(self) -> float:
@@ -768,7 +768,7 @@ class TestThroughAnIntegrator(unittest.TestCase):
     def test_a_reverting_march_given_an_input_of_a_rate_the_answer_reads_stops_the_run(self):
         m = Pot()
         with self.assertRaises(IllegalArgument) as caught:
-            with m.solve(vars="d", obj="qh", combos="opt") as pb:
+            with m.solve(vars="d", obj="qh", tags="opt") as pb:
                 pb.simulate(dt=0.25, duration=1.0, name="sim", k=2.0)
         # (the answer reads h, which sim marches and puts back: the transient rule refuses it first)
         self.assertIn("sim.qh", str(caught.exception))
@@ -776,7 +776,7 @@ class TestThroughAnIntegrator(unittest.TestCase):
 
     def test_a_reverting_eval_given_an_input_of_a_rate_runs_where_nothing_marches(self):
         t = Tank()
-        with t.solve(combos="opt") as pb:
+        with t.solve(tags="opt") as pb:
             pb.eval(q=5.0, name="sub")  # (s does not move without a march: the answer is the same)
         self.assertAlmostEqual(t.x, 2.0, places=5)
         self.assertEqual((t.q, t.s), (1.0, 0.0))
@@ -789,7 +789,7 @@ class TestHowTheAnswerReads(unittest.TestCase):
 
     def _run(self, child, keep=False, how="eval", **solve):
         m = Reads(k=Part())
-        options = dict(vars="d", combos="opt")
+        options = dict(vars="d", tags="opt")
         options.update(solve)
         with m.solve(**options) as pb:
             getattr(pb, how)(**child, name="sub", revert=not keep)
@@ -804,7 +804,7 @@ class TestHowTheAnswerReads(unittest.TestCase):
         self.assertStops({"c": 3.0}, zeros="d - c")
 
     def test_through_a_declared_equation(self):
-        self.assertStops({"c": 3.0}, combos="opt,eqd")
+        self.assertStops({"c": 3.0}, tags="opt,eqd")
 
     def test_through_a_signal(self):
         self.assertStops({"c": 3.0}, obj="q2")
@@ -823,12 +823,12 @@ class TestHowTheAnswerReads(unittest.TestCase):
 
     def test_the_unknown_a_child_solves(self):
         with self.assertRaises(IllegalArgument):
-            self._run(dict(vars="c", combos="inner"), how="solve", obj="q")
+            self._run(dict(vars="c", tags="inner"), how="solve", obj="q")
 
     def test_from_a_child_within_a_reverting_child(self):
         m = Reads(k=Part())
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 with pb.eval(e=1.0, name="mid") as mid:
                     mid.eval(c=3.0, name="sub", revert=False)
         self.assertFalse(bool(graph.active))
@@ -839,7 +839,7 @@ class TestHowTheAnswerReads(unittest.TestCase):
 
     def test_the_problems_own_component_is_its_own(self):
         m = Reads(k=Part())
-        with m.solve(vars="d", obj="qk", combos="opt", k=Part(c=2.0)) as pb:
+        with m.solve(vars="d", obj="qk", tags="opt", k=Part(c=2.0)) as pb:
             pb.eval(**{"k.c": 3.0}, name="sub")
         self.assertAlmostEqual(m.d, 8.0, places=4)
 
@@ -852,7 +852,7 @@ class TestRecords(unittest.TestCase):
         m = Remakes(k=Part())
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
-            with m.solve(vars="d", obj="q", combos="opt", e=[0.0, 1.0]) as pb:
+            with m.solve(vars="d", obj="q", tags="opt", e=[0.0, 1.0]) as pb:
                 run = pb._open  # (the records are the run's: kept on its root)
                 pb.eval(**{"k.c": 3.0}, name="sub")
         self.assertAlmostEqual(m.d, 4.0, places=4)
@@ -864,7 +864,7 @@ class TestRecords(unittest.TestCase):
         """what a run wrote, put back and whether it marched are the run's (its root's): the step
         that ran it reads them as it ends, and the problem keeps none of them"""
         m = Reads(k=Part())
-        with m.solve(vars="d", obj="qc", combos="opt") as pb:
+        with m.solve(vars="d", obj="qc", tags="opt") as pb:
             kept = pb.eval(c=3.0, name="keep", revert=False)
             gone = pb.eval(e=1.0, name="gone")
         self.assertAlmostEqual(m.d, 12.0, places=4)
@@ -878,14 +878,14 @@ class TestRecords(unittest.TestCase):
         """step code may open a problem and give it from inside its own block: the step runs its
         points in that open run, then reads the run as it reads any child's"""
         y = OpensAndGives()
-        y.eval(combos="open", revert=False)()
+        y.eval(tags="open", revert=False)()
         self.assertEqual((y.a, y.got), (1.0, 11.0))  # (its input put back; one row read)
         self.assertEqual((graph.open_problems, graph.active), ([], []))
 
     def test_a_reverting_middle_run_still_hands_up_what_its_child_wrote(self):
         m = Reads(k=Part())
         with self.assertRaises(IllegalArgument):
-            with m.solve(vars="d", obj="q", combos="opt") as pb:
+            with m.solve(vars="d", obj="q", tags="opt") as pb:
                 with pb.eval(e=1.0, name="mid") as mid:
                     mid.eval(c=3.0, name="sub")
         self.assertFalse(bool(graph.active))

@@ -1,6 +1,6 @@
 """The declaration surface: `field(units=)`, `Dim` axes, `Time` as the time axis, and the
 `units=` / `reads=` / `writes=` keywords of properties, cache decorators and procedures.
-`dim=` on a field/property is a deferred seam (design §9); the tests below pin that it is refused."""
+`dim=` on a field or a property is refused."""
 
 import copy
 import pickle
@@ -95,9 +95,8 @@ class TestField(unittest.TestCase):
         self.assertEqual(dict(f["x"].metadata), {"units": "m"})
         self.assertEqual(f["y"].metadata["units"], "s")
 
-    def test_field_dim_is_a_deferred_seam(self):
-        # dim= on a field is deferred (design §9): a value rarely sits in global coordinates, so it
-        # has no coherent meaning until frames exist. Passing it reaches attrs.field, which refuses.
+    def test_a_field_takes_no_dim(self):
+        # (a value rarely sits in global coordinates: without frames, an axis on it means nothing)
         with self.assertRaises(TypeError):
             field(default=0.0, dim=X)
 
@@ -169,8 +168,7 @@ class TestPropertyKeywords(unittest.TestCase):
         self.assertEqual(d.reads, ("F", "m"))
         self.assertEqual(PK().a, 2.0)
 
-    def test_property_dim_is_a_deferred_seam(self):
-        # dim= on a property is deferred (design §9).
+    def test_a_property_takes_no_dim(self):
         with self.assertRaises(TypeError):
             system_property(dim=X)
 
@@ -254,7 +252,7 @@ class TestProcedureKeywords(unittest.TestCase):
         def work(self):
             pass
 
-        self.assertEqual(getattr(work, PROCEDURE_ATTR), (None, "pre"))
+        self.assertEqual(getattr(work, PROCEDURE_ATTR), ((), "pre"))
 
     def test_procedure_still_runs(self):
         @forge

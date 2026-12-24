@@ -1,4 +1,4 @@
-"""Binding (S3): a dotted key resolved through the graph's edges (`graph.resolve_key`), and one
+"""Binding: a dotted key resolved through the graph's edges (`graph.resolve_key`), and one
 Ref per (object, attribute) kept by the graph only while an open problem holds the object
 (`graph.ref`, `graph._refs`)."""
 
@@ -159,7 +159,7 @@ class TestBind(unittest.TestCase):
         from engforge.test.test_verbs import Plant, Sizer, Tank
 
         p, t = Plant(sizer=Sizer()), Tank()
-        p.solve(combos="outer")()
+        p.solve(tags="outer")()
         t.simulate(dt=0.1, duration=0.5)()
         p.eval(d=[1.0, 2.0])()
         for root in (p, t):
@@ -277,7 +277,7 @@ class TestMembersDeclare(unittest.TestCase):
 
     def test_a_one_at_a_time_collection_keeps_its_members_out(self):
         h = header(a=1.0, b=4.0)
-        h.pipes.wide = False  # (until a problem's own iter= replaces this mode, step I4)
+        h.pipes.wide = False
         with Scope(h, {}, root=True) as pb:
             self.assertEqual(sorted(pb.plan.Xref), [])
 
@@ -327,7 +327,7 @@ class Hose(System):
 
 class TestMembersAreComponents(unittest.TestCase):
     """a member of a wide collection is part of a problem like a component a slot holds: what it
-    holds, its procedures and its dynamics too (the S3 review found each missing)"""
+    holds, its procedures and its dynamics too"""
 
     def hose(self):
         segs = Segs()
@@ -357,7 +357,7 @@ class TestMembersAreComponents(unittest.TestCase):
             self.assertIn(col, df.columns)
 
     def test_an_input_by_a_member_s_key_is_written_to_that_member(self):
-        # the S3 review: the key was a column and a vars= path, but refused as an input
+        # the key is a column and a vars= path: it is an input too
         h = self.hose()
         df = h.eval(**{"segs.s.x,segs.s.valve.x": [(2.0, 5.0), (4.0, 6.0)]})().dataframe
         self.assertEqual(df["segs.s.x"].tolist(), [2.0, 4.0])
@@ -366,14 +366,13 @@ class TestMembersAreComponents(unittest.TestCase):
         self.assertEqual((h.segs["s"].x, h.segs["s"].valve.x), (1.0, 0.0))  # put back
 
     def test_an_input_through_a_collection_to_every_member_is_refused(self):
-        # it was accepted, and not written (a logged warning only)
         with self.assertRaises(IllegalArgument) as ctx:
             self.hose().eval(**{"segs.x": [2.0]})()
         self.assertIn("every member", str(ctx.exception))
 
     def test_an_input_through_a_narrow_collection_to_every_member_is_refused(self):
-        # the S4 review: through the member a narrow collection shows into a wide collection
-        # (cells.segs.x), it was accepted and written nowhere
+        # through the member a narrow collection shows into a wide collection (cells.segs.x), an
+        # input would be written nowhere
         @forge
         class Cell(Component):
             segs: Segs = Slot.define_iterator(Segs, wide=True)
@@ -399,7 +398,6 @@ class TestMembersAreComponents(unittest.TestCase):
                 graph.forget(cls)
 
     def test_a_component_for_a_member_s_slot_is_an_input(self):
-        # the S4 review: the key was accepted and the component refused as a bad value
         h = self.hose()
         h.segs["e"] = Seg()  # its valve slot is empty
         df = h.eval(**{"segs.e.valve": Valve(x=7.0)})().dataframe
@@ -407,8 +405,7 @@ class TestMembersAreComponents(unittest.TestCase):
         self.assertIsNone(h.segs["e"].valve)  # put back
 
     def test_a_refused_input_names_what_the_member_lacks(self):
-        # the S4 review: an empty slot of a member and a member that is not there were reported
-        # as "Seg has no slot 'e'" and "Seg has no slot 'zz'"
+        # an empty slot of a member, a member that is not there: each is named as what it is
         h = self.hose()
         h.segs["e"] = Seg()  # its valve slot is empty
         for key, said in (
@@ -432,7 +429,7 @@ class TestMembersAreComponents(unittest.TestCase):
 
         h = self.hose()
         with mock.patch.object(graph, "walk", wraps=graph.walk) as walk:
-            bind(h, {})
+            bind(h)
         self.assertEqual(walk.call_count, 1)
 
     def test_a_member_named_like_its_collection_s_slot_is_refused_by_name(self):
@@ -461,7 +458,6 @@ class TestMembersAreComponents(unittest.TestCase):
             graph.forget(Rig)
 
     def test_a_member_keyed_like_a_member_s_slot_is_refused_by_how_each_is_held(self):
-        # the S4 review: the member keyed 's.valve' was called "its member 'valve'"
         segs = Segs()
         segs["s"] = Seg(valve=Valve())
         segs["s.valve"] = Seg()
@@ -472,8 +468,8 @@ class TestMembersAreComponents(unittest.TestCase):
         self.assertIn("the member 's.valve' of 'segs' (a Seg)", msg)
 
     def test_an_empty_slot_and_a_member_of_its_name_are_refused_by_name(self):
-        # the S4 review: refused only while the slot held a component; empty, the row's column
-        # segs.spare was the slot's and segs.spare.x the member's
+        # refused while the slot is empty too: the column segs.spare would be the slot's, and
+        # segs.spare.x the member's
         @forge
         class SpareSegs(ComponentDict):
             component_type: type = field(default=Seg)
@@ -569,8 +565,8 @@ class TestInputPaths(unittest.TestCase):
         return str(ctx.exception)
 
     def test_a_narrow_collection_s_own_slot_comes_before_its_members(self):
-        # the S5 review: the walk went to the member it shows first, and the path through the
-        # collection's own slot into a wide collection was accepted and written nowhere
+        # the path goes through the collection's own slot into a wide collection: every member of
+        # that one would be meant, so it is refused
         cells = self.Cells(spare=self.Cell(segs=segs_of(z=Seg(x=4.0))))
         cells["c"] = self.Cell(segs=segs_of(q=Seg(x=5.0)))
         g = self.Grid(cells=cells)
@@ -581,9 +577,8 @@ class TestInputPaths(unittest.TestCase):
         self.assertEqual(df["cells.spare.v"].tolist(), [2.0])
 
     def test_a_path_goes_through_one_collection_seen_one_member_at_a_time(self):
-        # the S5 review: bays.segs.x was accepted and written nowhere. The problem reports the
-        # fields of the member a narrow collection shows, and walks no member of it: an input
-        # through a second one is written only by every member's key
+        # the problem reports the fields of the member a narrow collection shows, and walks no
+        # member of it: an input through a second one is written only by every member's key
         bays = self.Bays()
         bays["b"] = self.Bay(segs=segs_of(q=Seg(x=5.0)))
         g = self.Grid(bays=bays)
@@ -598,15 +593,13 @@ class TestInputPaths(unittest.TestCase):
         self.assertEqual(bays["b"].segs["q"].x, 9.0)
 
     def test_a_narrow_collection_with_no_members_is_refused(self):
-        # the S5 review: accepted and written nowhere (no member is shown)
+        # (no member is shown: an input would be written nowhere)
         g = self.Grid(cells=self.Cells())
         for key in ("cells.segs.x", "cells.v"):
             with self.subTest(key=key):
                 self.assertIn("the collection 'cells' has no members", self.refused(g, key))
 
     def test_refusals_through_a_narrow_collection_name_the_reason(self):
-        # the S5 review: "Cell has no slot 'c'", "Bay has no field ... 'x'", "Cell has no field
-        # ... 'x'" named the wrong thing
         cells = self.Cells()
         cells["c"] = self.Cell(segs=segs_of(s=Seg(x=5.0)))
         g = self.Grid(cells=cells)
@@ -630,9 +623,8 @@ class TestInputPaths(unittest.TestCase):
         self.assertEqual(cells["c"].segs["s"].x, 2.0)
 
     def test_a_slot_of_the_member_a_narrow_collection_shows(self):
-        # the S5 review: segs.valve was refused as "bad values". The problem reports the fields
-        # of the member it shows, not its slots: an input there was written nowhere. Its fields
-        # are inputs, and its slots by the member's key
+        # the problem reports the fields of the member it shows, not its slots: its fields are
+        # inputs, and its slots by the member's key
         g = self.Grid(segs=segs_of(a=Seg(), b=Seg()))
         msg = self.refused(g, "segs.valve", Valve(x=7.0))
         self.assertIn("'segs' is seen one member at a time", msg)
@@ -645,7 +637,6 @@ class TestInputPaths(unittest.TestCase):
         self.assertEqual(g.segs["b"].valve.x, 8.0)
 
     def test_a_component_of_another_class_is_refused_by_the_class_the_slot_takes(self):
-        # the S5 review: "bad values segs.e.valve:<...Seg object at 0x...>"
         h = Hose(lone=Seg(), segs=segs_of(e=Seg()))
         for given in (
             {"segs.e.valve": Seg()},
@@ -771,8 +762,7 @@ class TestSeveralTargets(unittest.TestCase):
             graph.forget(Typo)
 
     def test_a_target_that_names_nothing_is_refused_when_built(self):
-        # the S4 review: separators only gave no row to check, and the first problem raised a
-        # bare KeyError
+        # (separators only: no name at all)
         for spelled in (",", " ", " , "):
 
             @forge
@@ -788,7 +778,7 @@ class TestSeveralTargets(unittest.TestCase):
                 graph.forget(Blank)
 
     def test_one_target_is_read_as_several_are(self):
-        # the S3 review: the schema stripped a single target, locate did not (a KeyError at build)
+        # (spaces and a trailing comma around one name are no part of it)
         for spelled in (" comp.W ", "comp.W,"):
 
             @forge

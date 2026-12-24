@@ -74,14 +74,14 @@ class Tank(System):
     k: float = field(default=1.0)
     h_end: float = field(default=0.0)
     hi = Time.integrate("h", "dh")
-    qv = Solver.declare_var("q", combos="design")
-    miss_eq = Solver.con_eq("miss", 0.0, combos="design")
+    qv = Solver.declare_var("q", tag="design")
+    miss_eq = Solver.con_eq("miss", 0.0, tag="design")
 
     @system_property
     def dh(self) -> float:
         return self.q - self.k * self.h
 
-    @Solver.procedure(combos="design")
+    @Solver.procedure(tag="design")
     def march(self):
         res = self.simulate(dt=0.01, duration=1.0)()
         self.h_end = float(res.dataframe["h"].iloc[-1])
@@ -97,8 +97,8 @@ class Sizer(System):
 
     load: float = field(default=4.0)
     x: float = field(default=1.0)
-    xv = Solver.declare_var("x", combos="inner")
-    r = Solver.con_eq("resid", 0.0, combos="inner")
+    xv = Solver.declare_var("x", tag="inner")
+    r = Solver.con_eq("resid", 0.0, tag="inner")
 
     @system_property
     def resid(self) -> float:
@@ -111,13 +111,13 @@ class Plant(System):
 
     sizer: Sizer = Slot.define(Sizer)
     d: float = field(default=2.0)
-    dv = Solver.declare_var("d", combos="outer")
-    g = Solver.con_eq("gap", 0.0, combos="outer")
+    dv = Solver.declare_var("d", tag="outer")
+    g = Solver.con_eq("gap", 0.0, tag="outer")
 
-    @Solver.procedure(combos="outer")
+    @Solver.procedure(tag="outer")
     def size(self):
         self.sizer.load = self.d
-        self.sizer.solve(combos="inner")()
+        self.sizer.solve(tags="inner")()
 
     @system_property
     def gap(self) -> float:
@@ -228,7 +228,7 @@ class Holder(System):
 
 @forge
 class Hull(System):
-    """a model whose own field is named like an option removed in 1.0"""
+    """a model with a field of a short name that is no option (`cb`): an input like any other"""
 
     cb: float = field(default=0.6)  # block coefficient
     L: float = field(default=100.0)
@@ -325,7 +325,7 @@ class TestSolveAndEval(unittest.TestCase):
 
     def test_a_field_named_as_the_unknown_of_a_class_that_declares_none(self):
         u = Undeclared()
-        u.solve(vars="x", combos="default")()
+        u.solve(vars="x", tags="default")()
         self.assertAlmostEqual(u.x, 3.0, places=6)
 
 
@@ -403,7 +403,7 @@ class TestRevertAndWhereAPointStarts(unittest.TestCase):
         self.assertEqual(s.a, 9.0)
 
     def test_a_block_inside_a_keeping_block_puts_back_by_default(self):
-        # until the P4 review a block inside another took the enclosing block's choice
+        # (its own choice, not the enclosing block's)
         s = Root()
         with Scope(s, {}, revert=False):
             with Scope(s, {}):
@@ -414,8 +414,7 @@ class TestRevertAndWhereAPointStarts(unittest.TestCase):
         self.assertEqual(s.a, 16.0)
 
     def test_a_keeping_sweep_over_one_cell_at_a_time_leaves_the_last_point(self):
-        # until the P4 review the sweep ended by making the first cell active again, beside the
-        # last point's result
+        # (the last cell stays the active one, with the last point's result)
         cells = Cells()
         for key, v in (("p", 1.0), ("q", 2.0), ("t", 3.0)):
             cells[key] = Cell(v=v)
@@ -434,8 +433,7 @@ class TestFailure(unittest.TestCase):
         return s
 
     def test_a_verb_that_raises_is_put_back(self):
-        # until the P4 review the error path put the fields back without running the procedures,
-        # so what is kept outside fields stayed at the failed point
+        # the fields, and what the procedures keep outside fields
         for kw in (dict(revert=False), dict(revert=True)):
             s = self.settled()
             with self.assertRaises(ValueError):
@@ -444,7 +442,7 @@ class TestFailure(unittest.TestCase):
             self.assertFalse(bool(graph.active))
 
     def test_a_post_procedure_that_raises(self):
-        # until the P4 review the verb's inputs stayed and the next verb could not start
+        # (its inputs go back, and the next verb starts)
         s = self.settled()
         with self.assertRaises(ValueError):
             s.eval(a=[200.0])()
@@ -452,8 +450,7 @@ class TestFailure(unittest.TestCase):
         self.assertEqual(s.eval(a=[2.0])().dataframe["y"].tolist(), [20.0])
 
     def test_a_refused_procedure_is_not_run_again_on_the_way_out(self):
-        # round 2 of the P4 review: bringing the system up to date after the refusal ran the
-        # refused procedure once more, and k grew with every refusal
+        # (bringing the system up to date after the refusal does not run it: k does not grow)
         s = Acc()
         for _ in range(2):
             with self.assertRaises(IllegalArgument):
@@ -461,8 +458,7 @@ class TestFailure(unittest.TestCase):
             self.assertEqual((s.x, s.k), (1.0, 0.0))
 
     def test_a_verb_whose_start_raises_puts_back_what_its_start_wrote(self):
-        # round 3 of the P4 review: python does not exit a block whose entry raised, so what the
-        # entry's pass wrote before the error stayed (y = 10 at x = 5, beside y = 2 before)
+        # (python does not exit a block whose entry raised: the entry puts back what its pass wrote)
         s = Pre()
         s.eval(revert=False)()
         s.x = 5.0  # written outside any problem
@@ -473,15 +469,13 @@ class TestFailure(unittest.TestCase):
         self.assertFalse(bool(graph.active))
 
     def test_a_post_phase_undefined_where_the_verb_started_keeps_the_rows(self):
-        # round 2 of the P4 review: the post phase run after putting the system back raised, and
-        # the verb lost the rows of points that were all fine
+        # (the post phase run after putting the system back may raise: the points' rows stand)
         g = Guard()
         res = g.eval(x=[3.0, 4.0])()
         self.assertEqual(res.dataframe["z"].tolist(), [30.0, 40.0])
         self.assertEqual(g.x, 1.0)
 
     def test_a_solve_that_fails_on_its_own_runs_once(self):
-        # round 2 of the P4 review: every failed solve was solved again, at twice the passes
         from engforge.problem import drivers
         from engforge.test.test_pins import NoRoot
 
@@ -559,8 +553,7 @@ class TestUnknownKeywords(unittest.TestCase):
 
 class TestClock(unittest.TestCase):
     def test_a_system_in_a_slot_reads_the_running_problems_clock(self):
-        # until the P4 review a system in a slot read time 0, or the clock of the last problem it
-        # was the system of, through its parent's transient: x(1) read 1.0
+        # (not 0, nor the clock of the last problem it was the system of)
         d = Driven(osc=Osc())
         x1 = d.simulate(dt=0.01, duration=1.0)().dataframe["x"].iloc[-1]
         self.assertAlmostEqual(x1, math.sin(1.0), places=4)
@@ -569,7 +562,6 @@ class TestClock(unittest.TestCase):
         self.assertAlmostEqual(x1, math.sin(1.0), places=4)
 
     def test_what_a_nested_simulate_keeps_goes_back_with_its_block(self):
-        # until the P4 review the clock a nested simulate kept survived the enclosing revert
         h = Holder(tank=Tank())
         with Scope(h, {}):
             h.tank.simulate(dt=0.01, duration=1.0, revert=False)()
@@ -577,8 +569,7 @@ class TestClock(unittest.TestCase):
         self.assertEqual((h.tank.h, h.tank.time), (0.0, 0))
 
     def test_a_kept_transient_inside_a_block_goes_on_from_where_it_ended(self):
-        # round 2 of the P4 review: inside an open problem the clock a transient kept was dropped,
-        # so "to 1, then on to 2" integrated two more units from h(1): h = 1 - e^-3, not 1 - e^-2
+        # "to 1, then on to 2" is two units in all: h = 1 - e^-2
         t = Tank()
         with Scope(t, {}):
             t.simulate(dt=0.01, duration=1.0, revert=False)()
@@ -594,8 +585,7 @@ class TestClock(unittest.TestCase):
             self.assertAlmostEqual(h.tank.h, 1 - math.exp(-2.0), places=4)
 
     def test_a_block_that_reverts_puts_back_the_clock_its_transient_kept(self):
-        # round 3 of the P4 review: a block inside a keeping block put the state back but not the
-        # clock its kept transient had handed up: h = 0 at t = 1, and the next run was refused
+        # (h = 0 at t = 0, inside a keeping block too: the next run starts there)
         t = Tank()
         with Scope(t, {}, revert=False):
             with Scope(t, {}):
@@ -618,8 +608,6 @@ class TestSearch(unittest.TestCase):
             Open().search()()
 
     def test_a_search_stopped_by_its_budget_keeps_its_best_point(self):
-        # it reported that it had not converged and put the system back: the best point found
-        # (within 1e-8 of the minimum in one measured run) was thrown away
         w = Wavy(x=3.0)
         start = w.f
         budget = {"seed": 0, "maxiter": 3, "popsize": 5, "polish": False, "tol": 0}
@@ -643,8 +631,6 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(s.x, x)
 
     def test_search_takes_its_settings_by_either_name(self):
-        # round 2 of the P4 review: search(config=...) ran differential evolution with scipy's
-        # defaults; only config= reached it
         rc = {"options": {"maxiter": 0, "popsize": 2, "seed": 3, "polish": False}}
         by_config = Wavy(x=3.0).search(config=rc)()["output"][0]["ans"]
         by_name = Wavy(x=3.0).search(config=rc)()["output"][0]["ans"]
@@ -672,7 +658,7 @@ class TestSimulate(unittest.TestCase):
 class TestNesting(unittest.TestCase):
     def test_solve_inside_a_solve(self):
         p = Plant(sizer=Sizer())
-        res = p.solve(combos="outer")()
+        res = p.solve(tags="outer")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(p.d, 9.0, places=5)
         self.assertAlmostEqual(p.sizer.x, 3.0, places=5)
@@ -680,7 +666,7 @@ class TestNesting(unittest.TestCase):
 
     def test_what_a_nested_verb_keeps_is_undone_when_its_caller_reverts(self):
         p = Plant(sizer=Sizer())
-        res = p.solve(combos="outer", revert=True)()
+        res = p.solve(tags="outer", revert=True)()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(res.dataframe["sizer.x"].iloc[-1], 3.0, places=5)
         # the answer d = 9 and the inner answer x = 3 are undone; the system is then brought up
@@ -691,13 +677,12 @@ class TestNesting(unittest.TestCase):
 
     def test_solve_over_the_result_of_a_transient(self):
         tk = Tank()
-        res = tk.solve(combos="design")()
+        res = tk.solve(tags="design")()
         self.assertTrue(res["output"][0]["success"])
         self.assertAlmostEqual(tk.q, 1.0 / (1.0 - math.exp(-1.0)), places=4)
         self.assertEqual(tk.h, 0.0)  # every transient put the state back
 
     def test_a_nested_solve_keeps_its_run_config(self):
-        # until the P4 review a solve inside a problem replaced config= with its own tolerance
         one = {"options": {"maxiter": 1}}
         s = Root(a=9.0)
         self.assertFalse(s.solve(revert=True, config=one)()["output"][0]["success"])
@@ -708,7 +693,7 @@ class TestNesting(unittest.TestCase):
     def test_a_procedure_that_reruns_itself_is_refused(self):
         with self.assertRaises(IllegalArgument) as ctx:
             Recursive().solve()()
-        self.assertIn("combos", str(ctx.exception))
+        self.assertIn("tag=", str(ctx.exception))
         self.assertFalse(bool(graph.active))
 
 

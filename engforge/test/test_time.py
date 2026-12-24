@@ -1,6 +1,6 @@
-"""S4: time. The simulation determines time and writes it into each row; the graph keeps the time a
-kept transient left its objects at, and that time is kept or put back with the state (option B of
-the 12-04 plan, section 8); a simulate is the engine's loop over its output times, one row each."""
+"""Time. The simulation determines time and writes it into each row; the graph keeps the time a
+kept transient left its objects at, and that time is kept or put back with the state; a simulate is the
+engine's loop over its output times, one row each."""
 
 import math
 import unittest
@@ -37,12 +37,11 @@ class Shelf(System):
 class TestKeptLegsInACandidate(unittest.TestCase):
     """a solve puts each candidate back with the candidate's change log (scope_open, then
     scope_close with revert): the time that transients inside the candidate kept goes back with its
-    fields. (A solve also reads its start values outside the candidates: that read goes through
-    the evaluation in step I1.)"""
+    fields. (The start values are read through an evaluation too.)"""
 
     def test_each_candidate_starts_at_the_time_the_problem_started(self):
-        # the plan's measurement: the time the legs kept was not put back with the candidate's
-        # fields, so the second candidate's first leg was refused (or, with durations, started late)
+        # (were the time the legs keep not put back with the candidate's fields, the second
+        # candidate's first leg would start late)
         b = Basin()
         ends = []
         with Scope(b, {}) as pb:
@@ -66,7 +65,7 @@ class TestOutputTimes(unittest.TestCase):
         res = Basin().simulate(dt=0.1, duration=1.0)()
         times = res.dataframe["time"].tolist()
         expected = np.minimum(0.1 * np.arange(11), 1.0).tolist()
-        self.assertEqual(times, expected)  # 11 rows, at exactly those times (today 512 rows)
+        self.assertEqual(times, expected)  # 11 rows, at exactly those times
 
     def test_the_states_at_the_output_times_are_scipy_s(self):
         b = Basin(q=2.0, k=3.0)
@@ -96,7 +95,6 @@ class TestKeptTime(unittest.TestCase):
         self.assertAlmostEqual(b.h, 1 - math.exp(-1.0), places=6)
 
     def test_a_held_system_reads_the_time_its_holder_left_it_at(self):
-        # today a held system read 0 after its holder's kept transient
         s = Shelf(basin=Basin())
         s.simulate(dt=0.1, duration=1.0, revert=False)()
         self.assertEqual((s.time, s.basin.time), (1.0, 1.0))
@@ -147,9 +145,9 @@ class Decay(System):
     h0: float = field(default=1.0)
     h_end: float = field(default=0.0)
     fall = Time.integrate("h", "dh")
-    start = Solver.declare_var("h0", combos="fit")
-    start.add_var_constraint(0.1, "min", combos="fit")
-    hit = Solver.con_eq("miss", 0.0, combos="fit")
+    start = Solver.declare_var("h0", tag="fit")
+    start.add_var_constraint(0.1, "min", tag="fit")
+    hit = Solver.con_eq("miss", 0.0, tag="fit")
 
     @system_property
     def dh(self) -> float:
@@ -159,7 +157,7 @@ class Decay(System):
     def miss(self) -> float:
         return self.h_end - 1.0
 
-    @Solver.procedure(combos="fit")
+    @Solver.procedure(tag="fit")
     def two_legs(self):
         self.h = self.h0
         self.simulate(dt=0.1, duration=0.5, revert=False)()
@@ -185,7 +183,8 @@ class Breaks(System):
 
 
 class TestTimeInTheSettleCheck(unittest.TestCase):
-    """the second review: the kept time's change-log entry crashed the settle check (TypeError)"""
+    """the time a kept transient leaves is an entry of the change log too: the fields say whether a
+    pass settles, the time does not"""
 
     def test_a_pre_procedure_that_marches_further_each_pass_does_not_settle(self):
         rig = PreRig()
@@ -198,16 +197,16 @@ class TestTimeInTheSettleCheck(unittest.TestCase):
         # the fields decide whether a pass settles: two passes give the same h here. Every
         # candidate starts at one time (its change log puts the time back), but not at the time the
         # solve started: the passes before the candidates (the entry and its settle check) march on
-        # too. Step code (I1) runs once per candidate.
+        # too. Step code runs once per candidate.
         d = Decay()
-        out = d.solve(combos="fit")()["output"][0]
+        out = d.solve(tags="fit")()["output"][0]
         self.assertTrue(out["success"])
         self.assertAlmostEqual(d.h0, math.e, places=5)
 
 
 class TestSetTime(unittest.TestCase):
-    """the second review: a problem whose time was set (set_time) kept that time for its whole
-    life, and a block inside it that put back switched it off"""
+    """a problem's time set by hand (set_time) holds until a transient moves it; a block inside that
+    puts back leaves it as it was"""
 
     def test_kept_legs_in_a_block_whose_time_was_set_go_on(self):
         b = Basin()
@@ -236,7 +235,6 @@ class TestSetTime(unittest.TestCase):
 
 class TestFailedMarch(unittest.TestCase):
     def test_a_failed_march_that_keeps_its_state_keeps_its_time(self):
-        # the second review: the state of the failure was kept and the time stayed at the start
         b = Breaks()
         b.simulate(dt=0.1, duration=1.0, revert=False, on_fail="keep")()
         self.assertGreater(b.time, 0.45)
@@ -258,7 +256,7 @@ class TestMarchMessages(unittest.TestCase):
 
 
 class TestTimeAsAField(unittest.TestCase):
-    """the verification round: the time is put back like a field in every path"""
+    """the time is put back like a field, on every path"""
 
     def test_a_block_open_when_an_outer_log_is_put_back_learns_the_time_too(self):
         b = Basin()

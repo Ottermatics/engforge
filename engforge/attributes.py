@@ -2,8 +2,12 @@
 
 on init an instance of `Instance` type for any ATTR_BASE subclass is created"""
 
+import functools
+import inspect
+
 import attrs, uuid
 from engforge.logging import LoggingMixin
+from engforge.selection import own_tags
 
 
 class ATTRLog(LoggingMixin):
@@ -44,11 +48,11 @@ class AttributeInstance:
         return value
 
     @property
-    def combos(self):
-        return self.class_attr.combos
+    def tags(self):
+        return self.class_attr.tags
 
 
-#: the attribute of an object that holds its instances of each kind of declaration with combos
+#: the attribute of an object that holds its instances of each kind of declaration with tags
 _INSTANCES = {"Signal": "signals", "Solver": "solvers", "Integrator": "transients"}
 
 
@@ -56,6 +60,27 @@ def _refuse(message):
     from engforge.problem.graph import SchemaError  # (the problem package imports this module)
 
     raise SchemaError(message)
+
+
+def takes_keywords(declare):
+    """a declaration (`Solver.declare_var`, `Signal.define`, ...) takes the keywords its signature names:
+    another one is refused where it is written, naming those it takes; ``tags=``, what a problem asks
+    with, by ``tag=``"""
+    parameters = inspect.signature(declare).parameters
+    named = [f"{p.name}=" for p in parameters.values() if p.kind is p.KEYWORD_ONLY]
+
+    @functools.wraps(declare)
+    def checked(*args, **given):
+        for key, value in given.items():
+            if key in parameters:
+                continue
+            says = f"it takes no {key}= (its keywords: {', '.join(named)})"
+            if key == "tags":
+                says = f"tags= is what a problem asks with; a declaration carries tag={value!r}"
+            raise TypeError(f"{declare.__qualname__}: {says}")
+        return declare(*args, **given)
+
+    return checked
 
 
 def _is_setting(value) -> bool:
@@ -94,15 +119,18 @@ class DeclarationType(type):
 
     def _check_write(cls, name, what, *given):
         """refuse the write `what` of the attribute `name` (`given`: its value; nothing: deleted) of a
-        built declaration, or of a setting of a kind"""
+        built declaration, or of a setting of a kind. A name of Python's own (``__annotations__``, which a
+        documentation build writes on the classes it reads) is neither"""
+        if name.startswith("__") and name.endswith("__"):
+            return
         kind, owner = cls._kind.__name__, cls._owner
         if owner is not None:
-            fix = "Declare each variant in the class body and select one with combos= at the call"
+            fix = "Declare each variant in the class body and select one with tags= at the call"
             if kind not in _INSTANCES:
                 fix = "Declare it so in the class body (a subclass may declare it again)"
             elif name == "active":
                 flag = f"obj.{_INSTANCES[kind]}[{cls.name!r}]._active"
-                fix = f"Set the flag of one object ({flag}), or select with combos= at the call"
+                fix = f"Set the flag of one object ({flag}), or select with tags= at the call"
             _refuse(
                 f"{owner}.{cls.name}: this {kind} declaration is built into {owner} and is not written "
                 f"after ({what}). {fix}."
@@ -127,6 +155,17 @@ class DeclarationType(type):
                 f"(the same {kind} call)."
             )
 
+    def _add_limit(cls, value, kind, tag, active):
+        """a limit of what the declaration moves (``add_var_constraint``), beside those it has: a problem
+        that takes several keeps within each"""
+        assert cls._kind is not cls, f"a limit is added to a declaration, not to {cls.__name__}"
+        if isinstance(value, bool) or not (isinstance(value, (int, float)) or callable(value)):
+            raise TypeError(f"{cls.name}: a limit is a number or a function, got {value!r}")
+        if kind not in ("min", "max"):
+            raise ValueError(f"{cls.name}: a limit is a 'min' or a 'max', got {kind!r}")
+        cls._check_bound(kind, value)
+        cls.constraints.append({"type": kind, "value": value, "active": active, "tags": own_tags(tag)})
+
     def _check_bound(cls, kind, value):
         """refuse a bound given to a built declaration"""
         if cls._owner is not None:
@@ -134,7 +173,7 @@ class DeclarationType(type):
                 f"{cls._owner}.{cls.name}: a bound of a built declaration is not added or changed ({kind} "
                 f"{value!r} of {cls.var!r}). Declare it in the class body of {cls._owner}, after the "
                 f"declaration ({cls.name}.add_var_constraint). A bound that changes is a function of the "
-                f"system; one that some calls take has combos=."
+                f"system; one that some calls take has tag=."
             )
 
 
@@ -162,34 +201,10 @@ class ATTR_BASE(attrs.Attribute, metaclass=DeclarationType):
     template_class = True
 
     active: bool
-    combos: list
+    #: what a problem asks for it by (``tag=``, `selection.own_tags`); none: it is in every problem
+    tags: tuple = ()
 
     none_ok = False
-
-    # Activation & Combo Selection Functionality
-    @classmethod
-    def process_combos(cls, combos, default=None, add_combos=None):
-        """the combos a declaration is tagged with: a comma separated string or a list of names,
-        without the spaces around them (a selection reads its names the same way)"""
-        if isinstance(combos, str):
-            if "*" in combos:
-                raise KeyError("wildcard (*) not allowed in combos!")
-            out = [c.strip() for c in combos.split(",")]
-        elif isinstance(combos, list):
-            if any(["*" in c for c in combos]):
-                raise KeyError("wildcard (*) not allowed in combos!")
-            out = [c.strip() for c in combos]  # (a new list: the caller's is not extended)
-        else:
-            out = []
-
-        if add_combos is not None:
-            out += cls.process_combos(add_combos, default=default)
-
-        if out:
-            return out
-        if default:
-            return default
-        return ["default"]
 
     # Initialization
     @classmethod
@@ -200,6 +215,10 @@ class ATTR_BASE(attrs.Attribute, metaclass=DeclarationType):
         """
         cls._check_forge(name, config_class)
         log.debug(f"{cls.__name__} is being configured for {cls.attr_prefix}")
+        # it is found where it is declared: ``Plant.inflow`` (by another process too)
+        cls.__module__ = config_class.__module__
+        cls.__qualname__ = f"{config_class.__qualname__}.{name}"
+        cls.__name__ = name
         cls.name = name
         cls.config_cls = config_class
 

@@ -29,9 +29,9 @@ class _DottedLinear(System):
 
     # THE unification: the slot var IS the solver unknown, declared by its
     # dotted path on the system.
-    flow = Solver.declare_var("filt.w", combos="flow")
-    flow.add_var_constraint(0.01, "min", combos="flow")
-    eq = Solver.constraint_equality("resid", 0, combos="flow")
+    flow = Solver.declare_var("filt.w", tag="flow")
+    flow.add_var_constraint(0.01, "min", tag="flow")
+    eq = Solver.constraint_equality("resid", 0, tag="flow")
 
     @system_property
     def resid(self) -> float:
@@ -42,9 +42,9 @@ class _DottedLinear(System):
 class _DottedQuadratic(System):
     filt: _Filt = Slot.define(_Filt)
 
-    flow = Solver.declare_var("filt.w", combos="flow")
-    flow.add_var_constraint(0.01, "min", combos="flow")
-    eq = Solver.constraint_equality("sum_dP", 0, combos="flow")
+    flow = Solver.declare_var("filt.w", tag="flow")
+    flow.add_var_constraint(0.01, "min", tag="flow")
+    eq = Solver.constraint_equality("sum_dP", 0, tag="flow")
 
     @system_property
     def sum_dP(self) -> float:
@@ -54,7 +54,7 @@ class _DottedQuadratic(System):
 class TestDottedSolverVar(unittest.TestCase):
     def test_linear_dotted_var_solves(self):
         s = _DottedLinear(filt=_Filt())
-        out = s.solve(combos="flow")()
+        out = s.solve(tags="flow")()
         self.assertAlmostEqual(s.filt.w, 8.0, places=4)  # 50*w == 400
         self.assertAlmostEqual(s.resid, 0.0, places=5)
         o = out["output"][0]
@@ -64,32 +64,32 @@ class TestDottedSolverVar(unittest.TestCase):
 
     def test_quadratic_dotted_var_solves(self):
         s = _DottedQuadratic(filt=_Filt())
-        s.solve(combos="flow")()
+        s.solve(tags="flow")()
         root = [r for r in np.roots([0.1, 50, -400]) if r > 0][0]
         self.assertAlmostEqual(s.filt.w, root, places=3)
         self.assertAlmostEqual(s.sum_dP, 0.0, places=4)
 
     def test_leaf_declaration_unchanged(self):
         """a leaf declaration on the OWNING component keys identically ('filt.w'
-        either way) — the fix must not change this."""
+        either way)."""
 
         @forge
         class _LeafFilt(_Filt):
-            wvar = Solver.declare_var("w", combos="flow")
-            wvar.add_var_constraint(0.01, "min", combos="flow")
+            wvar = Solver.declare_var("w", tag="flow")
+            wvar.add_var_constraint(0.01, "min", tag="flow")
 
         @forge
         class _Sys(System):
             base: float = field(default=400.0)
             filt: _LeafFilt = Slot.define(_LeafFilt)
-            eq = Solver.constraint_equality("resid", 0, combos="flow")
+            eq = Solver.constraint_equality("resid", 0, tag="flow")
 
             @system_property
             def resid(self) -> float:
                 return self.base - self.filt.dP_filter
 
         s = _Sys(filt=_LeafFilt())
-        out = s.solve(combos="flow")()
+        out = s.solve(tags="flow")()
         self.assertAlmostEqual(s.filt.w, 8.0, places=4)
         self.assertIn("filt.w", out["output"][0]["Xans"])  # composed from prefix
 

@@ -37,12 +37,12 @@ class Lg(System):
     kf: float = field(default=0.0)
     rho: float = field(default=0.1)
     total: float = field(default=0.0)  # a value the loop body computes in Python
-    kpv = Solver.declare_var("kp", combos="tune")
-    kpv.add_var_constraint(0.0, "min", combos="tune")
-    kpv.add_var_constraint(10.0, "max", combos="tune")
-    kfv = Solver.declare_var("kf", combos="tune")
-    kfv.add_var_constraint(-5.0, "min", combos="tune")
-    kfv.add_var_constraint(5.0, "max", combos="tune")
+    kpv = Solver.declare_var("kp", tag="tune")
+    kpv.add_var_constraint(0.0, "min", tag="tune")
+    kpv.add_var_constraint(10.0, "max", tag="tune")
+    kfv = Solver.declare_var("kf", tag="tune")
+    kfv.add_var_constraint(-5.0, "min", tag="tune")
+    kfv.add_var_constraint(5.0, "max", tag="tune")
     plant = Time.integrate("x", "dx")
     cost = Time.integrate("J", "dJ")
 
@@ -71,9 +71,9 @@ class Basin(System):
     q: float = field(default=1.0)
     miss: float = field(default=0.0)
     fill = Time.integrate("h", "dh")
-    qv = Solver.declare_var("q", combos="fit")
-    qv.add_var_constraint(0.0, "min", combos="fit")
-    qv.add_var_constraint(5.0, "max", combos="fit")
+    qv = Solver.declare_var("q", tag="fit")
+    qv.add_var_constraint(0.0, "min", tag="fit")
+    qv.add_var_constraint(5.0, "max", tag="fit")
 
     @system_property
     def dh(self) -> float:
@@ -86,9 +86,9 @@ class Trap(System):
 
     d: float = field(default=0.0)
     c: float = field(default=1.0)
-    dv = Solver.declare_var("d", combos="opt")
-    dv.add_var_constraint(-10.0, "min", combos="opt")
-    dv.add_var_constraint(10.0, "max", combos="opt")
+    dv = Solver.declare_var("d", tag="opt")
+    dv.add_var_constraint(-10.0, "min", tag="opt")
+    dv.add_var_constraint(10.0, "max", tag="opt")
 
     @system_property
     def q(self) -> float:
