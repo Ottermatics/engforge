@@ -1,10 +1,10 @@
 """The drivers: the loops that run a problem. A problem's points, one per point of its input matrix, each
 in a block of its own (`_points`; a point of each verb: `_eval_point`, `_solve_point`, `_march`); the solve
-of a point (`solve_min`: a root solver for a square set of equations, a gradient-free search for one
-unknown and a smooth objective, scipy's minimizer otherwise; the evaluator it hands them; the answer,
-`handle_solution`); the march of a transient (`integrate`: scipy's stepper over the state, the rates at
-each state, `integral_rate`; a row at each output time). The solve and the march are functions of the run,
-the points of the problem."""
+of a point (`solve_min`: a root solver for a square set of equations, within the limits of its unknowns; a
+gradient-free search for one unknown and a smooth objective; scipy's minimizer otherwise; the evaluator it
+hands them; the answer, `handle_solution`); the march of a transient (`integrate`: scipy's stepper over the
+state, the rates at each state, `integral_rate`; a row at each output time). The solve and the march are
+functions of the run, the points of the problem."""
 
 import collections
 import math
@@ -23,6 +23,7 @@ from engforge.binding import declared
 from engforge.expressions import STRATEGIES
 from engforge.problem import checks, compiled, kernel, settle
 from engforge.problem.checks import _marching_children
+from engforge.limits import read, SIDES
 from engforge.problem.compiled import Layout, _rate_plan
 from engforge.problem.options import IllegalArgument, ProblemWarning, RunError
 from engforge.problem.scope import Scope, _feasible
@@ -320,7 +321,7 @@ def integrate(run, duration=None, dt=None, integrator=None, max_dt=None):
     The stepper stops at each time of a table the problem's signals and integrators read (`_stops`:
     a `trace.Trace` a point gives) and goes on from there with a new one (`_bound`), so a step never
     spans a corner or a jump of a table; `Scope._segment` is the time the stepper started from. A
-    state an integrator limits is held within its limits (`_at_time`, `integral_rate`).
+    state is held within its limits (`_at_time`, `integral_rate`).
 
     :param dt: a float, the output spacing, handed to the rate hooks too; None, the duration over
         `OUTPUT_INTERVALS` (100); or ``"adaptive"``
@@ -510,8 +511,9 @@ def _rows_at_steps(run, stepper_cls, opts, start, end, X0, stops, Xss, Yobj) -> 
 def _at_time(run, t, x, dt, Xss=None, Yobj=None):
     """the system at time `t` and state `x`: the clock set, the system brought to the state
     (`bring_to`: a second pass checks that the first left nothing to move; kept, in the march's
-    log), each state an integrator limits written within its limits (`_held`), then the unknowns of
-    this state solved (`run_solver`). Returns the limits it held them within."""
+    log), each state written within its limits (`_held`: one read off the system is read where the
+    state brings it), then the unknowns of this state solved (`run_solver`). Returns the limits it
+    held them within."""
     sesh = run.root
     intl_refs = sesh.plan.prv_ingtegral_refs  # (kept by `integrate`)
     layout = getattr(sesh.plan, "_state_layout", None)
@@ -520,13 +522,20 @@ def _at_time(run, t, x, dt, Xss=None, Yobj=None):
 
     seen = sesh.plan._structure_seen
     run.set_time(t, dt)
-    held = _held(sesh, intl_refs)
+    limited = _laid_rates(sesh, intl_refs)[5]
+    there = any(not isinstance(v, (int, float)) for _, *both in limited for one in both for v in one)
+    if there:
+        with kernel.bring_to(sesh, x, layout, "integrator"):
+            pass
+    held = _held(sesh, limited)
+    within = x
     if held:
-        x = np.array(x, dtype=float)
+        within = np.array(x, dtype=float)
         for i, lo, hi in held:
-            x[i] = _within(x[i], lo, hi)
-    with kernel.bring_to(sesh, x, layout, "integrator"):
-        pass  # kept: handed to the march's log
+            within[i] = _within(within[i], lo, hi)
+    if not there or any(a != b for a, b in zip(within, x)):
+        with kernel.bring_to(sesh, within, layout, "integrator"):
+            pass  # kept: handed to the march's log
     compiled.compile(sesh)
     if sesh.plan._structure_seen != seen:
         if [r.address for r in sesh.plan.integrator_var_refs.values()] != [r.address for r in layout.refs]:
@@ -568,26 +577,19 @@ def _laid_rates(run, intl_refs) -> tuple:
     return plan
 
 
-def _held(run, intl_refs) -> list:
-    """``[(position, min, max)]`` of each state an integrator limits: its limits the problem takes
-    (`compiled._limits`) read now, the greatest min and the least max (None: none), a function
-    called with its integrator's system"""
-    limited = _laid_rates(run, intl_refs)[5]
-    if not limited:
-        return ()
-    out = []
-    for i, inst, lows, highs in limited:
-        read = lambda v: v(inst.system) if callable(v) else v
-        out.append((i, max((read(v) for v in lows), default=None), min((read(v) for v in highs), default=None)))
-    return out
+def _held(run, limited) -> list:
+    """``[(position, min, max)]`` of each state with a limit, from its place among a march's rates
+    (`limited`: `compiled._rate_plan`): the greatest min and the least max now (None: none)"""
+    now = lambda limits: [read(one, run) for one in limits]
+    return [(i, max(now(lows), default=None), min(now(highs), default=None)) for i, lows, highs in limited]
 
 
 def integral_rate(run, t, x, dt, Xss=None, Yobj=None):
     """the rates of the integrated states at time `t` and state `x`, as the stepper asks for
     them: the system brought there (`_at_time`), then each integrator's rate and each dynamic
     component's derivative. A state at or past its min whose rate is negative, or at or past its max
-    whose rate is positive, has rate 0 (its integrator's limits: `_held`). Records nothing: rows are
-    recorded at the output times."""
+    whose rate is positive, has rate 0 (its limits: `_held`). Records nothing: rows are recorded at the
+    output times."""
     sesh = run.root
     intl_refs = sesh.plan.prv_ingtegral_refs
     if run.log_level < 10:
@@ -829,11 +831,10 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, defaults=None, *
     output["Xstart"] = dict(zip(layout.names, Xo))  # the start the solve read
 
     start = list(Xo)
-    # a square set of equations with no objective and no inequality is a root-find, not a
-    # minimization — solve the residual vector to zero with scipy.optimize.root, which reaches
-    # the root where SLSQP on the 1+r**2 objective stalls (~1e-6). A root that does not converge
-    # falls back to the minimizer, which solves what a root cannot.
-    use_root = _use_root_solver(run, Xref, constraints, kw)
+    # a square set of equations with no objective is a root-find, not a minimization — solve the
+    # residual vector to zero, which reaches the root where SLSQP on the 1+r**2 objective stalls
+    # (~1e-6). Where no root within the limits is found the minimizer tries.
+    use_root = _use_root_solver(run, Xref, kw)
     use_nm = defaults is None and _use_objective_solver(run, Xref, constraints, kw)
     for option, value in (defaults or {}).items():
         kw.setdefault(option, value)
@@ -846,7 +847,7 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, defaults=None, *
                 output["Ystart"] = evaluate(np.asarray(Xo))[2]
             sesh._ans = None
             if use_root:
-                sesh._ans = _run_root_solver(run, layout, Xo, steps, kw)
+                sesh._ans = _run_root_solver(run, layout, Xo, steps, kw, evaluate)
             if sesh._ans is None or not getattr(sesh._ans, "success", False):
                 if use_root and run.log_level < 20:
                     run.info("root did not converge; falling back to the minimizer")
@@ -899,6 +900,8 @@ def solve_min(run, Xref=None, Yref=None, post=True, steps=True, defaults=None, *
             break
         Xo = again
     output["ans"] = sesh._ans
+    if not sesh._ans.success and not stopped:
+        _say_at_limits(sesh, layout, sesh._ans)
 
     if post:
         settle.post_execute(run)  # once, at the answer that is kept
@@ -1078,10 +1081,10 @@ def _warn_if_flat(run, evaluators, Xref, Yref):
         )
 
 
-def _use_root_solver(run, Xref, constraints, kw) -> bool:
+def _use_root_solver(run, Xref, kw) -> bool:
     """whether this solve is a square set of equations the engine solves as a root: no declared
-    objective, as many equations as unknowns (the rates of a steady solve are equations), no
-    inequality or box constraints, and no method or options asked for with ``config=``."""
+    objective, as many equations as unknowns (the rates of a steady solve are equations), room between the
+    bounds of each unknown, and no method or options asked for with ``config=``."""
     sesh = run.root
     if kw.get("method") is not None:
         return False
@@ -1089,30 +1092,38 @@ def _use_root_solver(run, Xref, constraints, kw) -> bool:
         return False  # minimizer options (maxiter, ftol, …) were asked for: honor the minimizer
     if sesh.plan.problem_objs:
         return False  # a declared objective is minimized, not rooted
-    # the equations double as scipy equality constraints; an INEQUALITY or a finite bound is
-    # something root cannot honor, so those keep the (constrained) minimizer
-    if any(c.get("type") == "ineq" for c in constraints):
-        return False
-    if any(lo is not None or hi is not None for lo, hi in kw.get("bounds", ())):
+    if any(lo is not None and lo == hi for lo, hi in kw.get("bounds", ())):
         return False
     Yeq = sesh.problem_eq
     return bool(Yeq) and len(Yeq) == len(Xref)
 
 
-def _run_root_solver(run, layout, Xo, steps, kw):
+class _Outside(Exception):
+    """the root finder, which knows no bounds, asked for a point outside those of the unknowns"""
+
+
+def _run_root_solver(run, layout, Xo, steps, kw, started):
     """solve the problem's equations as a root: ``scipy.optimize.root`` (hybr) drives the
     residual vector (the raw equation values, read through the same evaluation the minimizer
     uses — x is written, the system settled, the step run, every value read, and everything put
-    back) to zero, from the problem's current state so it converges to the root near that start.
+    back) to zero, from the problem's current state so it converges to the root near that start. The
+    start itself is not evaluated again: `started` is the evaluation that read it.
+
+    The model is asked for nothing outside the unknowns' bounds: where hybr would step out of them,
+    ``scipy.optimize.least_squares`` (dogbox) takes over from the start, which keeps every point within
+    and finds a root on a bound. A root that breaks another limit (an inequality) is none.
 
     The result's ``fun`` is reduced to the largest absolute residual (a scalar, as the answer
     handling and the success threshold expect). A residual below ``ROOT_ACCEPT`` is ACCEPTED as
     solved even when the status flag is not success — MINPACK hybrd reports "no progress" once a
     linear system's residual hits its roundoff floor, and that exact root must be used, not
-    discarded for a redundant (and less accurate) minimizer fallback. In a steady solve whose rates do
-    not fix every state (a body nothing holds rests at any place, and the root found may be far from the
-    start) the answer is the steady state nearest the start (`_nearest_root`), warned of, naming the
-    states. Returns None to fall back when the residual is genuinely not small.
+    discarded for a redundant (and less accurate) minimizer fallback. Where limits leave it without a root it
+    starts once more from where it ended (dogbox can stop short where an unknown has come to its bound),
+    and then, in a steady solve, from there with each state at the limit its rate pushes it to: one whose
+    rate is the same wherever it is rests at a limit alone, which its equation shows only from near. And
+    where the rates do not fix every state (a body nothing holds rests at any place, and the root found may
+    be far from the start) the answer is the steady state nearest the start (`_nearest_root`), warned of,
+    naming the states. Returns None to fall back when the residual is genuinely not small.
 
     The engine's refusal at a candidate (`IllegalArgument`) raises at once: the minimizer would
     meet it again. Another error stops the root solve, is warned of, naming it, and the minimizer
@@ -1120,30 +1131,62 @@ def _run_root_solver(run, layout, Xo, steps, kw):
     sesh = run.root
     eq_refs = sesh.problem_eq
     names = list(eq_refs)
-    evaluate = _evaluator(run, layout, eq_refs, np.ones(len(names)), (), steps, combined=False)
+    limits = [con for con in started.constraints if con["type"] == "ineq"]
+    evaluate = _evaluator(run, layout, eq_refs, np.ones(len(names)), limits, steps, combined=False)
+    first = started.seen.get(_x_key(Xo))
+    if first is not None:
+        read_as = {kind: [v for con, v in zip(started.constraints, first[1]) if con["type"] == kind] for kind in ("eq", "ineq")}
+        evaluate.seen[_x_key(Xo)] = known = (None, tuple(read_as["ineq"]), dict(zip(names, read_as["eq"])))
+        evaluate.tried.append((np.array(Xo, dtype=float), known))
     if getattr(sesh, "_evaluators", None) is not None:
         sesh._evaluators.append(evaluate)
+    low = np.array([-np.inf if lo is None else lo for lo, _ in kw["bounds"]], dtype=float)
+    high = np.array([np.inf if hi is None else hi for _, hi in kw["bounds"]], dtype=float)
+    bounded = np.isfinite([low, high]).any()
+    held = [ref.key for ref in eq_refs.values() if hasattr(ref.key, "within")]  # (states with limits, at rest)
+    limited = bool(bounded or held)
 
     def residual(x):
-        ys = evaluate(np.asarray(x, dtype=float))[2]
+        x = np.asarray(x, dtype=float)
+        if bounded and ((x < low).any() or (x > high).any()):
+            raise _Outside(f"{x.tolist()} is outside the bounds of the unknowns")
+        ys = evaluate(x)[2]
         return np.array([float(ys[n]) for n in names], dtype=float)
 
+    def root_from(start):
+        start = np.asarray(start, dtype=float)
+        try:
+            res = sciopt.root(
+                residual, start, method="hybr",
+                options={"xtol": 1e-12},  # its default, ~1.5e-8, only reaches ~1e-8 residual
+            )
+        except _Outside:
+            res = sciopt.least_squares(
+                residual, start, bounds=(low, high), method="dogbox", x_scale="jac",
+                xtol=1e-12, ftol=1e-15, gtol=1e-15, max_nfev=100,
+            )
+        fun = np.atleast_1d(np.asarray(res.fun, dtype=float)) if res.fun is not None else np.zeros(1)
+        res.fun = float(np.max(np.abs(fun)))  # the worst residual, for the success threshold
+        # trust the residual over the solver's status flag (hybr flags "no progress" while sitting
+        # on the exact root of a linear system): a small residual is solved, and is used, not thrown.
+        # Within limits it is the residual alone: far from a limit its equation is flat, and the flag
+        # says converged where the steps are small beside x (dogbox's: at a least square, root or not)
+        res.success = bool(res.fun < ROOT_ACCEPT or (res.success and not limited))
+        if res.success and limits:
+            res.success = all(value > -ROOT_ACCEPT for value in evaluate(np.asarray(res.x, dtype=float))[1])
+        return res
+
     try:
-        res = sciopt.root(
-            residual, np.asarray(Xo, dtype=float), method="hybr",
-            options={"xtol": 1e-12},  # its default, ~1.5e-8, only reaches ~1e-8 residual
-        )
+        res = root_from(Xo)
+        if not res.success and limited:
+            res = root_from(res.x)
+        if not res.success and held:
+            res = root_from(_pushed_to_limits(run, layout, held, res.x))
     except IllegalArgument:
         raise  # (the engine refused: the minimizer would meet it again)
     except Exception as e:  # a system root cannot handle: fall back to the minimizer
         run.warning(f"root solve failed ({e!r}); falling back to the minimizer")
         return None
-    fun = np.atleast_1d(np.asarray(res.fun, dtype=float)) if res.fun is not None else np.zeros(1)
-    maxabs = float(np.max(np.abs(fun)))
-    # trust the residual over the solver's status flag (hybr flags "no progress" while sitting
-    # on the exact root of a linear system): a small residual is solved, and is used, not thrown
-    res.success = bool(getattr(res, "success", False) or maxabs < ROOT_ACCEPT)
-    res.fun = maxabs  # the worst residual, for the success threshold
     if res.success and sesh.dynamic_rate_eq:
         free, nearest = _nearest_root(residual, res.x, Xo)
         if free:
@@ -1159,6 +1202,21 @@ def _run_root_solver(run, layout, Xo, steps, kw):
                 return None
             res.x, res.fun = nearest
     return res
+
+
+def _pushed_to_limits(run, layout, held, x):
+    """the unknowns `x` of a steady solve with each state that has limits at the one its rate there pushes it
+    to. `held`: the equations of those states (`scope._rate_within`)"""
+    plan, out = run.root.plan, np.array(x, dtype=float)
+    at = {compiled._quantity(plan, ref): i for i, ref in enumerate(layout.refs)}
+    with kernel.bring_to(run, x, layout, "solver", revert=True):
+        for equation in held:
+            (state, lows, highs), rate = equation.within, equation.rate.value(equation.rate.comp, run)
+            ends = [read(one, run) for one in (highs if rate > 0 else lows if rate < 0 else ())]
+            if any(map(math.isfinite, ends)):
+                i = at[compiled._quantity(plan, state)]
+                out[i] = _within(min(ends) if rate > 0 else max(ends), *plan.constraints["bounds"][i])
+    return out
 
 
 def _nearest_root(residual, x, start) -> tuple:
@@ -1204,6 +1262,25 @@ def _nearest_root(residual, x, start) -> tuple:
         nearest = near, worst
         near = near - back @ (off / equations) / unknowns
     return free, nearest if nearest and nearest[1] < ROOT_ACCEPT else None
+
+
+def _say_at_limits(run, layout, answer):
+    """add to the message of a solve that failed what the limits have to do with its answer, on the system now:
+    each unknown at a bound, with the limit that is that bound, and each other limit that does not hold"""
+    plan = run.root.plan
+    said, held = [], plan.constraints
+    for i, (name, x, ends) in enumerate(zip(layout.names, np.asarray(answer.x, dtype=float).tolist(), held["bounds"])):
+        for k, end in enumerate(ends):
+            if end is not None and abs(x - end) <= 1e-9 * max(1.0, abs(end)):
+                by = f" ({plan._bounded_by[i, k]})" if (i, k) in plan._bounded_by else ""
+                said.append(f"{name} is at its {SIDES[k]} {end:g}{by}")
+    for con, name in zip(held["constraints"], held["info"]):
+        past = -con["value"]() if con["type"] == "ineq" else 0.0
+        if past > ROOT_ACCEPT:
+            said.append(f"{name} is broken by {past:g}")
+    if said:
+        why = str(answer.get("message", "")).rstrip(". ")
+        answer.message = f"{why}{'. ' * bool(why)}At the answer {', '.join(said)}."
 
 
 def _use_objective_solver(run, Xref, constraints, kw) -> bool:
@@ -1296,6 +1373,13 @@ def _read_ahead_at(run, layout, xs) -> bool:
     return False
 
 
+def _x_key(x) -> bytes:
+    """what an x is remembered by. Whole numbers as floats: the start given as [1] is the optimizer's [1.0]; a
+    complex x (a complex-step derivative's) keeps its own"""
+    x = np.asarray(x)
+    return (x.astype(float) if x.dtype.kind in "biu" else x).tobytes()
+
+
 def _evaluator(run, layout, Yref, weights, constraints, steps=True, combined=True):
     """``evaluate(x) -> (objective, constraint values, {objective name: value})`` for one solve.
     An x seen before in this solve is answered from memory. Otherwise x is written, the system
@@ -1334,10 +1418,7 @@ def _evaluator(run, layout, Yref, weights, constraints, steps=True, combined=Tru
     recent = collections.deque(maxlen=3)
 
     def evaluate(x):
-        # (whole numbers as floats: the start given as [1] is the optimizer's [1.0]; a complex x,
-        # a complex-step derivative's, keeps its own key)
-        x_key = np.asarray(x)
-        key = (x_key.astype(float) if x_key.dtype.kind in "biu" else x_key).tobytes()
+        key = _x_key(x)
         out = seen.get(key)
         if out is not None:
             return out
@@ -1392,6 +1473,7 @@ def _evaluator(run, layout, Yref, weights, constraints, steps=True, combined=Tru
     tried = []  # (x, what it gave), in the order evaluated
     evaluate.recent = recent
     evaluate.tried = tried
+    evaluate.seen = seen
     evaluate.constraints = constraints
     return evaluate
 

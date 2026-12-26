@@ -152,7 +152,8 @@ class AttributedBaseMixin(LoggingMixin):
 
     @classmethod
     def input_fields(cls, add_ign_types: list = None):
-        """no attr base types, no tuples, no lists, no dicts"""
+        """the fields that are values of the model: what is declared (`ATTR_BASE`) is none, and neither is the
+        object's tag"""
         ignore_types = [
             ATTR_BASE,
             # tuple,
@@ -161,7 +162,8 @@ class AttributedBaseMixin(LoggingMixin):
         ]
         if add_ign_types:
             ignore_types.extend(add_ign_types)
-        return cls._get_init_attrs_data(tuple(ignore_types), exclude=True)
+        found = cls._get_init_attrs_data(tuple(ignore_types), exclude=True)
+        return {name: field for name, field in found.items() if name != "tag"}
 
     @classmethod
     def numeric_fields(cls):

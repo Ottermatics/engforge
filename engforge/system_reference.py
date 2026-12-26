@@ -89,15 +89,6 @@ def refset_get(refs, *args, **kw):
     return {k: ref.value(ref.comp, **kw) for k, ref in refs.items()}
 
 
-def maybe_ref(can, astype=None, *args, **kw):
-    """returns the value of a ref if it is a ref, otherwise returns the value"""
-    if isinstance(can, Ref):
-        return can.value(*args, **kw)
-    elif astype and isinstance(can, astype):
-        return can.as_ref_dict().value(*args, **kw)
-    return can
-
-
 def callable_name(fn) -> str:
     """what a callable goes by in a label: its own name, else that of the function it wraps (a
     `functools.partial`), else its class's"""

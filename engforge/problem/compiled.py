@@ -10,14 +10,15 @@ import os
 import re
 from collections import OrderedDict
 from collections.abc import Mapping
+from typing import NamedTuple
 
 from engforge import access
-from engforge.binding import bind, bind_records, declared, Declared, excluded, limits_on, parts, taken_limits
+from engforge.binding import bind, bind_records, declared, Declared, excluded, has_side, parts, sides_of
 from engforge.expressions import FUNCTIONS, ExpressionError, parse as parse_expression
+from engforge.limits import SIDES, locate, margin, refuse_comparison, shown
 from engforge.problem.options import asked, IllegalArgument
 from engforge.problem.graph import graph, is_collection, WIDE
 from engforge.selection import matcher
-from engforge.solver_utils import create_constraint, ref_to_val_constraint
 from engforge.system_reference import Ref, RefFan
 
 
@@ -147,22 +148,42 @@ def _state_name(int_name: str, inst) -> str:
 
 def _declared_bounds(system, path, selection):
     """the declared (min, max) of the unknown at `path` on `system`, for a lifted unknown the outer
-    optimizer must bound (differential evolution needs both): its limits as an unknown named at the call
-    has them (`taken_limits`, `selection`: what its child asks for), None where it has none. One that is a
-    function is refused, and a path that names nothing raises (`graph.locate`)."""
+    optimizer must bound (differential evolution needs both): those it gives, as an unknown named at the
+    call has them, and those declared on it that its child asks for (`selection`); None where there is
+    none. One that is no number is refused, and a path that names nothing raises (`graph.locate`)."""
     address = graph.locate(system, path).address
-    limits = [
-        one for one in declared(system)
-        if one.of is not None and one.of.kind == "unknowns" and getattr(one.inst.var, "address", None) == address
-    ]
-    lows, highs = taken_limits(limits, selection, named=True)
-    if any(map(callable, (*lows, *highs))):
+    found = {side: [] for side in SIDES}
+    for one in declared(system):
+        if one.of is None or one.of.kind == "states":
+            continue
+        gives = one.of.kind == "unknowns"
+        of = one.inst.var if gives else one.inst.what
+        if getattr(of, "address", None) != address or not has_side(one, selection, named=gives):
+            continue
+        limit = one.inst.limits[one.side]
+        if limit is not None:
+            _number_to_lift(path, one.path, limit)
+            found[one.side].append(limit)
+    return max(found["min"], default=None), min(found["max"], default=None)
+
+
+def _number_to_lift(path, name, limit):
+    """refuse the limit `name` of the unknown a child lifts at `path` where it is no number"""
+    if not isinstance(limit, (int, float)):
         raise IllegalArgument(
-            f"lift={path!r}: a limit declared on it is a function, and the solve around takes numbers for "
-            f"the limits of an unknown it drives for a problem inside it. Leave that limit out of the "
-            f"problem that lifts it (tags='!{path}.min' or '!{path}.max'), or solve for {path} in that problem"
+            f"lift={path!r}: its limit {name} is read as the solve goes ({_shown_limit(limit)}), and the "
+            f"solve around takes numbers for the limits of an unknown it drives for a problem inside it. "
+            f"Leave that limit out (tags='!{name}'), or solve for {path} in that problem"
         )
-    return max(lows, default=None), min(highs, default=None)
+
+
+def _shown_limit(limit) -> str:
+    """what a side reads, in words: a path or an expression, else a function"""
+    if not isinstance(limit, Ref):
+        return shown(limit)
+    if not limit.key_override:
+        return repr(limit.key)
+    return repr(limit.key.__name__) if hasattr(limit.key, "refs") else "a function"
 
 
 # Kept bindings: a problem's references (binding.bind) are bound once per arrangement of its root
@@ -172,8 +193,8 @@ def _declared_bounds(system, path, selection):
 
 
 def _arrangement(system):
-    """what a binding of `system` rests on among its objects: every object it reaches by name and
-    uid (an empty slot by name), the members of every collection among them (a signal into one
+    """what a binding of `system` rests on among its objects: every object it reaches by name, uid
+    and tag (an empty slot by name), the members of every collection among them (a signal into one
     fans to each member, wide or not), whether a collection is wide and the current member of one
     that is not, a state-space part's states, inputs and outputs, and which of each object's
     declarations are active; last, every other slot or member that holds one of the objects, by its
@@ -186,7 +207,7 @@ def _arrangement(system):
             continue
         if getattr(comp, "volatile_references", False):
             return None
-        out.append((prefix, graph.uid(comp)))
+        out.append((prefix, graph.uid(comp), comp.tag))
         if is_collection(comp):
             wide = bool(getattr(comp, "wide", True))
             key = None
@@ -389,7 +410,7 @@ def _layout_key(sesh, key, steps):
     first = {}
     shape = []
     for entry in key[1]:
-        if len(entry) == 2 and isinstance(entry[1], int):  # (path, uid)
+        if type(entry[1]) is int:  # (path, uid, tag): the steps say what a tag leaves out
             obj = graph.instance(entry[1])
             shape.append((entry[0], type(obj), first.setdefault(entry[1], len(first))))
         elif len(entry) == 4 and isinstance(entry[1], bool) and isinstance(entry[3], int):  # a member
@@ -636,38 +657,92 @@ def problem_map(run):
 def _rate_plan(run, intl_refs) -> tuple:
     """a march's rates laid out once per build and set of states: (the states, the build's tables,
     each state's position by name, (position or None, integrator) in declaration order, (name,
-    component) of each dynamic component, (position, integrator, its mins, its maxes) of each
-    integrator with a limit the problem has (`limits_of`))"""
+    component) of each dynamic component, (position, its mins, its maxes) of each state with a limit the
+    problem has (`limits_of`), each a number or the reference that reads it)"""
     plan = run.root.plan
     index = {p: i for i, p in enumerate(intl_refs)}
-    integrators, limited = [], []
-    for name, inst in plan.integrators.items():
-        state = _state_name(name, inst)
-        i = index.get(state)
-        integrators.append((i, inst))
-        lows, highs = limits_of(run, state)
-        if i is not None and (lows or highs):
-            limited.append((i, inst, lows, highs))
+    integrators = [(index.get(_state_name(name, inst)), inst) for name, inst in plan.integrators.items()]
+    limited = [(i, *found) for i, found in enumerate(limits_on(plan, intl_refs.values())) if found]
     return (
         intl_refs, plan._sys_refs, index, tuple(integrators), tuple(plan.dynamic_comps.items()), tuple(limited)
     )
 
 
-def limits_of(run, path) -> tuple:
-    """``(mins, maxes)`` of the unknown or the state at `path`: the limits declared on it that the problem
-    has (`binding.taken_limits`), each a number or a function of its system"""
-    plan = run.root.plan
-    limits = plan._sys_refs["limits"].get(path, ())
-    return taken_limits(limits, run.root.selection, named=path in plan._named_vars)
+class Held(NamedTuple):
+    """a side of a limit a problem has (`limits_of`)"""
+
+    name: str  #: ``x.min``, ``strong.max``
+    side: str  #: ``min`` or ``max``
+    what: object  #: the reference of what is limited
+    limit: object  #: a number, or the reference that reads it
+    of: object  #: the address of the quantity it is of (`_quantity`), None where that is no field
+    giver: Declared  #: what gives it: an unknown, a state or a limit
+
+    @property
+    def said(self) -> str:
+        """what it is, as a message names it"""
+        if self.giver.kind != "limits":
+            return f"the {self.side} of {self.giver.path}"
+        decl = self.giver.inst.solver
+        return f"{self.name} ({shown(decl.what)} {'>=' if self.side == 'min' else '<='} {shown(decl.limits[self.side])})"
+
+
+def _quantity(plan, ref):
+    """the address of the quantity `ref` is a name of: the field no signal of the problem writes, for the
+    fields its field-to-field signals make one (`_signal_classes`)"""
+    return plan._aliases.get(ref.address, ref).address
+
+
+def limits_on(plan, refs) -> list:
+    """``(its mins, its maxes)`` of the field each of `refs` is, among the limits a problem has (`Plan.limits`),
+    each a number or the reference that reads it; None where it has none"""
+    held = {}
+    for one in plan.limits:
+        if one.of is not None:
+            held.setdefault(one.of, {side: [] for side in SIDES})[one.side].append(one.limit)
+    found = [held.get(_quantity(plan, ref)) for ref in refs]
+    return [sides and (tuple(sides["min"]), tuple(sides["max"])) for sides in found]
+
+
+def limits_of(run) -> tuple:
+    """the sides of limits the problem has (`Held`, `binding.has_side`): those its unknowns and its states
+    give, then those declared on their own. One that goes through an empty slot is out, among what the
+    problem says is missing"""
+    sesh = run.root
+    plan, refs = sesh.plan, sesh.plan._sys_refs
+    out = []
+
+    def hold(side, what, field):
+        limit = side.inst.limits[side.side]
+        if limit is None or what is None:
+            refs["missing"][side.path] = "warn"
+        else:
+            out.append(Held(side.path, side.side, what, limit, _quantity(plan, what) if field else None, side.of))
+
+    at_call = {"unknowns": plan._named_vars, "states": sesh._point_traces or ()}
+    for path, ref in {**plan.problem_opt_vars, **plan.integrator_var_refs}.items():
+        for side in refs["limits"].get(path, ()):
+            if has_side(side, sesh.selection, named=path in at_call[side.of.kind]):
+                hold(side, ref, True)
+    declared_so = {side.path: side for sides in refs["limits"].values() for side in sides if side.of.kind == "limits"}
+    for name in plan.problem_limits:
+        what = declared_so[name].inst.what
+        hold(declared_so[name], what, _is_field(what))
+    return tuple(out)
 
 
 def _read_option(option, text):
     """the expression `text` given as `option` (obj=, zeros=): IllegalArgument when it cannot
     be read"""
     try:
-        return parse_expression(text)
+        read = parse_expression(text)
+        if read.compares:
+            refuse_comparison(text, f"{option}={text!r}")
     except ExpressionError as error:
         raise IllegalArgument(f"{option}={text!r}: {error}") from None
+    except ValueError as error:
+        raise IllegalArgument(str(error)) from None
+    return read
 
 
 def _is_value_of(system, name) -> bool:
@@ -767,7 +842,9 @@ class Plan:
         self._kept = (None, None, None)  # (system, key, binding) the build kept (`arrangement_map`)
         self._rate_plan = None  # a march's rates laid out for its build and states (`_rate_plan`)
         self._writes_checked = None  # the build (and kind) `_check_signal_writes` last passed
+        self.limits = ()  # the sides of limits the problem has (`limits_of`, `Held`)
         self._constraint_labels = []  # what each of its constraints is, as a message names it
+        self._bounded_by = {}  # (position of an unknown, 0 its min or 1 its max) -> the limit that bounds it
 
     # the views of what the build made: copies of the tables of its references, by kind
     @property
@@ -813,8 +890,10 @@ class Plan:
         return self.ref_attrs.get("solver.obj", {}).copy()
 
     @property
-    def problem_ineq(self):
-        return self.ref_attrs.get("solver.ineq", {}).copy()
+    def problem_limits(self):
+        """``{its path: the reference that reads how far a value is inside it}`` of each side of the limits
+        declared on their own (``strong.max``)"""
+        return self.ref_attrs.get("solver.limit", {}).copy()
 
     @property
     def signals(self):
@@ -956,6 +1035,7 @@ def compile(run, force=False) -> bool:
             f"settable refs: {sorted(k for k in _refset)[:20]}..."
         )
 
+    sesh.plan.limits = limits_of(sesh)
     sesh.plan.constraints = sys_solver_constraints(sesh)
     _diagnose_missing_targets(sesh)
     # only now: a build that raised is tried again by the next compile
@@ -986,7 +1066,7 @@ def _named_at_call(run):
     the pre phase, first in the declared order (what the point gives is its input), a `Trace.rate`
     as an integrator, after the selection's; a field an integrator of the selection marches already
     is refused."""
-    from engforge.attr_solver import Solver, SolverInstance
+    from engforge.attr_solver import SolverInstance
 
     sesh = run.root
     kw, system = sesh._slv_kw, sesh.system
@@ -1011,7 +1091,7 @@ def _named_at_call(run):
                 )
             marched.add(state)
             one = Declared(_state_name(name, inst), "states", name=name, owner=system, inst=inst)
-            sesh.plan._sys_refs["limits"][one.path] = list(limits_on(one))
+            sesh.plan._sys_refs["limits"][one.path] = list(sides_of(one))
         tables = [(sesh.plan._sys_refs["type"].setdefault(family, {}), inst)] + [
             (attrs.setdefault(f"{family}.{part}", {}), ref) for part, ref in inst.as_ref_dict().items()
         ]
@@ -1025,7 +1105,7 @@ def _named_at_call(run):
         table.clear()
         table.update(given)
         table.update(rest)
-    solved = ("solver.var", "solver.obj", "solver.eq", "solver.ineq")
+    solved = ("solver.var", "solver.obj", "solver.eq", "solver.limit")
     if all(kw.get(option) is None for option in ("vars", "obj", "zeros")):
         if kw.get("kind") is not None:
             raise IllegalArgument(f"kind={kw['kind']!r} goes with an objective named with obj=")
@@ -1088,19 +1168,15 @@ def _named_at_call(run):
             own = name if name in unknowns else at.get(found.address) if found is not None else None
             if name in bounds and own is not None:
                 raise IllegalArgument(
-                    f"vars={{{name!r}: {bounds[name]!r}}}: {own} is a declared unknown, with the "
-                    f"limits declared on it (add_var_constraint); a dict gives limits to a field no "
-                    f"declaration names"
+                    f"vars={{{name!r}: {bounds[name]!r}}}: {own} is a declared unknown, with the limits it "
+                    f"declares (min=, max=); a dict gives limits to a field no declaration names"
                 )
             if own is not None:  # the declared unknown, whatever its tags
                 chosen[own] = unknowns[_kept_in("vars", name, [own], left)[0]].var
             elif found is not None:
-                declare = Solver.declare_var(name)
-                if name in bounds:
-                    _bound(declare, name, bounds[name])
-                types[name] = inst = SolverInstance(declare, system)
+                types[name] = inst = SolverInstance(_unknown(system, name, bounds.get(name)), system)
                 one = Declared(name, "unknowns", name=name, owner=system, inst=inst)
-                sesh.plan._sys_refs["limits"][name] = list(limits_on(one))
+                sesh.plan._sys_refs["limits"][name] = list(sides_of(one))
                 chosen[name] = found.copy()
             else:
                 raise IllegalArgument(
@@ -1249,20 +1325,27 @@ def _parts_named(sesh, out) -> list:
     return found
 
 
-def _bound(declare, name, given):
-    """the limits ``vars={name: {"min": .., "max": ..}}`` gives the unknown `declare` (a missing
-    one is no limit)"""
-    if not isinstance(given, Mapping) or set(given) - {"min", "max"}:
+def _unknown(system, name, given):
+    """the declaration of the unknown `name` of `system`, a field no declaration names, with the limit
+    ``vars={name: {"min": .., "max": ..}}`` gives it (`given`; None: none): its paths start from `system`"""
+    from engforge.attr_solver import Solver
+
+    if given is None:
+        return Solver.declare_var(name)
+    at = f"vars={{{name!r}: {given!r}}}"
+    if not isinstance(given, Mapping) or set(given) - set(SIDES):
         raise IllegalArgument(
-            f"vars={{{name!r}: {given!r}}}: an unknown's limits are a dict of min and max: "
-            f"vars={{{name!r}: {{'min': 0.0, 'max': 1.0}}}}"
+            f"{at}: an unknown's limits are a dict of min and max: vars={{{name!r}: {{'min': 0.0, 'max': 1.0}}}}"
         )
-    for kind, value in given.items():
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise IllegalArgument(f"vars={{{name!r}: {given!r}}}: its {kind} is a number")
-        declare.add_var_constraint(value, kind)
+    try:
+        out = Solver.declare_var(name, **given)
+        for value in out.limits.values():
+            locate(system, value)
+    except (TypeError, ValueError) as error:
+        raise IllegalArgument(f"{at}: {error}") from None
+    except KeyError as error:
+        raise IllegalArgument(f"{at}: {error.args[0]}") from None
+    return out
 
 
 def _expression_ref(run, option, expr) -> Ref:
@@ -1579,105 +1662,74 @@ def _refuse_two_roles(run):
         )
 
 
-def sys_solver_constraints(run):
-    """formatted as arguments for the solver"""
+def _constraint(kind, value) -> dict:
+    """one constraint of a problem: ``{"type": "eq" | "ineq", "value": f}``, where ``f()`` reads it off the
+    system as it is now (an equation: zero; a limit: how far inside it). The problem reads them together
+    with its objective, once per x (`drivers.solve_min`)"""
+    return {"type": kind, "value": value}
+
+
+def sys_solver_constraints(run) -> dict:
+    """the problem as its solver is given it: ``bounds``, each unknown's ``[min, max]`` in the order of
+    `Plan.Xref` (the numbers among the limits of it: the tightest holds); ``constraints`` (`_constraint`),
+    the other limits and the equations; ``info``, their names"""
     sesh = run.root
-    Xrefs = sesh.plan.Xref
+    plan = sesh.plan
+    unknowns = list(plan.Xref)
+    # an unknown lifted from a child is bounded as it declares, and as this problem limits its field
+    bounds = [list(ref.bounds) if isinstance(ref, LiftRef) else [None, None] for ref in plan.Xref.values()]
+    gave = plan._bounded_by = {}
+    at = {}  # the address of a quantity -> the positions of the unknowns it is
+    for i, ref in enumerate(plan.Xref.values()):
+        at.setdefault(ref.target.address if isinstance(ref, LiftRef) else ref.address, []).append(i)
 
-    system = sesh.system
-    sys_refs = sesh.plan._sys_refs
-    all_refz = sesh.plan.ref_attrs
+    cons, names = [], []
+    # what each constraint is, as a message names it (`drivers._warn_all_nan`)
+    labels = plan._constraint_labels = []
 
-    slv_inst = sys_refs.get("type", {}).get("solver", {})
-    sys_refs = sys_refs.get("attrs", {})
+    def add(kind, name, label, value):
+        cons.append(_constraint(kind, value))
+        names.append(name)
+        labels.append(label)
 
-    # The official definition of X var order
-    Nstates = len(Xrefs)
-    Xvars = list(Xrefs)  # get names of solvers + dynamics
+    def bound(i, one):
+        side, tightest = SIDES.index(one.side), max if one.side == "min" else min
+        have = bounds[i][side]
+        if have is None or tightest(have, one.limit) != have:
+            bounds[i][side], gave[i, side] = one.limit, one.name
 
-    # constraints lookup
-    bnd_list = [[None, None]] * Nstates
-    con_list = []
-    con_info = []  # their names: a declaration's own, a limit by its unknown's (x.min)
-    # what each constraint of con_list is, as a message names it (`drivers._warn_all_nan`)
-    labels = sesh.plan._constraint_labels = []
-    constraints = {
-        "constraints": con_list,
-        "bounds": bnd_list,
-        "info": con_info,
-    }
-
-    # Establish Anonymous Problem Constraint Refs
-    for slvr, ref in sesh.plan.problem_opt_vars.items():
-        # an unknown merged into another (one signal class) bounds the one it joined
-        xname = sesh.plan._var_alias.get(slvr, slvr)
-        if xname not in Xvars:
+    for one in plan.limits:
+        moved = at.get(one.of, ()) if one.of is not None else ()
+        if one.giver.kind != "limits" and not moved:
+            continue  # (of an unknown a problem around solves, of a state no solve moves)
+        if moved and isinstance(one.limit, (int, float)):
+            for i in moved:
+                bound(i, one)
             continue
-        x_inx = Xvars.index(xname)
-        for kind, values in zip(("min", "max"), limits_of(run, slvr)):
-            for value in values:
-                if isinstance(value, (int, float)):  # a number: a bound of the optimizer
-                    # (the limits of one unknown, by any of its names, meet: the tightest is its bound)
-                    low, high = bnd_list[x_inx]
-                    if kind == "min":
-                        low = value if low is None else max(low, value)
-                    else:
-                        high = value if high is None else min(high, value)
-                    bnd_list[x_inx] = [low, high]
-                    continue
-                varref = Xrefs[xname]
-                con_list.append(ref_to_val_constraint(system, varref.comp, run, Xrefs, varref, kind, value))
-                con_info.append(f"{slvr}.{kind}")
-                labels.append(f"the {kind} of {slvr}")
+        what = one.what
+        for i in moved:
+            ref = plan.Xref[unknowns[i]]
+            if isinstance(ref, LiftRef):
+                _number_to_lift(unknowns[i].partition("@")[0], one.name, one.limit)
+            what = ref
+        inside = margin(what, one.side, one.limit)
+        add("ineq", one.name, one.said, lambda inside=inside: inside(None, sesh))
 
-    for x_inx, (lo, hi) in enumerate(bnd_list):
-        if lo is not None and hi is not None and lo > hi:
-            names = [Xvars[x_inx]] + [n for n, k in sesh.plan._var_alias.items() if k == Xvars[x_inx]]
+    for i, (low, high) in enumerate(bounds):
+        if low is not None and high is not None and low > high:
+            also = [n for n, first in plan._var_alias.items() if first == unknowns[i]]
+            by = [f" ({gave[i, k]})" if (i, k) in gave else "" for k in (0, 1)]
             raise IllegalArgument(
-                f"the bounds of the unknown {' / '.join(names)} do not overlap: min {lo} > "
-                f"max {hi}" + (" (its names are one quantity, so their bounds meet)" if len(names) > 1 else "")
+                f"the bounds of the unknown {' / '.join([unknowns[i], *also])} do not overlap: min {low}{by[0]} > "
+                f"max {high}{by[1]}" + (" (its names are one quantity, so their bounds meet)" if also else "")
             )
 
-    # Add Constraints
-    for slvr, ref in sesh.plan.problem_ineq.items():
-        decl = slv_inst[slvr].solver
-        con_info.append(slvr)
-        con_list.append(create_constraint(system, ref.comp, Xrefs, "ineq", slv_inst[slvr].const_f, run))
-        labels.append(f"{slvr} ({decl.lhs} >= {decl.rhs})")
-
-    for slvr, ref in run.problem_eq.items():
-        if slvr in sesh.plan._named_zeros:  # named at the call: its path is zero
-            con_info.append(slvr)
-            con_list.append(
-                create_constraint(system, ref.comp, Xrefs, "eq", ref, run)
-            )
-            labels.append(f"{slvr} = 0")
-        elif slvr in slv_inst and slvr in all_refz.get("solver.eq", {}):
-            decl = slv_inst[slvr].solver
-            con_info.append(slvr)
-            con_list.append(create_constraint(system, ref.comp, Xrefs, "eq", slv_inst[slvr].const_f, run))
-            labels.append(f"{slvr} ({decl.lhs} = {decl.rhs})")
-        else:
-            # This must be a dynamic rate
-            run.debug(f"dynamic rate eq {slvr} ")
-            con_info.append(slvr)
-            con_list.append(
-                create_constraint(
-                    system,
-                    ref.comp,
-                    Xrefs,
-                    "eq",
-                    ref,
-                    run,
-                )
-            )
-            labels.append(f"the rate of {slvr}")
-
-    # a lifted unknown's bounds come from its declaration (the normal per-var loop does
-    # not reach a scoped lifted name); set them by position so a search (DE) has min/max on each
-    for i, nm in enumerate(Xvars):
-        ref = Xrefs.get(nm)
-        if isinstance(ref, LiftRef):
-            bnd_list[i] = list(ref.bounds)
-
-    return constraints
+    chosen = plan.ref_attrs.get("solver.eq", {})
+    for name, ref in run.problem_eq.items():
+        label, inst = f"the rate of {name}", plan.solver_inst.get(name)
+        if name in plan._named_zeros:  # named at the call: its value is zero
+            label = f"{name} = 0"
+        elif inst is not None and name in chosen:
+            ref, label = inst.const_f, f"{name} ({inst.solver.lhs} = {inst.solver.rhs})"
+        add("eq", name, label, lambda ref=ref: ref.value(ref.comp, sesh))
+    return {"constraints": cons, "bounds": bounds, "info": names}

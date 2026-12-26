@@ -14,15 +14,15 @@ clock, in one of three forms:
 What the point that gives it declares for its run (`declare`, called by the build:
 `compiled._named_at_call`): ``Trace.input`` is a signal of the pre phase writing the field from the
 Trace (the signal `Signal.define` makes); ``Trace.rate`` an integrator of the field at the Trace's rate
-(the integrator `Time.integrate` makes), with the limits ``min=`` / ``max=`` give it
-(`add_var_constraint`)."""
+(the integrator `Time.integrate` makes), which holds it within ``min=`` and ``max=`` (`engforge.limits`)."""
 
 import inspect
-import numbers
+from types import MappingProxyType
 
 import numpy as np
 
 from engforge.expressions import ExpressionError, parse
+from engforge.limits import locate, sides
 from engforge.problem.options import IllegalArgument
 
 #: the forms, as a refusal names them
@@ -44,7 +44,7 @@ class Trace:
 
     def __init__(
         self, kind, times=None, values=None, step=False, fn=None, takes_system=False, expression=None,
-        limits=(None, None),
+        limits=MappingProxyType({}),
     ):
         self.kind = kind
         self.times, self.values, self.step = times, values, step
@@ -63,15 +63,13 @@ class Trace:
     def rate(cls, given, values=None, *, step=False, min=None, max=None) -> "Trace":
         """the rate the field marches by (the field is a state of the march, from its value as the
         march starts): a table, a function ``(t)`` or ``(t, system)``, or an expression. ``min=`` and
-        ``max=`` hold the field within them (a number, or a function of the system): the limits of
-        its integrator"""
-        for kind, value in (("min", min), ("max", max)):
-            if value is not None and (isinstance(value, bool) or not (isinstance(value, numbers.Real) or callable(value))):
-                raise IllegalArgument(
-                    f"Trace.rate(..., {kind}={value!r}): a limit is a number or a function of the system"
-                )
+        ``max=`` hold the field within them, each a number, a path or an expression over the system's
+        paths, or a function ``(system, problem)`` (`engforge.limits`)"""
         made = cls._made("rate", given, values, step)
-        made.limits = (min, max)
+        try:
+            made.limits = sides(f"Trace.rate({given!r})", min=min, max=max)
+        except (TypeError, ValueError) as error:
+            raise IllegalArgument(str(error)) from None
         return made
 
     @classmethod
@@ -173,10 +171,10 @@ class Trace:
         `key` (a path from the run's system) as a declaration of the run. A `Trace.input` is a signal
         of the pre phase (`Signal.define`, untagged: in every problem) on the system, writing the
         field from this Trace (`source`), named ``<key>=Trace.input``. A `Trace.rate` is an
-        integrator (`Time.integrate`) of the field on the object holding it, at this Trace's rate,
-        with its limits (`add_var_constraint`), named in the problem by the field's path (as an
-        integrator of that object names its state), its declaration ``<key>=Trace.rate``. Refused
-        where the field is reached through an empty slot."""
+        integrator (`Time.integrate`) of the field on the object holding it, at this Trace's rate and
+        within its limits (their paths start from the run's system), named in the problem by the field's
+        path (as an integrator of that object names its state), its declaration ``<key>=Trace.rate``.
+        Refused where the field is reached through an empty slot."""
         from engforge.attr_dynamics import IntegratorInstance, Time
         from engforge.attr_signals import Signal, SignalInstance
         from engforge.problem.graph import graph
@@ -193,12 +191,16 @@ class Trace:
             decl = Signal.define(key, source)
             decl.name = f"{key}=Trace.input"
             return decl.name, SignalInstance(decl, system)
-        decl = Time.integrate(field.key, source)
+        for side, value in self.limits.items():
+            try:
+                locate(system, value)
+            except KeyError as error:
+                raise IllegalArgument(f"{key}={self!r}: {side} {value!r}: {error.args[0]}") from None
+        decl = Time.integrate(field.key, source, **self.limits)
         decl.name = f"{key}=Trace.rate"
-        for kind, value in zip(("min", "max"), self.limits):
-            if value is not None:
-                decl.add_var_constraint(value, kind=kind)
-        return key, IntegratorInstance(decl, field.comp)
+        inst = IntegratorInstance(decl, field.comp)
+        inst.limits_of = system
+        return key, inst
 
 
 def _table(kind, times, values):

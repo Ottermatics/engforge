@@ -522,6 +522,9 @@ _DECLARED = {
     "lhs": "reads",
     "rhs": "reads",
     "objective": "reads",
+    "limited": "reads",
+    "min": "reads",
+    "max": "reads",
     "rate": "reads",
     "integrated state": "writes",
 }
@@ -529,8 +532,8 @@ _DECLARED = {
 
 def _declared(sch, name):
     """the row of the declaration `name`: a signal reads its source and writes its targets; an
-    unknown is written by the solve; an equation or an objective reads its paths; an integrator
-    reads its rate and writes its state"""
+    unknown is written by the solve; an equation, a limit or an objective reads its paths; an
+    integrator reads its rate and writes its state; each reads what the sides of its limit do"""
     out = {"reads": set(), "writes": set()}
     for decl, dname, role, path, kind in sch._rows():
         if dname == name and isinstance(path, str) and path.strip():

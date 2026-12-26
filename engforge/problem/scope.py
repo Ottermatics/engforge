@@ -4,6 +4,7 @@ clock, the records of what it wrote and put back for the step around it, the pau
 it, its options and rows, and what it compiled (`plan`). A block is a verb's point, the solve of a
 solve point, or a block of code: its change log, and how it closes."""
 
+import math
 import sys
 import threading
 from collections.abc import Mapping
@@ -13,6 +14,7 @@ from greenlet import GreenletExit
 
 from engforge import configuration
 from engforge.expressions import STRATEGIES
+from engforge.limits import read
 from engforge.problem import checks, compiled, kernel, settle
 from engforge.problem.compiled import Plan
 from engforge.problem.options import (
@@ -964,7 +966,8 @@ class Scope:
     @property
     def dynamic_rate_eq(self):
         """a steady solve's equations: every rate equal to 0, or to the value ``steady=`` holds it
-        at (by its state's path)"""
+        at (by its state's path). A state with limits rests as in a march (`_rate_within`). Each goes by its
+        rate's name, with its state's where another equation has that name"""
         sesh = self.root  # (the run's: a block answers as its run)
         dxdt = sesh._dxdt
         base_eq = {}
@@ -987,16 +990,26 @@ class Scope:
                 f"steady: {', '.join(map(repr, unknown))} is no state of {sesh.system.identity} "
                 f"(its states: {', '.join(sorted(rates)) or 'none'})"
             )
-        at = {}  # an equation's name -> (the state it stands for first, the value its rate is held at)
+        states = sesh.plan.integrator_var_refs
+        within = dict(zip(states, compiled.limits_on(sesh.plan, states.values())))
+        others = sesh.plan.ref_attrs.get("solver.eq", {})
+        at = {}  # a rate (a function by itself: two may have one name) -> (the first state it is of, its value)
         for state, (name, ref) in rates.items():
-            value = held.get(state, 0.0)
-            first = at.setdefault(name, (state, value))
-            if first[1] != value:  # (two states of one rate: one equation)
-                raise IllegalArgument(
-                    f"steady: the rate {name!r} is held at {first[1]!r} for {first[0]!r} and at "
-                    f"{value!r} for {state!r}: one rate has one value"
-                )
-            base_eq[name] = _held_rate(ref, held[state]) if state in held else ref
+            own = f"{name} ({state})" if name in base_eq or name in others else name
+            if within[state] and state not in held:  # (its own, whatever other state has that rate)
+                base_eq[own] = _rate_within(ref, states[state], *within[state])
+                continue
+            rate, value = (name, ref.key if ref.key_override else None), held.get(state, 0.0)
+            if rate in at:  # (two states of one rate: one equation)
+                first, kept = at[rate]
+                if kept != value:
+                    raise IllegalArgument(
+                        f"steady: the rate {name!r} is held at {kept!r} for {first!r} and at "
+                        f"{value!r} for {state!r}: one rate has one value"
+                    )
+                continue
+            at[rate] = state, value
+            base_eq[own] = _held_rate(ref, value) if state in held else ref
         return base_eq
 
     @property
@@ -1041,6 +1054,33 @@ class Scope:
 
     def __str__(self):
         return f"Scope[{((self.root or self).verb or 'scope'):^12}][{str(self.session_id)[0:8]}-{str(self._problem_id)[0:8]}][{self.system.identity}]"
+
+
+def _rate_within(ref, x, lows, highs):
+    """the equation of the state `x` within its limits (`compiled.limits_on`): 0 exactly where a march rests,
+    which is where the rate is 0, and at a limit the rate pushes the state past (`drivers.integral_rate`;
+    elsewhere: `_held_by`)"""
+
+    def f(sys, prob):
+        rate, at = ref.value(sys, prob), x.value()
+        for low in lows:
+            rate = -_held_by(at - read(low, prob), -rate)
+        for high in highs:
+            rate = _held_by(read(high, prob) - at, rate)
+        return rate
+
+    f.within, f.rate = (x, lows, highs), ref
+    return ref.copy(key=f)
+
+
+def _held_by(room, push):
+    """`push` as a limit `room` away holds it: 0 where there is no push and room left, and where there is no room
+    and a push into the limit (Fischer and Burmeister's ``room + push - hypot(room, push)``). It changes with
+    both everywhere else, so that a solver sees what moves either, however near the limit is"""
+    if math.isinf(room) or math.isinf(push):
+        return min(room, push)
+    both, size = room + push, math.hypot(room, push)
+    return 2.0 * room * push / (both + size) if both > 0 else both - size
 
 
 def _held_rate(ref, value):

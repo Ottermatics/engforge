@@ -1,7 +1,5 @@
-from engforge.system_reference import *
 from engforge.logging import LoggingMixin
 
-# from engforge.execution_context import *
 import inspect
 
 import numpy as np
@@ -13,68 +11,6 @@ class SolverUtilLog(LoggingMixin):
 
 
 log = SolverUtilLog()
-
-
-# Constraints of a problem. Each is ``{"type": "eq" | "ineq", "value": f}`` where ``f()`` reads
-# the constraint off the system as it is now. The problem evaluates them together with its
-# objective, once per x (drivers.solve_min).
-def ref_to_val_constraint(
-    system,
-    comp,
-    ctx,
-    Xrefs,
-    var_ref,
-    kind,
-    val,
-):
-    """takes a var reference and a value and returns a function that can be used as a constraint for min/max cases. The function will be a function of the comp and the info dictionary. The function will return the difference between the var value and the value."""
-    p = var_ref
-    if isinstance(val, Ref):
-        if kind == "min":
-            fun = lambda comp, prob: p.value(comp, prob) - val.value(comp, prob)
-        else:
-            fun = lambda comp, prob: val.value(comp, prob) - p.value(comp, prob)
-        fun.__name__ = f"REF{val.comp}.{kind}.{p.key}"
-        ref = Ref(val.comp, fun)
-
-    # Function Case
-    elif callable(val):
-        if kind == "min":
-            fun = lambda comp, prob: p.value(comp, prob) - val(comp, prob)
-        else:
-            fun = lambda comp, prob: val(comp, prob) - p.value(comp, prob)
-        fun.__name__ = f"REF.{kind}.{val.__name__}"
-        ref = Ref(p.comp, fun)  # comp shouldn't matter
-
-    elif isinstance(val, (int, float)):
-        if kind == "min":
-            fun = lambda comp, prob: p.value(comp, prob) - val
-        else:
-            fun = lambda comp, prob: val - p.value(comp, prob)
-        fun.__name__ = f"REF.{kind}.{val}"
-        ref = Ref(p.comp, fun)  # comp shouldn't matter
-    else:
-        raise ValueError(f"bad constraint value: {val}")
-
-    return create_constraint(system, comp, Xrefs, "ineq", ref, ctx)
-
-
-def create_constraint(system, comp, Xref, contype: str, ref, prob):
-    """one constraint of a problem from the reference `ref` that computes it: ``value()`` is
-    ``ref.value(comp, prob)`` read off the system as it is now"""
-    assert contype in (
-        "eq",
-        "ineq",
-    ), f"bad constraint type: {contype}"
-
-    if comp.log_level < 5:
-        comp.debug(f"create constraint {contype} {ref}")
-
-    def value():
-        return ref.value(comp, prob)
-
-    value.__name__ = f"const_{contype}_{ref.comp.classname}_{ref.key}"
-    return {"type": contype, "value": value}
 
 
 def run_minimizer(objective, Xo, vars, constraints=(), **kw):
@@ -102,7 +38,10 @@ def global_search(Fc, Xo, vars, bounds=None, constraints=(), tol=None, options=N
     bounds = bounds or [[None, None]] * len(vars)
     open_ = [v for v, (lo, hi) in zip(vars, bounds) if lo is None or hi is None]
     if open_:
-        raise ValueError(f"search needs a min and a max on every unknown; missing on {open_}")
+        raise ValueError(
+            f"search needs a min and a max on every unknown, each a number (a path, an expression or a "
+            f"function is read at each x and bounds no search); missing on {open_}"
+        )
     cons = [
         sciopt.NonlinearConstraint(c["fun"], 0.0, 0.0 if c["type"] == "eq" else np.inf)
         for c in constraints or ()

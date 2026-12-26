@@ -23,6 +23,7 @@ graph TD
     electronics --> core
     learn --> core
     scaling --> core
+    linux -.-> scaling
 ```
 
 Dotted: useful, not required.
@@ -31,20 +32,20 @@ Dotted: useful, not required.
 
 | package | what it is for | needs | state |
 |---|---|---|---|
-| `engforge-econ` | costs, terms, levelized cost | core | converted to 1.0, 47 tests |
-| `engforge-thermo` | fluids, cycles, pipe networks | core, CoolProp, fluids | converted, 100 tests |
-| `engforge-structures` | beams, frames, plates, sections | core, econ, Pynite, sectionproperties | converted, 131 tests |
+| `engforge-econ` | costs, terms, levelized cost | core | converted to 1.0, 93 tests |
+| `engforge-thermo` | fluids, cycles, pipe networks | core, CoolProp, fluids | converted, 102 tests |
+| `engforge-structures` | beams, frames, plates, sections | core, econ, Pynite, sectionproperties | converted, 132 tests |
 | `engforge-data` | keeping runs and finding them again | core, pyarrow, fsspec, SQLAlchemy | to be rebuilt, section 6 |
-| `engforge-control` | state space: linearize, modes, responses | core | new name for what `engforge-3dyn` holds today |
+| `engforge-control` | state space: linearize, modes, responses | core | the state-space parts, 28 tests; the rest is new |
 | `engforge-vec` | vectors, rotations, frames, mass properties | numpy, SciPy, a little core | new |
 | `engforge-kin` | mechanisms: positions, velocities, accelerations | vec | new |
 | `engforge-electronics` | DC, AC and transient circuits, active parts included | core | new, tried (section 3) |
 | `engforge-learn` | a learned stand-in for an expensive calculation | core, scikit-learn | new, starts from structures' prediction |
 | `engforge-scaling` | running a problem's points elsewhere: processes, Ray | core, cloudpickle, Ray | new, interface in section 5 |
+| `engforge-linux` | setting a machine up to run all this: a laptop, a server, a container, a Ray worker | no code of the others; `scaling` says what a worker needs | new, starts from the core's old install files |
 
-**About splitting 3dyn.** The package holds no 3D code yet: all of it is the state-space mixin. So `vec` and `kin`
-are new code. The mixin fits neither: a circuit or a heating system wants state space without 3D. It is better off
-under its own name, `control`. The repository has no first commit yet, so the name is free to change now.
+**`control`, `vec` and `kin` are three packages.** State space has no 3D in it: a circuit or a heating system wants it
+as much as an aircraft does, so it is a package of its own. `vec` and `kin` are new code.
 
 ## 2. What each package takes from the core
 
@@ -122,6 +123,13 @@ Each starts with a small set of problems and refuses the rest.
 ### scaling
 - **In:** the runner of section 5 on a pool of processes, then the same on Ray.
 - **Checked against:** the same problem run here, bit for bit.
+
+### linux
+- **In:** one description of a machine that runs engforge (Python, the packages, their versions, the settings
+  `EnvVariable` reads), and from it: a script for a laptop or a server, WSL included, a container image, the
+  environment of a Ray worker.
+- **Checked against:** a clean container: it installs the released packages and runs their tests.
+- **Starts from:** the install files that stood in the core (`sandbox/linux/`).
 
 ## 4. How a package changes what the core does
 
@@ -278,7 +286,8 @@ Small packages with an exact answer to check against, in no order:
 ## 9. Order
 
 1. **data**, because 1.0 needs a way to keep a run.
-2. **control**: rename and first commit; nothing to write.
+2. **control**: first commit, then linearizing and modes.
 3. **vec**, with structures as its first user, then **kin**.
 4. **electronics**, which the trial shows is small.
-5. **scaling** and **learn**, when a model costs enough to need them.
+5. **scaling** and **learn**, when a model costs enough to need them; **linux** with scaling, when the first run leaves
+   the laptop.

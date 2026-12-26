@@ -100,7 +100,8 @@ class SolverMixin(SolveableMixin):
         over the unknowns' bounds, polished locally); otherwise as `solve` (the answer stays by
         default; no ``steady=``). Call it to run it: ``s.search()()``.
 
-        Every unknown needs a min and a max (``add_var_constraint``). ``config["options"]`` go to
+        Every unknown needs a min and a max, each a number (``Solver.declare_var("x", min=0.0, max=1.0)``
+        or ``vars={"x": {"min": 0.0, "max": 1.0}}``). ``config["options"]`` go to
         `scipy.optimize.differential_evolution` (``maxiter``, ``popsize``, ``seed``, ...); its first
         population is given by the unknowns' paths, ``config={"options": {"init": {"x": [...],
         "y": [...]}}}`` (at least five points), and evaluated as given.

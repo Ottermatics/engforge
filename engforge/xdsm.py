@@ -26,6 +26,8 @@ from collections.abc import Mapping
 import attrs
 import numpy as np
 
+from engforge.limits import SIDES, shown
+
 __all__ = ["xdsm"]
 
 
@@ -99,7 +101,7 @@ def xdsm(system, path=None, map=False, **selection) -> dict:
 
 def _document(system, refs, asks, swept, map=False) -> dict:
     paths = {}  # id(component) -> its path in the tree ("" for the system)
-    from engforge.binding import parts
+    from engforge.binding import has_side, parts
 
     for prefix, conf in parts(system):
         paths.setdefault(id(conf), prefix[:-1])
@@ -110,8 +112,10 @@ def _document(system, refs, asks, swept, map=False) -> dict:
     attrs = refs.get("attrs", {})
     decl = refs.get("type", {}).get("solver", {})
     pick = lambda kind: {n: decl[n] for n in attrs.get(kind, {}) if n in decl}
-    unknowns, equations = pick("solver.var"), pick("solver.eq")
-    limits, objectives = pick("solver.ineq"), pick("solver.obj")
+    unknowns, equations, objectives = pick("solver.var"), pick("solver.eq"), pick("solver.obj")
+    sides = [s for around in refs["limits"].values() for s in around if s.of.kind != "states" and has_side(s, asks)]
+    limits = [s for s in sides if s.of.kind == "limits" and s.path in attrs.get("solver.limit", {})]
+    bounds = [s for s in sides if s.of.path in unknowns and s.of.kind == "unknowns"]
 
     driver = "opt" if objectives else "solver"
     drivers = [{"id": driver, "name": "Optimizer" if objectives else "Solver",
@@ -141,10 +145,17 @@ def _document(system, refs, asks, swept, map=False) -> dict:
 
     for inst in unknowns.values():
         edge(driver, node(owner(inst.var)), inst.var.key)
-    for name, inst in list(equations.items()) + list(limits.items()):
-        for side in (inst.lhs, getattr(inst, "rhs", None)):
+    for name, inst in equations.items():
+        for side in (inst.lhs, inst.rhs):
             for ref in reads(side):
                 edge(node(owner(ref)), driver, name)
+    for one in limits:
+        for side in (one.inst.what, one.inst.limits[one.side]):
+            for ref in reads(side):
+                edge(node(owner(ref)), driver, one.of.path)
+    for one in bounds:  # (what an unknown limits is the driver's own)
+        for ref in reads(one.inst.limits[one.side]):
+            edge(node(owner(ref)), driver, one.path)
     for name, inst in objectives.items():
         for ref in reads(inst.obj_ref):
             edge(node(owner(ref)), driver, name)
@@ -170,7 +181,7 @@ def _document(system, refs, asks, swept, map=False) -> dict:
         "nodes": drivers + functions,
         "edges": [{"from": a, "to": b, "name": ", ".join(ns)} for (a, b), ns in edges.items()],
         "workflow": workflow,
-        "optpb": _optpb(unknowns, equations, limits, objectives, refs["limits"], asks),
+        "optpb": _optpb(unknowns, equations, limits, objectives, bounds),
     }
 
 
@@ -225,28 +236,35 @@ def _proc_id(name: str) -> str:
     return "p_" + name.replace(".", "-")
 
 
-def _bound(values, tightest):
-    """the bound of an unknown with the limits `values` (numbers, functions) as written, None without one"""
-    if any(callable(value) for value in values):
-        return "f(x)"
-    return f"{tightest(values):g}" if values else None
+def _optpb(unknowns, equations, limits, objectives, bounds) -> str:
+    """the problem in words: what is minimized or maximized, over what, subject to what (`bounds`, `limits`:
+    the sides it has of the limits its unknowns give, and of those declared on their own)"""
 
+    def within(what, sides) -> str:
+        """`what` between its `sides`: ``0.1 <= d <= room``; two of one side one after the other"""
+        given = {side: [shown(s.inst.class_attr.limits[side]) for s in sides if s.side == side] for side in SIDES}
+        numbers = {side: [v for v in given[side] if _is_text_number(v)] for side in SIDES}
+        for side, tightest in zip(SIDES, (max, min)):  # (of several numbers, the one that holds)
+            if len(numbers[side]) > 1:
+                keep = tightest(numbers[side], key=float)
+                given[side] = [keep, *(v for v in given[side] if v not in numbers[side])]
+        return "".join([*(f"{v} <= " for v in given["min"]), what, *(f" <= {v}" for v in given["max"])])
 
-def _optpb(unknowns, equations, limits, objectives, bounds, asks) -> str:
-    """the problem in words: what is minimized or maximized, over what, subject to what (`bounds`: the
-    limits of each unknown, by its path, of which it has those that `asks`, its selection, takes)"""
-    from engforge.binding import taken_limits
-
-    lines = [f"{getattr(inst.solver, 'kind', 'min')} {inst.solver.obj}" for inst in objectives.values()]
-    over = []
-    for name in unknowns:
-        lows, highs = taken_limits(bounds.get(name, ()), asks)
-        lo, hi = _bound(lows, max), _bound(highs, min)
-        over.append(f"{lo + ' <= ' if lo else ''}{name}{' <= ' + hi if hi else ''}")
+    lines = [f"{getattr(inst.solver, 'kind', 'min')} {shown(inst.solver.obj)}" for inst in objectives.values()]
+    over = [within(name, [s for s in bounds if s.of.path == name]) for name in unknowns]
     lines.append("over " + (", ".join(over) if over else "nothing"))
     for name, inst in equations.items():
-        lines.append(f"{name}: {inst.solver.lhs} = {inst.solver.rhs}")
-    for name, inst in limits.items():
-        lines.append(f"{name}: {inst.solver.lhs} >= {inst.solver.rhs}")
+        lines.append(f"{name}: {shown(inst.solver.lhs)} = {shown(inst.solver.rhs)}")
+    for name in dict.fromkeys(s.of.path for s in limits):
+        sides = [s for s in limits if s.of.path == name]
+        lines.append(f"{name}: {within(shown(sides[0].inst.solver.what), sides)}")
     lines.append(f"unknowns - equations = {len(unknowns) - len(equations)}")
     return "\n".join(lines)
+
+
+def _is_text_number(text) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True

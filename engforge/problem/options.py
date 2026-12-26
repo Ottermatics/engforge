@@ -162,10 +162,11 @@ def unknown_keyword(system, verb, key) -> IllegalArgument:
 
 
 def verb_inputs(system) -> frozenset:
-    """the names of `system`'s fields and slots: what a verb takes as an input by name"""
+    """the names of `system`'s fields and slots: what a verb takes as an input by name (its own tag says
+    nothing in its problems)"""
     import attrs
 
-    return frozenset(attrs.fields_dict(type(system))) | frozenset(system.slots_attributes())
+    return (frozenset(attrs.fields_dict(type(system))) | frozenset(system.slots_attributes())) - {"tag"}
 
 
 def parse_default(key, defaults, input_dict, rmv=False):

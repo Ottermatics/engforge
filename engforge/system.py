@@ -44,8 +44,8 @@ class System(SolverMixin, SolveableInterface):
 
     The table is made up of these system references, allowing low overhead recording of systems with many variables.
 
-    A system that is itself a state-space model (A/B/C/D matrices) also inherits engforge-3dyn's
-    `engforge_3dyn.DynamicsMixin`.
+    A system that is itself a state-space model (A/B/C/D matrices) also inherits engforge-control's
+    `engforge_control.DynamicsMixin`.
     """
 
     # Properties! (of the innermost open problem holding the system; None outside every problem)
@@ -69,12 +69,13 @@ class System(SolverMixin, SolveableInterface):
     @property
     def tags(self) -> dict:
         """what a problem can ask for by a tag (``tags=``): ``{tag: [paths]}`` of what this system declares
-        and holds now that carries it, an unknown and a state by their field (`engforge.selection`)"""
+        and holds now that carries it, an unknown and a state by their field, a limit's sides by the limit
+        (`engforge.selection`)"""
         from engforge.binding import declared
 
         found = {}
         for one in declared(self):
-            for tag in one.tags:
+            for tag in one.tags if one.side is None else ():
                 found.setdefault(tag, {})[one.path] = None
         return {tag: list(found[tag]) for tag in sorted(found)}
 

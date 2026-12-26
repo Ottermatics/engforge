@@ -31,9 +31,7 @@ class Heater(Component):
 class Control(Component):
     kp: float = field(default=0.2)  # duty per degree below the target
 
-    gain = Solver.declare_var("kp", tag="tune")
-    gain.add_var_constraint(0.0, "min")
-    gain.add_var_constraint(5.0, "max")
+    gain = Solver.declare_var("kp", min=0.0, max=5.0, tag="tune")
 
 
 @forge
@@ -337,8 +335,8 @@ res.dataframe["time"].iloc[-1]                     # -> 8.0
 - While problems are open inside one another, only the innermost runs its points.
 
 **Tags say what a problem has.** What a system declares (unknowns and their limits, equations,
-objectives, signals, integrated states, procedures) and the parts its slots hold may each carry a tag,
-or several (`tag="design"`, `tag="design,trim"`). One rule holds for all of them: **what has no tag is
+objectives, signals, integrated states, procedures) and the parts it holds may each carry a tag, or
+several (`tag="design"`, `tag="design,trim"`). One rule holds for all of them: **what has no tag is
 always there; what has one is there when the problem asks for it**, with `tags=`, on every verb.
 
 ```python
@@ -359,7 +357,8 @@ s.simulate(0.1, 2, tags="controlled,!J")()   # ... that does not add up J
 | `design` | everything with that tag |
 | `control.tune` | everything with that tag inside the part `control` |
 | `heater.size` | one thing, by its path: an unknown or a state by its field; an equation, a limit, an objective, a signal or a procedure by its name; a part by its slot |
-| `control.kp.max` | a limit of an unknown or of a state |
+| `strong.max` | one side of the limit declared as `strong` (`*.max`: every max) |
+| `!control.kp.max` | leaves out a side that goes with an unknown or a state |
 | `signals` | every one of a kind: `unknowns`, `limits`, `equations`, `objectives`, `signals`, `states`, `procedures`, `parts` |
 | `control.*`, `th*` | a pattern of any of these: a `*` is any text |
 | `!entry` | leaves out what `entry` names, whatever else asks for it; a part with everything in it |
@@ -368,29 +367,59 @@ s.simulate(0.1, 2, tags="controlled,!J")()   # ... that does not add up J
   alone are taken from what a plain call has (`tags="!heater"`).
 - An entry that names nothing the system has, with what the call puts in its slots, raises
   `IllegalArgument` before anything runs, with the nearest name there is.
-- A limit goes with its unknown: one with no tag is there wherever the unknown is, one with a tag where
-  it is asked for as well. Two limits of one kind that are both there both hold.
+- The `min=` and `max=` given to an unknown or a state go with it, wherever it is; a `Solver.limit` is a
+  declaration of its own, with its own tag. All those that are there hold.
 - What is declared `active=False` is there only where an entry is its path in full (no pattern:
   `tags="*"` turns none on).
 - A field may be declared an unknown under two tags, each with limits of its own, and a state may have
   two rates, each with a tag; a problem that asks for both rates of one state is refused.
-- **The tag of a slot** (`heater = Slot.define(Heater, tag="winter")`) covers what the part declares: a
-  problem that does not ask for it has none of the part's unknowns, equations, signals, states and
-  procedures (its values are recorded all the same), and the part's own tags count only where the part
-  is there. An entry that names something in the part by the part's name brings it (`heater.design`,
-  `heater.*`).
+- **The tag of a part** covers what the part declares: a problem that does not ask for it has none of
+  the part's unknowns, equations, signals, states and procedures (its values are recorded all the same),
+  and the tags of what the part declares count only where the part is there. An entry that names
+  something in the part by the part's name brings it (`heater.design`, `heater.*`).
+- A part has the tag of its slot, whatever the slot holds (`heater = Slot.define(Heater, tag="winter")`),
+  and its own, wherever it is held (`Heater(tag="winter")`: one member of a collection, or a component an
+  input puts in). Where both have one, asking for either brings it.
+- A component's own tag is a field of it, `tag`: it can be written (`s.heater.tag = ""` is no tag), by a
+  procedure too, and swept by its path (`s.solve(**{"heater.tag": ["", "off"]})` runs with the part and
+  without it). A class gives one to its objects by a plain value in its body (`tag = "winter"`), and
+  declares nothing else by that name. It is no column of a row, and says nothing in the component's own
+  problems.
 - A tag is a plain name: one with a dot, a `*` or a `!`, or that is the name of a kind, is refused where
   it is given.
 
 A solve left with no unknown evaluates, and says so with a `ProblemWarning` that names the unknowns it
 could have asked for; `vars=""` says that it solves for nothing on purpose.
 
-**A declaration is written in the class body that declares it**, its bounds and limits
-(`add_var_constraint`) with it, and belongs to that class, under one name. Once the class is built,
-these raise `SchemaError`, naming the declaration and what to do: a write of one of its attributes, a
-bound added to it, the same declaration in the body of a second class, and a write of a setting every
-declaration inherits (`Solver.on_missing = "error"`). A variant is a declaration of its own, with a tag;
-a bound that changes is a function of the system.
+**A limit** keeps a value at or above a `min`, at or below a `max`. It is given with an unknown or a
+state and goes with it, or declared by itself on any value:
+
+```python
+Solver.declare_var("kp", min=0.0, max=5.0)         # with an unknown
+Time.integrate("h", "dh", min=0.0, max="height")   # with a state
+Solver.limit("stress", max="allowable")            # on any value
+Solver.limit("flow / area", min=0.5, max=2.0)      # ... or an expression of them
+Solver.limit("kp", max=1.0, tag="gentle")          # one more on the unknown, asked for by its tag
+```
+
+- A side is a number, a path or an expression of the paths of what declares it (`max="0.5*room"`), or a
+  function `(system, problem)` of it and the problem running. Anything else is refused where it is
+  written, and so is a text that compares: `Solver.limit("stress <= allowable")` names
+  `Solver.limit('stress', max='allowable')`.
+- On a field the problem moves (an unknown, by any name its signals give it) a number is a bound given to
+  the optimizer, and of several the tightest holds; any other side is an inequality, read at each x. On any
+  other value every side is an inequality. A march holds a state within all the limits it has (see
+  "Limits of a state") and, unless it solves (`run_solver=True`), reads no other.
+- Each side goes by the name of what gives it: `kp.max` of the unknown `kp`, `strong.max` of the limit
+  declared as `strong`.
+- `vars={"wall": {"min": 0.01, "max": "0.5*depth"}}` gives a field that no declaration names its limits at
+  the call.
+
+**A declaration is written in the class body that declares it**, and belongs to that class, under one
+name. Once the class is built, these raise `SchemaError`, naming the declaration and what to do: a write
+of one of its attributes, the same declaration in the body of a second class, and a write of a setting
+every declaration inherits (`Solver.on_missing = "error"`). A variant is a declaration of its own, with a
+tag; a limit that changes names what it follows (`max="allowable"`).
 
 **A class is forged, once, before an object of it is made**, a subclass that only changes a default
 too (`Light = forge(type("Light", (Gas,), {"constant": 4124.2}))` makes one in a line). A base class
@@ -404,7 +433,7 @@ such a base where the forged class is defined, and a second `forge` of one class
 `tol`, `options` and `success_thresh`); `simulate(run_solver=True)` takes the settings of its solves
 the same way. `eval` given a solver option raises `IllegalArgument`, naming the verb that takes it.
 
-`search` needs a min and a max on every unknown (`add_var_constraint`); `config.options` go to
+`search` needs a min and a max on every unknown, each a number; `config.options` go to
 `scipy.optimize.differential_evolution` (`seed`, `maxiter`, `popsize`, …). A search that uses up
 its iterations or evaluations keeps its best point and reports `success` false; when that point
 breaks a limit it is put back, like any failed point.
@@ -456,22 +485,24 @@ string are split at the commas outside brackets (`obj="RSS(a, b), c"` is two obj
 - A pattern names the active declared ones of the parts that are there, and one that matches none is
   refused. A path in full names its one thing whatever its tags, and brings the part that has it. What
   `tags=` leaves out (`!entry`) is not there to be named: refused.
-- A named unknown is the one declared on that field and keeps every limit declared on it, whatever
-  their tags (`tags="!x.max"` leaves one out); a field is named by any path that reaches it (its object
-  held by two slots: either one). A field no declaration names is an unknown without limits, or with
-  those a dict gives (`vars={"w": {"min": 0.0, "max": 2.0}}`; a declared unknown given limits is
-  refused).
+- A named unknown is the one declared on that field, with the limits it was given there (`tags="!x.max"`
+  leaves one out; a `Solver.limit` on it is there where the `tags=` ask for it); a field is named by any
+  path that reaches it (its object held by two slots: either one). A field no declaration names is an
+  unknown without limits, or with those a dict gives (`vars={"w": {"min": 0.0, "max": 2.0}}`; a declared
+  unknown given limits is refused).
 - Names that leave no unknown raise `IllegalArgument`, and so do names that leave nothing to solve
   it for (name an `obj=` or `zeros=`: a value of the system, a field the loop body writes, or a
   problem run at each step by its label, `obj="SUM(runs.q[-1])"`); so does a path that is not on the
   system.
 
 **A steady solve.** `solve(steady=True)` makes every state the problem has (integrated fields and
-state-space states) an unknown and every rate an equation equal to 0; `steady={"x": 1.0}` holds the
-rate of the state `x` at 1.0 (an equation) and the others at 0. A key that is no state is refused,
-and so is one rate held at two values (two states of one rate). An integrated state goes by its
-field's path (`tank.h`), its equation by its rate's (`tank.dh`; a rate given as a function, by the
-function's name).
+state-space states) an unknown and every rate an equation equal to 0; `steady={"x": 1.0}` holds the rate
+of the state `x` at 1.0 (an equation) and the others at 0. A key that is no state is refused, and so is
+one rate held at two values (two states of one rate). An integrated state goes by its field's path
+(`tank.h`), its equation by its rate's (`tank.dh`; a rate given as a function, by the function's name;
+where another equation has that name, with its state's after it, `tank.dh (tank.top)`). A state with
+limits is where a march would come to rest: where its rate is 0 within them, or at a limit its rate
+pushes it past (`tank.dh` is that push still). A rate held at a value is held at it, limits or not.
 
 **An unknown that is a state.** A field may be both. A solve without `steady=` moves it as any unknown:
 it finds the value a march starts from. A simulate marches it by its rate.
@@ -489,11 +520,13 @@ tag, and ask for them in the solves they are for.
 
 **How a solve is solved.** The engine chooses the method from the problem's shape — no `method=` or
 `config` needed:
-- **A square set of equations with no objective** (as many `con_eq` / `zeros=` as unknowns, no
-  inequality and no finite bound) is a root-find: `scipy.optimize.root` drives the residual vector to
-  zero, reaching the root where a least-squares objective stalls near it
-  (`examples/ready/spool.py` off-design, `examples/ready/fixed_point.py`). The rates of a steady solve
-  are such equations, and so are the ones a march solves at its rates (`run_solver=True`).
+- **A square set of equations with no objective** (as many `con_eq` / `zeros=` as unknowns) is a
+  root-find: `scipy.optimize.root` drives the residual vector to zero, reaching the root where a
+  least-squares objective stalls near it (`examples/ready/spool.py` off-design,
+  `examples/ready/fixed_point.py`). It asks the model for nothing outside the bounds of the unknowns:
+  where `root` would leave them, `scipy.optimize.least_squares` looks within them, a root on a bound
+  included. A root that breaks another limit is none. The rates of a steady solve are such equations, and
+  so are the ones a march solves at its rates (`run_solver=True`).
 - **A single-unknown smooth objective with no constraints** is solved gradient-free (Nelder-Mead),
   which reaches a flat optimum that a finite-difference gradient floors short of
   (`examples/ready/multipoint.py`). It is a *local* search from the state the solve opens from: on a
@@ -509,7 +542,9 @@ tag, and ask for them in the solves they are for.
   a constrained minimization (SLSQP); `search` is differential evolution over the bounds.
 
 A root that does not converge falls back to the minimizer, and so does a root solve the model raises
-in (warned, naming the error); the engine's refusal (`IllegalArgument`) there raises at once. A
+in (warned, naming the error); the engine's refusal (`IllegalArgument`) there raises at once. A solve that
+does not converge says in its answer's message which unknowns ended at a bound, by the name of the limit
+(`wall is at its max 1 (wall.max)`), and which limits are broken there, and by how much. A
 system with more than one root, or a local optimizer with more than one optimum, reaches the one
 nearest the state the solve opens from,
 so a warm start or a physical initial guess selects the branch. A steady solve whose rates are 0 at
@@ -658,7 +693,7 @@ with s.solve(vars="heater.size", zeros="MEAN(runs.T[-1]) - 16") as pb:
     for place in s.sites:
         pb.simulate("adaptive", 2, site=place, name="runs")        # the runs labelled runs
 
-spare = Solver.con_ineq("heater.size", "MAX(loss, 0.5)")           # a declaration
+spare = Solver.limit("heater.size", min="MAX(loss, 0.5)")          # a declaration
 ```
 
 - **A path** (`heater.size`) is a field or a property of the problem's system, through its slots, read as
@@ -1035,8 +1070,9 @@ res["input_sets"][0]           # -> {'wall': 0.1}
 A point's solver output says whether it converged (`success`), where the solve started and ended
 (`Xstart`, `Xans`: the unknowns by path), its objective or its residuals (`Yobj`) and every equation
 and limit it held (`Ycon`), each by the name it is declared by: `turb.balance` (left side less right),
-`stress` (a `con_ineq`), `x.min` (a limit of the unknown `x`). A limit's value is how far it is from
-being broken, negative where it is.
+`tank.dh` (a rate of a steady solve: 0 where its state is at rest), `strong.max` (a side of the limit
+`strong`), `x.min` (of the unknown `x`). A limit's value is how far it is from being broken, negative where
+it is.
 
 `Result.__getitem__` is deliberately **not** column-like (`res["x"]` raises `KeyError`, because
 `output` is a legitimate variable name in real models) — reach for `res.dataframe["x"]`.
@@ -1156,14 +1192,13 @@ A problem that does not march reads a kept state as it is (its end); the transie
 put back are read by their labels (see "A value over time is a result", in Expressions).
 
 Make a variable a dynamic state with `Time.integrate(var, rate)`: `rate` is the path of a field or
-of a number property, or a function `f(sys, prob)` of the system and the open problem.
+of a number property, or a function `(system, problem)` of what declares it and the open problem.
 
-**Limits of a state.** `add_var_constraint(value, kind="min" | "max")` on an integrator
-(`fill = Time.integrate("h", "dh")`, then `fill.add_var_constraint(0, kind="min")`) holds its state
-within the limit: where the state is at or past its min and its rate is negative, or at or past its
+**Limits of a state.** The `min=` and `max=` of an integrator
+(`fill = Time.integrate("h", "dh", min=0.0, max="height")`), and a `Solver.limit` on its field, hold the
+state within them: where the state is at or past its min and its rate is negative, or at or past its
 max and its rate is positive, the rate is 0, and the march writes the state into its field within
-its limits. A limit is a number or a function of the integrator's system (`lambda s: s.floor`). It
-goes with its state as an unknown's does with its unknown, by its tag and `active`: `tags="!h.min"`
+its limits, each read where the state is. A steady solve finds where that comes to rest. `tags="!h.min"`
 leaves this one out, `tags="!limits"` every one.
 
 **Values over time (`Trace`).** A simulate takes a value over time where it takes an input value (a
@@ -1195,7 +1230,8 @@ signal of the pre phase (named `<field>=Trace.input`, a node of `pb.map`) whose 
 first in the declared order; its row is what an expression reads (the blocks run it after what writes
 that; one of the clock alone reads nothing of the system; a function's row is not known, and the pass
 keeps the declared order). A `Trace.rate` is an integrator of the field at the Trace's rate (`min=` /
-`max=` its limits), a state of the march from the field's value as the march starts. The rows record
+`max=` its limits, whose paths are the system's), a state of the march from the field's value as the march
+starts. The rows record
 the field, and the run puts it back as any input. `eval`, `solve` and `search` refuse a Trace, naming
 `simulate`; a Trace on a field that is no number is refused, and the rules of signals and integrators
 hold: a field another signal writes, a Trace.input on a state, a Trace.rate on a field an integrator
@@ -1213,7 +1249,7 @@ integrator declared on another scalar axis (`Years = Dim.define_axis("years", un
 integrators spanning two are refused.
 
 **State-space components.** A component whose dynamics are matrices (A/B/C/D) inherits the mixin of the
-engforge-3dyn package, `engforge_3dyn.DynamicsMixin`, whose README describes it. The core marches and solves
+engforge-control package, `engforge_control.DynamicsMixin`, whose README describes it. The core marches and solves
 such a part through the attributes `engforge.binding.STATE_SPACE` names, and refuses a class that lists
 dynamic state variables without being one when it is made.
 
@@ -1349,7 +1385,8 @@ function the rule cannot follow has its `refused` reason.
 differences `of` against `wrt` at the system's state now, by `scipy.optimize.approx_fprime` with a
 step relative to each input, on an evaluation of its own: each nudge is written, the system brought
 up to date, `of` read and everything put back; the problem itself does not run. By default `of` is
-the problem's equations, limits and objective and `wrt` its unknowns. It returns a DataFrame (rows
+the problem's equations (of a steady solve, the rates as they are, whatever limits their states have),
+limits and objective and `wrt` its unknowns. It returns a DataFrame (rows
 `of`, columns `wrt`); `df.attrs["skipped"]` lists, under `wrt`, the inputs that are not real numbers
 (a string, a component; an int held by a field declared `float` is still differenced), under `of`
 the outputs that are not numbers, and under `driven` the inputs a signal or procedure overwrites in

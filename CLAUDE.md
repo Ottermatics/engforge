@@ -41,7 +41,7 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
 #### Component (`engforge/components.py`) 
 - `SolveableInterface`: Common base providing tabulation, configuration, and solving
 - `Component`: Basic building block with evaluation and caching capabilities
-- State-space (A/B/C/D) models are the `engforge-3dyn` package's (`engforge_3dyn.DynamicsMixin`); the core
+- State-space (A/B/C/D) models are the `engforge-control` package's (`engforge_control.DynamicsMixin`); the core
   reads a state-space part through the attributes `engforge.binding.STATE_SPACE` names
 
 #### System (`engforge/system.py`)
@@ -81,11 +81,15 @@ EngForge is a sophisticated engineering systems framework that provides tabulati
   time where it takes an input value (`engforge.trace.Trace`, a table `(times, values)`, a function of
   `(t)` or `(t, system)`, or an expression with `time` the clock): its point declares it for the run
   (`compiled._named_at_call`), `Trace.input` as a pre signal writing the field, `Trace.rate` as an
-  integrator of it (`min=` / `max=` its limits); the other verbs refuse one. An integrator's
-  `add_var_constraint` limits its state in a march (`drivers.integral_rate`).
-- Declarations: `Solver.declare_var`, `Solver.constraint_equality` / `con_eq`,
-  `Solver.constraint_inequality` / `con_ineq`, `Solver.objective`. What a problem has of them, and of
-  the signals, integrators, procedures and slots, is one rule (`engforge/selection.py`): what has no
+  integrator of it (`min=` / `max=` its limits); the other verbs refuse one.
+- Declarations: `Solver.declare_var(var, min=, max=)`, `Solver.con_eq(lhs, rhs)`,
+  `Solver.limit(value, min=, max=)`, `Solver.objective(value, kind=)`,
+  `Time.integrate(var, rate, min=, max=)`. A side of a limit (`engforge/limits.py`) is a number, a path or
+  an expression of paths, or a function `(system, problem)`; what a problem makes of its limits is
+  `compiled.limits_of`: a bound or an inequality of a solve, what a march holds a state within
+  (`drivers._held`). What a problem has of the declarations, and of
+  the signals, integrators, procedures and parts (by the tag of the slot and the component's own field
+  `tag`), is one rule (`engforge/selection.py`): what has no
   tag (`tag=`) is always there, what has one where the call asks for it (`tags=`: tags, paths, kinds,
   patterns with `*`, `!x` leaves out); an entry that names nothing is refused. The options of each verb are in `engforge/problem/options.py`
   (`VERB_OPTIONS`); no field or slot takes their names (`RESERVED`).
@@ -182,7 +186,7 @@ The domains live in sibling repos, each depending on engforge:
 | Structures | `engforge-structures` | beam/FEA (PyNite), section + geometric properties, solid materials |
 | Economics | `engforge-econ` | time value of money, cost categorization/breakdown |
 | Data / reporting sinks | `engforge-data` | database, google sheets/drive, cloud, distributed; plots and reports |
-| State-space models | `engforge-3dyn` | `DynamicsMixin` (A/B/C/D matrices), its models, tests and `transient_control` example |
+| State-space models | `engforge-control` | `DynamicsMixin` (A/B/C/D matrices), its models, tests and `transient_control` example |
 
 When a task mentions domain physics, work in that sibling repo (they are separate
 working directories). Do NOT re-add domain code or its deps here.

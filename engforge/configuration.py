@@ -5,6 +5,7 @@ from engforge.logging import LoggingMixin, change_all_log_levels
 from engforge.env_var import EnvVariable
 from engforge.problem.graph import graph
 from engforge.properties import engforge_prop, properties_of
+from engforge.selection import own_tags
 import randomname
 import copy
 import operator
@@ -156,6 +157,29 @@ def _refuse_reserved(cls):
             f"{cls.__name__}: {', '.join(taken)} is the name of an option of a verb "
             f"(eval, solve, search, simulate), so no field or slot is named so: rename it"
         )
+
+
+def _tag_text(tag) -> str:
+    """the tags of an object (`Configuration.tag`) as text, each a plain name (`selection.own_tags`)"""
+    return ",".join(own_tags(tag))
+
+
+def _refuse_tag(cls, fields):
+    """every component has a `tag` (`Configuration.tag`): a class gives its objects one by a plain value of
+    that name; a field, a property or any other thing of its own by that name is refused (it would be lost,
+    or leave its objects out of the problems of what holds them)"""
+    if not any(a.name == "tag" for base in cls.__mro__[1:] for a in vars(base).get("__attrs_attrs__", ())):
+        return  # (`Configuration` itself)
+    given = vars(cls).get("tag")
+    of_its_own = "tag" in vars(cls).get("__annotations__", ()) or any(
+        field.name == "tag" and not field.inherited for field in fields
+    )
+    if of_its_own or not (given is None or isinstance(given, (str, list, tuple, set, frozenset))):
+        raise TypeError(
+            f"{cls.__name__}.tag: every component has a tag, by which a problem asks for it (tags=). Give the "
+            f"objects of the class one by a plain value (tag = 'standby'), or this another name"
+        )
+    own_tags(given)
 
 
 def _refuse_misplaced(cls):
@@ -676,6 +700,7 @@ def signals_slots_handler(cls, fields):
     slots, signals, solvers and integrators declared on the class.
     """
     log.debug(f"transforming signals and slots for {cls.__name__}")
+    _refuse_tag(cls, fields)
     fields = _inherited_as_written(cls, fields)
 
     # Fields
@@ -819,12 +844,17 @@ class Configuration(AttributedBaseMixin):
         kw_only=True,
     )
 
+    #: what a problem asks for the object by where a slot or a collection holds it (``tags=``), beside the tag of
+    #: that slot: one with a tag is in the problems that ask for it, one without in every problem
+    #: (`engforge.selection`). In the object's own problems it says nothing
+    tag: str = attr.ib(default="", converter=_tag_text, on_setattr=attr.setters.convert, kw_only=True)
+
     log_fmt = "[%(name)-24s]%(message)s"
 
     _subclass_init: bool = True
 
     # fields, other than slots, whose value decides which references exist
-    _structural_fields = ()
+    _structural_fields = ("tag",)
 
     def mark_changed(self):
         """explicitly mark this component changed: the write is routed like a field's. Use after
@@ -879,7 +909,7 @@ class Configuration(AttributedBaseMixin):
         if states:
             raise TypeError(
                 f"{cls.__name__} declares the states {list(states)} (dynamic_state_vars): a "
-                f"state-space model inherits engforge_3dyn.DynamicsMixin (the engforge-3dyn package), as "
+                f"state-space model inherits engforge_control.DynamicsMixin (the engforge-control package), as "
                 f"in class {cls.__name__}(..., DynamicsMixin)"
             )
 

@@ -12,6 +12,6 @@ class SolveableInterface(Configuration, TabulationMixin, SolveableMixin):
 @forge
 class Component(SolveableInterface):
     """Component is an Evaluatable configuration with tabulation, and solvable functionality. A
-    state-space model (A/B/C/D matrices) also inherits engforge-3dyn's `engforge_3dyn.DynamicsMixin`."""
+    state-space model (A/B/C/D matrices) also inherits engforge-control's `engforge_control.DynamicsMixin`."""
 
     pass

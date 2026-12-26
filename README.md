@@ -55,13 +55,14 @@ solver glue or MDAO boilerplate.
 | `@system_property` | a derived output (`Y = F(X)`), tabulated into every row. `cache=True` keeps the value until something it reads is written; `save=False` takes any value and keeps it out of rows |
 | `Slot.define(...)` | mount a component into a system (composition); optional/swappable |
 | `Signal.define(target, source)` | push a value from one place to another before/after execution |
-| `Solver.declare_var(...)` | mark a field (local or `slot.path`) the solver may change |
-| `Solver.constraint_equality / constraint_inequality` | residuals the solver drives to zero (balances) and bounds |
-| `Solver.objective(...)` | a quantity to minimize or maximize |
-| `Time.integrate(var, rate)` | make a variable a dynamic state for transient runs |
+| `Solver.declare_var(var, min=, max=)` | an unknown: a field (local or `slot.path`) the solver may change, within its limits |
+| `Solver.con_eq(lhs, rhs)` | an equation: two values the solver makes equal (a balance) |
+| `Solver.limit(value, min=, max=)` | a value kept at or above, at or below a number, another value or an expression |
+| `Solver.objective(value, kind=)` | a value to minimize or maximize |
+| `Time.integrate(var, rate, min=, max=)` | make a variable a dynamic state for transient runs, held within its limits |
 | `@Solver.procedure` | a method the problem runs on every evaluation (a fan-out, a black-box call, a nested solve) |
 | **tags** | what a problem has: what has no tag is always there, what has one when the call asks for it (`solve(tags="design")`), which **re-scopes** one model (design vs. off-design, …) without rewriting it |
-| `eval` / `solve` / `search` / `simulate` → problem → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. A verb builds a problem and runs nothing; calling the problem runs it and returns a `Result` (`tank.solve()()`), and `with tank.solve() as p:` opens it around a block, where `while p.next():` runs a loop body at each of its steps. Each takes `revert=` (what stays on the system afterwards) and `carry=` (where each point of a sweep starts), and each is its own problem, so they nest |
+| `eval` / `solve` / `search` / `simulate` → problem → `Result` | the verbs on a `System`: evaluate without solving · solve · global optimization · march the transients. A verb builds a problem and runs nothing; calling the problem runs it and returns a `Result` (`tank.solve()()`), and `with tank.solve() as p:` opens it around a block, where `while p.next():` runs a loop body at each of its steps. Each takes `revert=` (what stays on the system afterwards) and `after=` (the run it goes on from), and each is its own problem, so they nest |
 
 **Problem types this expresses:** feed-forward design studies · balanced networks (jet engines, pipe
 nets, drivetrains) · coupled multidisciplinary fixed points (aero↔structure) · multipoint / multi-site
@@ -87,9 +88,8 @@ class Tank(System):
     def volume(self) -> float:                  # Y = F(X)
         return self.area * self.height
 
-    grow = Solver.declare_var("height")                       # free variable
-    grow.add_var_constraint(0.0, "min")                       # height >= 0
-    fill = Solver.constraint_equality("volume", "target_volume")  # drive volume - target -> 0
+    grow = Solver.declare_var("height", min=0.0)              # the unknown: height, 0 or more
+    fill = Solver.con_eq("volume", "target_volume")           # the equation: volume equals the target
 
 tank = Tank()
 result = tank.solve()()     # build the problem and run it: the answer stays on the object
@@ -97,7 +97,7 @@ tank.height, tank.volume    # -> (5.0, 10.0)
 result.dataframe            # the solve, tabulated
 ```
 
-Change `Solver.constraint_equality` to a `Solver.objective`, add a slot for a pump, sweep
+Change `Solver.con_eq` to a `Solver.objective`, add a slot for a pump, sweep
 `area=[1,2,3]`, or declare a `Time.integrate` to make it transient — the model stays the same; what
 you ask of it changes.
 

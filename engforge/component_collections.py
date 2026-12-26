@@ -149,7 +149,7 @@ class ComponentIter(Component):
 
     # the active item's key when not wide: it decides which item's references the system sees
     current_item: iter_tkn = attr.ib(factory=lambda: None, hash=False, eq=False)
-    _structural_fields = ("current_item",)
+    _structural_fields = ("tag", "current_item")
 
     # what holds the components
     _container = _MemberDict

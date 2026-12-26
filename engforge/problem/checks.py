@@ -12,7 +12,7 @@ import re
 import attrs
 
 from engforge import configuration
-from engforge.binding import declared, declared_by, excluded, left_out, parts, slot_out, unmatched
+from engforge.binding import Declared, declared, declared_by, excluded, left_out, parts, slot_out, unmatched
 from engforge.expressions import split_top
 from engforge.problem.compiled import (
     _declared_named, _is_value_of, _names_nothing, _read_option, _step_code_term, arrangement_map,
@@ -20,7 +20,7 @@ from engforge.problem.compiled import (
 from engforge.problem.graph import graph
 from engforge.problem.options import asked, IllegalArgument
 from engforge.results import RECORD_KEYS
-from engforge.selection import matcher, names, nearest
+from engforge.selection import matcher, names, nearest, own_tags
 from engforge.system_reference import Ref
 
 
@@ -52,7 +52,11 @@ def _check_tags(run, matrices=(), rows=()):
 def _refuse_unmatched(system, selection, left, given=()):
     """refuse the first of the entries `left` of `selection` that names nothing of the components `given`
     either (``(path, component)``), with the nearest there is and the tags there are"""
-    brought = [d for path, comp in given for d in declared(comp, under=f"{path}.")]
+    brought = [
+        d
+        for path, comp in given
+        for d in (Declared(path, "parts", own_tags(comp.tag), owner=comp), *declared(comp, under=f"{path}."))
+    ]
     if brought:
         still = unmatched(selection, brought)
         left = [entry for entry in left if entry in still]
@@ -66,6 +70,9 @@ def _refuse_unmatched(system, selection, left, given=()):
     near = nearest(entry, [*tags, *(d.path for d in there)])
     if by_field is not None:  # (the name of an unknown's or a state's declaration)
         says += f": {entry} declares {by_field!r}, and is asked for by that path"
+    elif any(d.path == entry and d.of is not None for d in there):
+        what = next(d.of.path for d in there if d.path == entry)
+        says += f" to ask for: that limit goes with {what}, and is left out by {'!' + entry!r}"
     elif near is not None:
         says += f": did you mean {near!r}?"
     raise IllegalArgument(f"{says} (its tags: {', '.join(tags) or 'none'}; what has no tag needs no asking)")
@@ -340,7 +347,7 @@ def _given_code(problem, inputs, selection, found):
     input, added to `found`; one put in a slot the problem leaves out runs nothing"""
     system = problem.system
     for path, comp in _components_given(system, [inputs], problem._sequence or ()):
-        if not slot_out(system, selection, path):
+        if not slot_out(system, selection, path, comp):
             _code_of(comp, f"{path}.", selection, found=found)
 
 
@@ -688,12 +695,20 @@ def _readers(problem, root) -> list:
     """``(what it is, kind, what)`` of what this problem reads at its answer, from its references
     (`root`, the open context): each expression its call names as its objective or an equation (kind
     ``call``: its text), and, for a solve or a search, each declared objective, equation and limit it
-    has (kind ``decl``: ``(the object declaring it, its name)``)"""
+    has (kind ``decl``: ``(the object declaring it, its name)``); a march, its rates and its states' limits"""
     refs = getattr(root.plan, "_sys_refs", None) or {}
     chosen = refs.get("attrs") or {}
     types = (refs.get("type") or {}).get("solver") or {}
     answers = problem.verb in ("solve", "search")  # (an eval reads no answer)
     out = []
+
+    def read_by_limits(plan):
+        """the sides read as the problem goes (a number is none)"""
+        for one in plan.limits:
+            if not isinstance(one.limit, (int, float)) or one.of is None:
+                own = one.giver.name.rpartition(".")[2]  # (its name in the class that declares it)
+                out.append((f"the limit {one.name!r}", "decl", (one.giver.owner, own)))
+
     if problem.verb == "simulate":  # (a march reads its rates from each state on)
         for inst in (getattr(root.plan, "integrators", None) or {}).values():
             owner = getattr(inst, "system", None)
@@ -705,11 +720,11 @@ def _readers(problem, root) -> list:
                 out.append((label, "decl", (owner, rate)))
             elif isinstance(getattr(owner, "__dict__", None), dict):  # (a field: it is what is read)
                 out.append((label, "addr", (graph.uid(owner), rate)))
+        read_by_limits(root.plan)
         return out
     for option, part, what, texts in (
         ("obj", "solver.obj", "objective", root.plan._named_objs),
         ("zeros", "solver.eq", "equation", root.plan._named_zeros),
-        (None, "solver.ineq", "limit", ()),
     ):
         for scoped in chosen.get(part) or {}:
             if scoped in texts:
@@ -725,6 +740,8 @@ def _readers(problem, root) -> list:
             name = next((n for n, s in solvers.items() if s is declared), None)
             if name is not None:
                 out.append((f"the {what} {scoped!r}", "decl", (owner, name)))
+    if answers:
+        read_by_limits(root.plan)
     return out
 
 def _check_read_by(problem, run, child_run=None):

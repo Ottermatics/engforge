@@ -50,12 +50,18 @@ class Dim:
         return axis
 
     @takes_keywords
-    def integrate(self, var: str, rate, *, mode="euler", tag=None, active=True):
-        """declare an integrator that marches `var` along this axis at `rate` (a path to a field
-        or a property): the derivative of `var` along the axis is `rate`"""
+    def integrate(self, var: str, rate, *, min=None, max=None, tag=None, active=True):
+        """declare an integrator that marches `var` along this axis at `rate`: the derivative of `var` along
+        the axis is `rate`, a path to a field or a property, or a function (system, problem)
+
+        :param min: a march holds `var` at or above it (`engforge.limits`: a number, a path or an expression
+            of paths, a function): where `var` is at it and its rate is negative, its rate is 0
+        :param max: a march holds `var` at or below it
+        :param tag: the names a problem asks for it by (``simulate(tags=...)``); without one it is in every
+            problem"""
         from engforge.attr_dynamics import Integrator
 
-        return Integrator.integrate(var, rate, mode=mode, active=active, tag=tag, axis=self)
+        return Integrator.along(self, var, rate, min=min, max=max, tag=tag, active=active)
 
     def __copy__(self):
         return self

@@ -16,7 +16,7 @@ problem holds the object, kept on it only that long. Nothing is cached on the ob
 from typing import NamedTuple
 
 from engforge.problem.graph import WIDE, graph
-from engforge.selection import DEFAULT, KINDS, Selection, names_it
+from engforge.selection import DEFAULT, KINDS, Selection, names_it, own_tags
 from engforge.system_reference import Ref
 
 #: the attribute names a sub-component's records leave out
@@ -28,8 +28,8 @@ SKIPPED_NAMES = (
 )
 #: the tables of the dynamics (each empty when nothing of the kind is in the tree)
 DYNAMICS = ("dynamics.state", "dynamics.input", "dynamics.rate", "dynamics.output")
-#: a state-space part: an object whose class sets ``_state_space = True`` (as the engforge-3dyn
-#: package's `engforge_3dyn.DynamicsMixin` does). A problem reads these of it and nothing else: whether
+#: a state-space part: an object whose class sets ``_state_space = True`` (as the engforge-control
+#: package's `engforge_control.DynamicsMixin` does). A problem reads these of it and nothing else: whether
 #: it has states (`is_dynamic`); the field names of its states, inputs and outputs (three lists); the
 #: values of its states and inputs (two arrays); `create_dynamic_matricies()`, which builds its matrices
 #: from its parameters; `step(t, dt, X, U, set_Y)`, the time differential of the state X under the
@@ -104,33 +104,40 @@ def _two_under_one_name(named, prefix, first, second):
 
 
 class Declared(NamedTuple):
-    """one thing a system has that a problem asks for by name: something declared, a limit of an unknown
-    or of a state, or a part"""
+    """one thing a system has that a problem asks for by name: something declared, a side of the limit it
+    gives, or a part"""
 
-    path: str  #: its name in the problem: an unknown's and a state's is its field's path, a limit's that
-    #: with ``.min`` or ``.max``, a part's its own, any other's the path of its declaration
+    path: str  #: its name in the problem: an unknown's and a state's is its field's path, a part's its
+    #: own, any other's the path of its declaration; a side's is that of what gives it with ``.min`` or ``.max``
     kind: str  #: one of `selection.KINDS`
     tags: tuple = ()
     active: bool = True
     name: str = ""  #: the path of the declaration itself (a part's: empty)
     owner: object = None  #: the object that declares it (a part: what is there, None in an empty slot)
     inst: object = None  #: the instance of the declaration (a procedure's: its mode)
-    limit: dict = None  #: a limit, as its declaration keeps it (``type``, ``value``)
-    of: "Declared" = None  #: the declaration a limit is written on
+    side: str = None  #: of a side: ``min`` or ``max``
+    of: "Declared" = None  #: and what gives it: an unknown, a state or a limit
+
+    @property
+    def called(self) -> tuple:
+        """what an entry of ``tags=`` names it by, as `Selection.asks` and `Selection.leaves` take it"""
+        return ((self if self.of is None else self.of).path, self.tags, self.kind, self.side)
 
 
-_SOLVED = {"var": "unknowns", "eq": "equations", "ineq": "limits", "obj": "objectives"}
+_SOLVED = {"var": "unknowns", "eq": "equations", "limit": "limits", "obj": "objectives"}
 
 
-def limits_on(one):
-    """the limits declared on `one` (`Declared`: an unknown or a state), each named by its path and its kind"""
-    for con in one.inst.class_attr.constraints:
-        yield Declared(f"{one.path}.{con['type']}", "limits", con["tags"], con["active"], one.name, one.owner, one.inst, con, one)
+def sides_of(one):
+    """the sides of the limit that `one` gives (`Declared`: an unknown, a state or a limit), each named by its
+    path and the side; those of a limit carry its tags"""
+    tags = one.tags if one.kind == "limits" else ()
+    for side in one.inst.class_attr.limits:
+        yield Declared(f"{one.path}.{side}", "limits", tags, one.active, one.name, one.owner, one.inst, side, one)
 
 
 def declared_by(prefix, obj):
     """what `obj`, the object at the dotted prefix `prefix`, declares (`Declared`): its signals, what it
-    solves for and its integrators, each limit after what it is a limit of, and its procedures"""
+    solves for and its integrators, each side of a limit after what gives it, and its procedures"""
 
     for name, inst in (getattr(obj, "signals", None) or {}).items():
         at = f"{prefix}{name}"
@@ -140,12 +147,12 @@ def declared_by(prefix, obj):
         path = f"{prefix}{decl.var}" if decl.slvtype == "var" else at
         one = Declared(path, _SOLVED[decl.slvtype], inst.tags, inst.is_active(), at, obj, inst)
         yield one
-        yield from limits_on(one)
+        yield from sides_of(one)
     for name, inst in (getattr(obj, "transients", None) or {}).items():
         at = f"{prefix}{name}"
         one = Declared(f"{prefix}{inst.var}", "states", inst.tags, inst.is_active(), at, obj, inst)
         yield one
-        yield from limits_on(one)
+        yield from sides_of(one)
     procedures = getattr(type(obj), "procedures_classdef", None)
     for name, (tags, mode) in (procedures() if procedures is not None else {}).items():
         at = f"{prefix}{name}"
@@ -161,7 +168,7 @@ def declared(system, under=""):
 
     def part(path, obj):
         holder, _, name = path.rpartition(".")
-        return Declared(under + path, "parts", _part_tags(at.get(holder), name), owner=obj)
+        return Declared(under + path, "parts", _part_tags(at.get(holder), name, obj), owner=obj)
 
     for prefix, obj in parts(system, empty=True, others=others):
         at[prefix[:-1]] = obj
@@ -176,9 +183,13 @@ def declared(system, under=""):
         yield part(path, obj)
 
 
-def _part_tags(holder, name) -> tuple:
-    """the tags of the slot `name` of the object `holder` (a member has none of its own)"""
-    return graph.schema(type(holder)).slot_tags.get(name, ()) if holder is not None else ()
+def _part_tags(holder, name, part) -> tuple:
+    """the tags of the component `part` (None: an empty slot) where the object `holder` holds it by `name`: the
+    slot's (a member of a collection has none) and its own"""
+    slot = graph.schema(type(holder)).slot_tags.get(name, ()) if holder is not None else ()
+    if part is None or not part.tag:
+        return slot
+    return (*slot, *(tag for tag in own_tags(part.tag) if tag not in slot))
 
 
 def left_out(system, selection, prefix="") -> frozenset:
@@ -194,7 +205,7 @@ def left_out(system, selection, prefix="") -> frozenset:
         for name, obj in graph.held(holder, WIDE):
             if id(obj) in inside:
                 continue
-            path, tags = f"{at}{name}", _part_tags(holder, name)
+            path, tags = f"{at}{name}", _part_tags(holder, name, obj)
             brought = prefix + names[id(obj)] in selection.brought and not selection.leaves(path, tags, "parts")
             if brought or selection.holds(path, tags):
                 inside.add(id(obj))
@@ -209,7 +220,7 @@ def excluded(system, selection) -> dict:
         return {}
     out, kept = {}, set()
     for one in declared(system):
-        by = selection.leaves(one.path, one.tags, one.kind)
+        by = selection.leaves(*one.called)
         if by is None:
             kept.add(one.path)
         else:
@@ -217,42 +228,46 @@ def excluded(system, selection) -> dict:
     return {path: by for path, by in out.items() if path not in kept}
 
 
-def slot_out(system, selection, path) -> bool:
-    """whether the slot at `path` (filled or not) is left out of a problem on `system` that asks for
-    `selection`: what an input puts there is not in the problem"""
+def slot_out(system, selection, path, given) -> bool:
+    """whether a problem on `system` that asks for `selection` leaves out the component `given` where an
+    input puts it in the slot at `path`"""
     names = {prefix[:-1]: obj for prefix, obj in parts(system)}
     holder, _, name = path.rpartition(".")
     if holder not in names:
         return False
-    return holder in left_out(system, selection) or not selection.holds(path, _part_tags(names[holder], name))
+    return holder in left_out(system, selection) or not selection.holds(path, _part_tags(names[holder], name, given))
 
 
 def unmatched(selection, there) -> tuple:
     """the entries of `selection` that name none of `there` (`Declared`), as they were written (an exclusion
-    with its ``!``). ``default``, a kind and ``*`` are always there to ask for"""
+    with its ``!``). ``default``, a kind and ``*`` are always there to ask for; a side of the limit an unknown
+    or a state gives goes with it, and is there to leave out only"""
     known = (DEFAULT, "*", *KINDS)
     wanted = [(e, e) for e in selection.take if e not in known]
     wanted += [(f"!{e}", e) for e in selection.leave if e not in known]
     if not wanted:
         return ()
     there = list(there)
+    asked = [d for d in there if d.of is None or d.of.kind == "limits"]
     return tuple(
-        written for written, e in wanted if not any(names_it(e, d.path, d.tags, d.kind) for d in there)
+        written
+        for written, e in wanted
+        if not any(names_it(e, *d.called) for d in (there if written != e else asked))
     )
 
 
-def taken_limits(limits, selection, named=False) -> tuple:
-    """``(mins, maxes)``, each a number or a function of its system: of the limits declared on one unknown
-    or state (`limits`, `Declared`) those a problem has that asks for `selection`: where it has the
-    declaration a limit is written on, the limits of it that `selection` takes. With `named` (the unknown
-    is named at the call) every one whatever its tags, but those an exclusion names or that are not
-    active"""
-    takes = lambda one, tags: selection.takes(one.path, tags, one.kind, one.active)
-    lows, highs = [], []
-    for one in limits:
-        if takes(one, ()) if named else takes(one.of, one.of.tags) and takes(one, one.tags):
-            (lows if one.limit["type"] == "min" else highs).append(one.limit["value"])
-    return tuple(lows), tuple(highs)
+def has_side(side, selection, named=False) -> bool:
+    """whether a problem that asks for `selection` has `side` (`sides_of`): where no exclusion names it, with
+    what gives it (`Selection.takes`; `named`: its call gives that, an unknown it names or a state it gives a
+    rate); a side of a limit also where an entry names that side (``strong.max``)"""
+    one = side.of
+    if selection.leaves(*side.called):
+        return False
+    if named or selection.takes(one.path, one.tags, one.kind, one.active):
+        return True
+    if one.kind != "limits":
+        return False
+    return selection.asks(*side.called) if one.active else side.path in selection.take
 
 
 def bind(system, selection=None, *, check_dynamics=True, records=True) -> Binding:
@@ -339,8 +354,8 @@ class _Tables:
     - ``type``: the declarations' instances: every signal, unknown, equation, limit and objective
       declared, whether it has it or not (one named at the call need not be asked for), and the
       integrators it has;
-    - ``limits``: the limits of each unknown and state, by its path (`Declared`), whether it has them or
-      not (`taken_limits` says);
+    - ``limits``: the sides of what each unknown, state and limit gives, by the path of that (`Declared`),
+      whether it has them or not (`has_side` says);
     - ``procedures``: ``{name: (object, method name, mode)}`` of those it runs;
     - ``missing``: what it has that reaches into an empty slot, with its ``on_missing`` policy;
     - ``dynamic_comps``: the state-space parts it has."""
@@ -356,9 +371,14 @@ class _Tables:
     def add(self, prefix, comp):
         """what `comp`, the part at the dotted prefix `prefix`, declares"""
         for one in declared_by(prefix, comp):
-            has = self.selection.takes(one.path, one.tags, one.kind, one.active)
             if one.of is not None:
                 self.limits.setdefault(one.of.path, []).append(one)
+                if one.of.kind == "limits" and has_side(one, self.selection):
+                    self._side(one)
+                continue
+            has = self.selection.takes(one.path, one.tags, one.kind, one.active)
+            if one.kind == "limits":
+                self.types["solver"][one.path] = one.inst
             elif one.kind == "procedures":
                 if has:
                     self.procedures[one.path] = (comp, one.path[len(prefix) :], one.inst)
@@ -383,9 +403,17 @@ class _Tables:
             for end, ref in refs.items():
                 self.attrs[f"{family}.{end}"][one.name] = ref
 
+    def _side(self, side):
+        """how far a value is inside a side of its limit, by the side's path (``strong.max``)"""
+        ref = side.inst.within(side.side)
+        if ref is None:  # (what is limited, or the side, is in an empty slot)
+            self.missing[side.path] = "warn"
+        else:
+            self.attrs["solver.limit"][side.path] = ref
+
     def _solved(self, one, has):
-        """an unknown's, an equation's, a limit's or an objective's reference. Two declarations of one field
-        are one unknown, that the problem has where it has either"""
+        """an unknown's, an equation's or an objective's reference. Two declarations of one field are one
+        unknown, that the problem has where it has either"""
         # (here, not at the top: the problem package imports this module)
         from engforge.problem.options import IllegalArgument
 

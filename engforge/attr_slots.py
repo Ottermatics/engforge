@@ -66,8 +66,9 @@ class Slot(ATTR_BASE):
         :param none_ok: the slot may hold None (given at init or assigned later); otherwise None is refused
         :param default_ok: will create the slot class with no input if true
         :param dflt_kw: a dictionary of input in factory for custom inits overrides defaults_ok
-        :param tag: the names a problem asks for the part by (``solve(tags="winter")``): what it holds, with
-            all it declares, is in a problem only where it asks for it. Its values are recorded all the same
+        :param tag: the names a problem asks for the part by (``solve(tags="winter")``), beside those of the
+            component it holds (``Heater(tag="spare")``): what it holds, with all it declares, is in a problem
+            only where it asks for it. Its values are recorded all the same
         """
         from engforge.components import Component
         from engforge.component_collections import ComponentIter

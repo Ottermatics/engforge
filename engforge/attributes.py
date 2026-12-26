@@ -4,10 +4,11 @@ on init an instance of `Instance` type for any ATTR_BASE subclass is created"""
 
 import functools
 import inspect
+from types import MappingProxyType
 
 import attrs, uuid
+from engforge.limits import locate
 from engforge.logging import LoggingMixin
-from engforge.selection import own_tags
 
 
 class ATTRLog(LoggingMixin):
@@ -20,6 +21,8 @@ log = ATTRLog()
 class AttributeInstance:
     class_attr: "ATTR_BASE"
     system: "System"
+    #: what the paths of its limits start from, where that is not its system (`trace.Trace.declare`)
+    limits_of = None
     classname: str = "attribute"  # for ref compatability
 
     # __slots__ = ["system", "class_attr"]
@@ -32,6 +35,13 @@ class AttributeInstance:
     def compile(self, **kwargs):
         # raise NotImplementedError("Override Me!")
         pass
+
+    @property
+    def limits(self) -> dict:
+        """the sides of the limit its declaration gives (``min``, ``max``), each found on its system as it
+        holds its parts now (`limits.locate`); None: it goes through an empty slot"""
+        on = self.system if self.limits_of is None else self.limits_of
+        return {side: locate(on, value) for side, value in self.class_attr.limits.items()}
 
     def as_ref_dict(self) -> dict:
         log.info(f"pass - as ref {self}")
@@ -64,10 +74,13 @@ def _refuse(message):
 
 def takes_keywords(declare):
     """a declaration (`Solver.declare_var`, `Signal.define`, ...) takes the keywords its signature names:
-    another one is refused where it is written, naming those it takes; ``tags=``, what a problem asks
-    with, by ``tag=``"""
+    another one is refused where it is written, naming those it takes, and so is a value given by position
+    that goes by its keyword; ``tags=``, what a problem asks with, by ``tag=``"""
     parameters = inspect.signature(declare).parameters
     named = [f"{p.name}=" for p in parameters.values() if p.kind is p.KEYWORD_ONLY]
+    placed = [p.name for p in parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD]
+    shown = [name for name in placed if name not in ("cls", "self")]
+    any_number = any(p.kind is p.VAR_POSITIONAL for p in parameters.values())
 
     @functools.wraps(declare)
     def checked(*args, **given):
@@ -78,6 +91,11 @@ def takes_keywords(declare):
             if key == "tags":
                 says = f"tags= is what a problem asks with; a declaration carries tag={value!r}"
             raise TypeError(f"{declare.__qualname__}: {says}")
+        if len(args) > len(placed) and not any_number:
+            raise TypeError(
+                f"{declare.__qualname__}: {args[len(placed)]!r} is given by position, and what follows "
+                f"{', '.join(shown)} goes by its keyword ({', '.join(named)})"
+            )
         return declare(*args, **given)
 
     return checked
@@ -155,27 +173,6 @@ class DeclarationType(type):
                 f"(the same {kind} call)."
             )
 
-    def _add_limit(cls, value, kind, tag, active):
-        """a limit of what the declaration moves (``add_var_constraint``), beside those it has: a problem
-        that takes several keeps within each"""
-        assert cls._kind is not cls, f"a limit is added to a declaration, not to {cls.__name__}"
-        if isinstance(value, bool) or not (isinstance(value, (int, float)) or callable(value)):
-            raise TypeError(f"{cls.name}: a limit is a number or a function, got {value!r}")
-        if kind not in ("min", "max"):
-            raise ValueError(f"{cls.name}: a limit is a 'min' or a 'max', got {kind!r}")
-        cls._check_bound(kind, value)
-        cls.constraints.append({"type": kind, "value": value, "active": active, "tags": own_tags(tag)})
-
-    def _check_bound(cls, kind, value):
-        """refuse a bound given to a built declaration"""
-        if cls._owner is not None:
-            _refuse(
-                f"{cls._owner}.{cls.name}: a bound of a built declaration is not added or changed ({kind} "
-                f"{value!r} of {cls.var!r}). Declare it in the class body of {cls._owner}, after the "
-                f"declaration ({cls.name}.add_var_constraint). A bound that changes is a function of the "
-                f"system; one that some calls take has tag=."
-            )
-
 
 class ATTR_BASE(attrs.Attribute, metaclass=DeclarationType):
     """A base class that handles initalization in the attrs meta class scheme by ultimately createing an Instance"""
@@ -203,6 +200,8 @@ class ATTR_BASE(attrs.Attribute, metaclass=DeclarationType):
     active: bool
     #: what a problem asks for it by (``tag=``, `selection.own_tags`); none: it is in every problem
     tags: tuple = ()
+    #: the sides of the limit it gives, by ``min`` and ``max``, as they are written (`limits.sides`)
+    limits = MappingProxyType({})
 
     none_ok = False
 

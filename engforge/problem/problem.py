@@ -662,7 +662,9 @@ class Problem:
         """the Jacobian of `jacobian` on the open root `root`"""
         sesh = root.root
         system = self.system
-        outputs = {**sesh.problem_eq, **sesh.plan.problem_ineq, **sesh.plan.problem_objs}
+        # (a steady solve's equation of a state with limits is named by its rate: the rate's response)
+        rates = {name: getattr(ref.key, "rate", ref) for name, ref in sesh.problem_eq.items()}
+        outputs = {**rates, **sesh.plan.problem_limits, **sesh.plan.problem_objs}
         unknowns = sesh.plan.Xref
         chosen = lambda given, default: list(default) if given is None else names(given)
 

@@ -933,6 +933,13 @@ def _number(node):
     return None
 
 
+def _is_mask(node) -> bool:
+    """a node computes true or false: a comparison, or masks joined (``&``, ``|``) or turned (``~``)"""
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, (ast.BitAnd, ast.BitOr))
+    return isinstance(node, ast.Compare) or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert)
+
+
 def _as_number(value):
     """a value of the system as numpy computes with it"""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -949,9 +956,10 @@ class Expression:
     """a parsed expression: `paths` are what it reads (dotted names, in the order they appear),
     `functions` the functions it calls. `evaluate(read)` computes it, `read(path)` giving a number
     for a path of the system and a `Column` for a label's column (``read(path, keys)`` where a bracket
-    gives the column keys that select its runs: a loop's step, ``case``, ``nth``)."""
+    gives the column keys that select its runs: a loop's step, ``case``, ``nth``). `compares`: its value
+    is what a comparison gives, true or false (``a <= b``, ``(a > 1) & (b > 1)``)."""
 
-    __slots__ = ("text", "paths", "functions", "_run", "_keys")
+    __slots__ = ("text", "paths", "functions", "compares", "_run", "_keys")
 
     def __init__(self, text: str):
         self.text = text
@@ -963,6 +971,7 @@ class Expression:
             raise ExpressionError(f"{text!r} is not an expression: {error.msg}{_hint(text)}") from None
         paths, functions = [], set()
         self._run = self._build(tree.body, paths, functions)
+        self.compares = _is_mask(tree.body)
         self.paths = tuple(dict.fromkeys(paths))
         self.functions = frozenset(functions)
 
@@ -971,6 +980,7 @@ class Expression:
         """the expression that is one path (its names may be a member's key: ``cells.0.T``)"""
         self = cls.__new__(cls)
         self.text, self.paths, self.functions, self._keys = path, (path,), frozenset(), []
+        self.compares = False
         self._run = lambda read: _as_number(read(path))
         return self
 

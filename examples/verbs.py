@@ -38,9 +38,7 @@ class Cup(System):
 
     cool = Time.integrate("temp", "dtemp")
 
-    kv = Solver.declare_var("k", tag="fit,best")
-    kv.add_var_constraint(1e-4, "min")
-    kv.add_var_constraint(1.0, "max")
+    kv = Solver.declare_var("k", min=1e-4, max=1.0, tag="fit,best")
     read = Solver.con_eq("miss", 0.0, tag="fit")
     best = Solver.objective("miss_sq", kind="min", tag="best")
 
@@ -71,9 +69,7 @@ class Kitchen(System):
     t_late: float = field(default=10.0)
     temp_late: float = field(default=56.0)
 
-    rv = Solver.declare_var("room", tag="room")
-    rv.add_var_constraint(0.0, "min")
-    rv.add_var_constraint(60.0, "max")
+    rv = Solver.declare_var("room", min=0.0, max=60.0, tag="room")
     late = Solver.con_eq("late_miss", 0.0, tag="room")
 
     @Solver.procedure(tag="room")

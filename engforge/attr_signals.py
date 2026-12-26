@@ -82,6 +82,13 @@ class Signal(ATTR_BASE):
         :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
             problem"""
         assert mode in VALID_MODES, f"invalid mode: {mode}"
+        for end, path in (("target", target), ("source", source)):
+            # (a source that keeps its `trace.Trace` is what a march is given at its call: `Trace.source`)
+            if not isinstance(path, str) and not hasattr(path, "trace"):
+                raise TypeError(
+                    f"Signal.define: {end}={path!r}: a signal copies a field or a property to a field, each "
+                    f"named by its path; a value to compute is a system_property"
+                )
 
         # Create A New Signals Class
         new_name = f"Signal_{mode}_{source}_to_{target}".replace(" ", "")

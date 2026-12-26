@@ -1,15 +1,14 @@
-"""solver defines a SolverMixin for use by System.
-
-Additionally the Solver attribute is defined to add complex behavior to a system as well as add constraints and transient integration.
-"""
+"""What a problem solves for, as a class declares it (`Solver`): its unknowns, the equations and the
+objectives they are solved for, the limits kept (`engforge.limits`); and the code run in every evaluation
+(`Solver.procedure`)."""
 
 import inspect
 import typing
 
 from engforge.attributes import ATTR_BASE, AttributeInstance, takes_keywords
-from engforge.expressions import is_path, parse as parse_expression, reference
+from engforge.limits import given, locate, margin, read, sides
 from engforge.selection import own_tags
-from engforge.system_reference import Ref, maybe_ref
+from engforge.system_reference import Ref
 from engforge.properties import *
 from engforge.properties import _as_paths
 
@@ -29,22 +28,25 @@ class AttrSolverLog(LoggingMixin):
 log = AttrSolverLog()
 
 
-ref_type = typing.Union[str, system_property, callable, float, int]
+ref_type = typing.Union[str, typing.Callable, float, int]
+#: the reference an instance keeps of what each kind of declaration is read by
+_REFERENCE = {"var": "var", "limit": "what", "eq": "const_f", "obj": "obj"}
 
 
-# Solver minimizes residual by changing vars
 class SolverInstance(AttributeInstance):
-    """A decoupled signal instance to perform operations on a system instance"""
+    """a `Solver` declaration on one object: the references of what it names"""
 
     system: "System"
     solver: "Solver"
 
-    # compiled info
-    obj: "Ref"
+    # what it reads and writes, by what it declares (None: it goes through an empty slot)
     var: "Ref"
+    what: "Ref"
     lhs: "Ref"
     rhs: "Ref"
-    const_f: "Ref"
+    const_f: "Ref"  # an equation: its left side less its right
+    obj_ref: "Ref"  # an objective: what it names
+    obj: "Ref"  # and its value
 
     _active: bool
 
@@ -55,63 +57,36 @@ class SolverInstance(AttributeInstance):
         self.compile(**kw)
 
     def compile(self, **kwargs):
-        """establishes the references for the solver to use directly"""
-        from engforge.problem.graph import graph
-
-        def locate(path):
-            # a path, or an expression of the declaring object's paths (`RSS(p1, p2, config.y)`)
-            if isinstance(path, str) and not is_path(path):
-                return reference(self.system, path)
-            return graph.locate(self.system, path)
-
-        if self.solver.slvtype == "var":
-            self.var = locate(self.solver.var)
-            self.system.debug(f"solving with indpendent: {self.var}")
-
-        elif self.solver.slvtype in ["ineq", "eq"]:
-            self.lhs = locate(self.solver.lhs)
-
-            if hasattr(self.solver, "rhs") and (
-                isinstance(self.solver.rhs, str) or callable(self.solver.rhs)
-            ):
-                self.rhs = locate(self.solver.rhs)
-            elif hasattr(self.solver, "rhs") and self.solver.rhs is not None:
-                # raise Exception(f"bad rhs: {self.solver.rhs}")
-                self.rhs = self.solver.rhs
-
-            m = " = " if self.solver.slvtype == "eq" else " >= "
-            self.system.debug(f"solving {self.lhs}{m}{getattr(self, 'rhs', None)}")
-
-            declared_rhs = isinstance(self.solver.rhs, str) or callable(self.solver.rhs)
-            if self.lhs is None or (declared_rhs and self.rhs is None):
-                # a side reaches into an empty slot: nothing to evaluate until it is filled
-                self.const_f = None
-                return
-
-            if hasattr(self, "rhs") and self.rhs is not None:
-                fun = lambda sys, prob: maybe_ref(
-                    self.lhs, SolverInstance, sys=sys, prob=prob
-                ) - maybe_ref(self.rhs, SolverInstance, sys=sys, prob=prob)
-                fun.__name__ = f"{self.lhs}_{self.rhs}_{self.solver.slvtype}"
-                objfunc = Ref(self.system, fun)
-            else:
-                objfunc = self.lhs
-
-            if log.log_level <= 6:
-                self.system.debug(f"const defined: {objfunc}|{self.solver}")
-
-            self.const_f = objfunc
-
-        elif self.solver.slvtype == "obj":
-            self.obj_ref = locate(self.solver.obj)
-            if self.obj_ref is None:
-                self.obj = None  # it reaches into an empty slot
-                return
+        """finds what the declaration names on its system, as it holds its parts now"""
+        decl, system = self.solver, self.system
+        if decl.slvtype == "var":
+            self.var = locate(system, decl.var)
+        elif decl.slvtype == "limit":
+            self.what = locate(system, decl.what)
+        elif decl.slvtype == "eq":
+            self.lhs, self.rhs = lhs, rhs = locate(system, decl.lhs), locate(system, decl.rhs)
+            self.const_f = None
+            if lhs is not None and rhs is not None:
+                self.const_f = self._value(f"{lhs}_{rhs}_eq", lambda sys, prob: read(lhs, prob) - read(rhs, prob))
+        elif decl.slvtype == "obj":
             # (maximizing is done by the evaluator: drivers._evaluator)
-            fun = lambda sys, prob: maybe_ref(self.obj_ref, SolverInstance, sys=sys, prob=prob)
-            fun.__name__ = f"obj_{self.solver.obj}_{self.solver.kind}"
-            self.obj = Ref(self.system, fun)
-            self.system.debug(f"solving with obj: {self.obj}")
+            self.obj_ref = what = locate(system, decl.obj)
+            self.obj = None
+            if what is not None:
+                self.obj = self._value(f"obj_{decl.obj}_{decl.kind}", lambda sys, prob: read(what, prob))
+
+    def _value(self, name, fn) -> Ref:
+        """the reference on its system that computes `fn` (system, problem), called `name`"""
+        fn.__name__ = name
+        return Ref(self.system, fn)
+
+    def within(self, side) -> Ref:
+        """the reference that computes how far what a limit names is inside it on `side` (below zero: past
+        it), None where either goes through an empty slot"""
+        what, limit = self.what, self.limits[side]
+        if what is None or limit is None:
+            return None
+        return self._value(f"{self.solver.name}_{side}", margin(what, side, limit))
 
     @property
     def slvtype(self):
@@ -125,29 +100,23 @@ class SolverInstance(AttributeInstance):
         return super().get_alias(pre)
 
     def as_ref_dict(self):
-        out = {"var": None, "eq": None, "ineq": None, "obj": None}
-
-        if self.solver.slvtype == "var":
-            out["var"] = self.var
-        elif self.solver.slvtype == "obj":
-            out["obj"] = self.obj
-        elif self.solver.slvtype == "eq":
-            out["eq"] = self.const_f
-        elif self.solver.slvtype == "ineq":
-            out["ineq"] = self.const_f
-
-        return out
+        """``{what it declares: its reference}``: an unknown's field, an equation's difference, an
+        objective's value, what a limit names"""
+        kind = self.solver.slvtype
+        return {kind: getattr(self, _REFERENCE[kind])}
 
 
 class Solver(ATTR_BASE):
-    """solver creates subclasses per solver balance"""
+    """what a class declares for a problem to solve: an unknown (`declare_var`), an equation (`con_eq`), a
+    limit (`limit`), an objective (`objective`), and a procedure (`procedure`)"""
 
-    obj: typing.Union[system_property, callable] = None
-    var: str = None
-    rhs: ref_type = None
-    lhs: ref_type = None
+    #: what it declares: ``var``, ``eq``, ``limit`` or ``obj``; and what of its object it names
     slvtype: str
-    constraints: dict
+    var: str = None
+    what: ref_type = None
+    lhs: ref_type = None
+    rhs: ref_type = None
+    obj: ref_type = None
 
     # policy when a declared var/ref resolves into an empty (None) slot:
     # "warn" (once per problem), "error" (raise at establishment), or "skip"
@@ -159,8 +128,8 @@ class Solver(ATTR_BASE):
 
     @classmethod
     def class_validate(cls, instance, **kwargs):
-        """an unknown must be an int or float field, the sides of an equation or a limit and an
-        objective fields or properties, through what the object being built holds
+        """an unknown must be an int or float field; what an equation, a limit and an objective name, and
+        what a side of a limit reads, fields or properties, through what the object being built holds
         (graph.check_declaration)"""
         from engforge.problem.graph import graph
 
@@ -220,16 +189,18 @@ class Solver(ATTR_BASE):
 
     @classmethod
     @takes_keywords
-    def declare_var(cls, var: str, *, tag=None, active=True, on_missing="warn"):
-        """
-        Defines a solver variable for optimization in the class, constraints defined on this solver will correspond to the limits of that variable
-        :param var: The var attribute for the solver variable.
+    def declare_var(cls, var: str, *, min=None, max=None, tag=None, active=True, on_missing="warn"):
+        """an unknown: the number field at the path `var`, which a solve moves
+
+        :param min: a solve keeps it at or above it (`engforge.limits`). A number is a bound given to the
+            optimizer; a path or an expression of paths (``"0.5*room"``) and a function (system, problem)
+            are read at each x, as an inequality. It goes with the unknown: a limit that is there only
+            when asked for is declared by itself (``Solver.limit("d", max=2.0, tag="small")``)
+        :param max: a solve keeps it at or below it
         :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
             problem
-        :param on_missing: policy when `var` points into an empty (None) slot:
-            "warn" (default, one warning per problem), "error" (raise at
-            problem establishment), or "skip" (drop the var silently).
-        :return: The setup class for the solver variable.
+        :param on_missing: when `var` goes through an empty slot: "warn" (one warning per problem), "error"
+            (refused as the problem is built), or "skip" (left out without a word)
         """
         assert "," not in var, f"var cannot have commas: {var}"
 
@@ -244,44 +215,39 @@ class Solver(ATTR_BASE):
             var=var,
             slvtype="var",
             on_missing=on_missing,
-            constraints=[],
+            limits=sides(f"Solver.declare_var({var!r})", min=min, max=max),
             tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
 
     @staticmethod
-    def _read(*values):
-        """a side or an objective given as a string is a path or an expression of paths: one that
-        cannot be read (its grammar, a function not registered) fails where it is declared"""
-        for value in values:
-            if isinstance(value, str):
-                parse_expression(value)
+    def _named(value, at):
+        """what a declaration names of its system (`limits.given`): a number names nothing (TypeError)"""
+        value = given(value, at)
+        if isinstance(value, (int, float)):
+            raise TypeError(f"{at}: {value!r} is a number: give a value of the system, by its path")
+        return value
 
     @classmethod
     @takes_keywords
-    def objective(cls, obj: str, *, kind="min", tag=None, active=True):
-        """
-        Defines a solver variable for optimization in the class, constraints defined on this solver will correspond to the limits of that variable
+    def objective(cls, obj: ref_type, *, kind="min", tag=None, active=True):
+        """what a solve makes as small as it can (``kind="max"``: as large)
 
-        :param obj: what is minimized (or maximized): a path, or an expression of paths
-            (``"RSS(p1, p2, config.y)"``, engforge.expressions)
+        :param obj: a path, an expression of paths (``"RSS(p1, p2, config.y)"``, engforge.expressions) or a
+            function (system, problem)
         :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
             problem
-        :vara kind: the kind of optimization, either min or max
-        :return: The setup class for the solver variable.
         """
-        assert kind in ("min", "max")
-        cls._read(obj)
+        assert kind in ("min", "max"), f"an objective's kind is 'min' or 'max', got {kind!r}"
 
         new_name = f"Solver_obj_{obj}_{kind}".replace(".", "_")
         new_dict = dict(
             name=new_name,
             active=active,
-            obj=obj,
+            obj=cls._named(obj, "Solver.objective"),
             slvtype="obj",
             kind=kind,
-            constraints=[],
             tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
@@ -289,74 +255,65 @@ class Solver(ATTR_BASE):
 
     @classmethod
     @takes_keywords
-    def constraint_equality(
-        cls, lhs: "system_property", rhs: "system_property" = 0, *, tag=None, active=True
-    ):
-        """Defines an equality constraint based on a required lhs of equation, and an optional rhs, the difference of which will be driven to zero. A side is a path, an expression of paths (``"SUM(a, b)"``), a number or a function."""
-        cls._read(lhs, rhs)
+    def con_eq(cls, lhs: ref_type, rhs: ref_type = 0, *, tag=None, active=True):
+        """an equation: `lhs` equals `rhs` where a solve answers
 
-        # Create A New Signals Class
+        :param lhs: a path, an expression of paths (``"SUM(a, b)"``), a number or a function (system, problem)
+        :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
+            problem
+        """
         new_name = f"Solver_coneq_{lhs}_{rhs}".replace(".", "_")
         new_dict = dict(
             name=new_name,
             active=active,
-            lhs=lhs,
-            rhs=rhs,
+            lhs=given(lhs, "Solver.con_eq", "lhs"),
+            rhs=given(rhs, "Solver.con_eq", "rhs"),
             slvtype="eq",
-            constraints=[],
             tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
-
-    con_eq = constraint_equality
 
     @classmethod
     @takes_keywords
-    def constraint_inequality(cls, lhs: ref_type, rhs: ref_type = 0, *, tag=None, active=True):
-        """Defines an inequality constraint: lhs >= rhs. A side is a path, an expression of paths, a
-        number or a function."""
-        cls._read(lhs, rhs)
+    def limit(cls, what: ref_type, *, min=None, max=None, tag=None, active=True):
+        """a limit of a value: `what` is kept at or above ``min``, at or below ``max`` (`engforge.limits`).
+        On a field the problem moves (an unknown it solves for, a state it marches, by any name its signals
+        give it) it is one more limit of that: a number is a bound, and the tightest holds. On any other
+        value it is an inequality of a solve, read at each x; a march without a solver does not read it.
 
-        # Create A New Signals Class
-        new_name = f"Solver_conineq_{lhs}_{rhs}".replace(".", "_")
+        :param what: a path, an expression of paths (``"a / b"``) or a function (system, problem)
+        :param min: a number, a path or an expression of paths, or a function (system, problem)
+        :param tag: the names a problem asks for it by (``solve(tags=...)``); without one it is in every
+            problem. Its sides go by its name and theirs (``strong.max``)
+        """
+        at = f"Solver.limit({what!r})"
+        by = given(what, "Solver.limit")
+        if isinstance(by, (int, float)):
+            other = next(((s, v) for s, v in (("min", max), ("max", min)) if isinstance(v, str)), None)
+            fix = f": Solver.limit({other[1]!r}, {other[0]}={by!r})" if other else ""
+            raise TypeError(f"{at}: what is limited is a value of the system, and {by!r} is a number{fix}")
+        limits = sides(at, min=min, max=max)
+        if not limits:
+            raise TypeError(
+                f"{at}: say which side: Solver.limit({what!r}, max=...) keeps it at or below, min=... at or above"
+            )
+        new_name = f"Solver_limit_{what}".replace(".", "_")
         new_dict = dict(
             name=new_name,
             active=active,
-            lhs=lhs,
-            rhs=rhs,
-            slvtype="ineq",
-            constraints=[],
+            what=by,
+            slvtype="limit",
+            limits=limits,
             tags=own_tags(tag),
             default_options=cls.default_options.copy(),
         )
         return cls._setup_cls(new_name, new_dict)
 
-    con_ineq = constraint_inequality
-
-    # what a declaration names (an unknown is an int or float field; an equation's sides, a limit
-    # and an objective name fields or properties) is checked when the object is built
-    # (class_validate) and when a problem starts (engforge.problem.graph.ProblemGraph.verify)
+    # what a declaration names is checked when the object is built (class_validate) and when a problem
+    # starts (engforge.problem.graph.ProblemGraph.verify)
 
     @classmethod
     def create_instance(cls, system: "System") -> SolverInstance:
         cls.class_validate(instance=system)
         return SolverInstance(cls, system)
-
-    @classmethod
-    @takes_keywords
-    def add_var_constraint(cls, value, kind="min", *, tag=None, active=True):
-        """a limit of the unknown: a problem that solves for it keeps it at or above its ``min``, at or
-        below its ``max``. A number is a bound the optimizer is given; a function, f(system, problem), is
-        read at each evaluation, the system up to date (`settle.pre_execute`), as an inequality.
-
-        It is declared in the class body, after the unknown: a built one takes no other. It goes with its
-        unknown: a problem that has the unknown has its limits, one with a tag where it asks for it.
-
-        :param kind: "min" or "max"
-        :param value: a number, or a function of the unknown's system and the problem, f(system, problem)
-        :param tag: the names a problem asks for this bound by; ``active=False``: it is there only where
-            ``tags=`` gives its path (``x.min``)
-        """
-        assert getattr(cls, "slvtype", None) == "var", "a limit is added to an unknown (Solver.declare_var)"
-        cls._add_limit(value, kind, tag, active)

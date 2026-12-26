@@ -9,7 +9,6 @@
    Home page <self>
    Examples <_autosummary/examples>
    Tutorials <tutorials>
-   Tests <_autosummary/test>
    API reference <_autosummary/engforge>
 
 Welcome to engforge's documentation!

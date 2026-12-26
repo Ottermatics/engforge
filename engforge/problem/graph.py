@@ -103,6 +103,7 @@ Unknown = namedtuple("Unknown", "reason")
 _ROLE_KIND = {
     "signal target": "write", "signal source": "read", "unknown": "write", "lhs": "read",
     "rhs": "read", "objective": "read", "integrated state": "write", "rate": "read",
+    "limited": "read", "min": "read", "max": "read",
 }
 _WRITES_PROPERTY = "names a property; a procedure writes fields and slots"
 
@@ -240,11 +241,20 @@ def member_type(cls):
     return member if isinstance(member, type) else None
 
 
-def _paths_in(text) -> tuple:
-    """the paths a declaration's string names: itself, or those of its expression"""
+def _read_by(decl, name, role, given):
+    """the rows (`ClassSchema._rows`) of the values the declaration `decl` reads as `role`: the path it is
+    given, or those of its expression (a number or a function names none)"""
     from engforge.expressions import parse
 
-    return parse(text).paths
+    if isinstance(given, str):
+        for path in parse(given).paths:
+            yield decl, name, role, path, "value"
+
+
+def _sides_read(decl, name):
+    """the rows of what the sides of the limit `decl` gives read"""
+    for side, given in decl.limits.items():
+        yield from _read_by(decl, name, side, given)
 
 
 class ClassSchema:
@@ -258,10 +268,13 @@ class ClassSchema:
         typed = lambda name: {
             n: a if isinstance(a, type) else a.type for n, a in get(name)().items()
         }
-        # name -> attrs.Attribute (input_fields also lists the classes defined in the class body)
+        # name -> attrs.Attribute (input_fields also lists the classes defined in the class body), and the tag
+        # of its objects: a path may name it
         self.fields = {
             n: a for n, a in get("input_fields")().items() if isinstance(a, attrs.Attribute)
         }
+        if attrs.has(cls) and "tag" in attrs.fields_dict(cls):
+            self.fields["tag"] = attrs.fields_dict(cls)["tag"]
         # name -> type of the fields that are not inputs: typed by no class (Optional[float], ...)
         self.not_inputs = {
             n: a.type
@@ -362,19 +375,14 @@ class ClassSchema:
         for name, slv in self.solvers.items():
             if slv.slvtype == "var":
                 yield slv, name, "unknown", slv.var, "number"
-            elif slv.slvtype in ("eq", "ineq"):
-                for side in ("lhs", "rhs"):
-                    path = getattr(slv, side, None)
-                    if isinstance(path, str):  # a number or a function needs no lookup
-                        for one in _paths_in(path):
-                            yield slv, name, side, one, "value"
-            elif slv.slvtype == "obj" and isinstance(slv.obj, str):
-                for one in _paths_in(slv.obj):
-                    yield slv, name, "objective", one, "value"
+            for role, given in (("lhs", slv.lhs), ("rhs", slv.rhs), ("objective", slv.obj), ("limited", slv.what)):
+                yield from _read_by(slv, name, role, given)
+            yield from _sides_read(slv, name)
         for name, trn in self.integrators.items():
             yield trn, name, "integrated state", trn.var, "number"
             if isinstance(trn.rate, str):
                 yield trn, name, "rate", trn.rate, "rate"
+            yield from _sides_read(trn, name)
 
     def __repr__(self):
         lines = [f"ClassSchema[{self.cls.__name__}]"]
@@ -385,7 +393,7 @@ class ClassSchema:
         for n, sig in self.signals.items():
             lines.append(f"  signal      {n}: {sig.target} <- {sig.source} ({sig.mode})")
         for decl, role, path, _ in self.declarations():
-            if role in ("unknown", "lhs", "rhs", "objective", "integrated state", "rate"):
+            if not role.startswith("signal"):
                 lines.append(f"  {role:<11} {decl}: {path}")
         for n, (tags, mode) in self.procedures.items():
             lines.append(f"  procedure   {n}() ({mode})")
@@ -1121,14 +1129,14 @@ class ProblemGraph:
             if not self.G.in_degree(tag):
                 self.G.remove_node(tag)
         sch = self.schema(cls)
-        kinds = {"var": "unknown", "eq": "equation", "ineq": "limit", "obj": "objective"}
+        kinds = {"var": "unknown", "eq": "equation", "limit": "limit", "obj": "objective"}
         for name, sig in sch.signals.items():
             self._declare(cls, name, "signal", sig.tags, mode=sig.mode)
         for name, slv in sch.solvers.items():
             self._declare(cls, name, kinds[slv.slvtype], slv.tags)
         for name, trn in sch.integrators.items():
             axis = getattr(trn.axis, "name", None)
-            self._declare(cls, name, "integrator", trn.tags, mode=trn.mode, axis=axis)
+            self._declare(cls, name, "integrator", trn.tags, axis=axis)
         for name, (tags, mode) in sch.procedures.items():
             self._declare(cls, name, "procedure", tags, mode=mode)
 
@@ -1310,7 +1318,8 @@ class ProblemGraph:
     def _unit_lines(self, obj, rows, building=False):
         """unit mismatches on the declared couplings in `rows` (``(name, role, path, wants)``),
         pairing the ends of each declaration by role: a signal's source against each target, an
-        equation's single-path sides, and an integrator's state against ``[rate]·[axis unit]``.
+        equation's single-path sides, what a limit is of against its single-path sides, and an
+        integrator's state against ``[rate]·[axis unit]``.
         Checked only where BOTH ends declare a unit, so an un-annotated model is never touched
         (inert by default). A multi-path equation or objective side is left unchecked here (its
         ``+``/``*`` structure is not known from the paths alone). Units compare after the
@@ -1352,6 +1361,15 @@ class ProblemGraph:
                         f"{cls.__name__}.{name}: {lhs[0]!r} [{lu}] and {rhs[0]!r} [{ru}] have "
                         f"different units"
                     )
+            of = next((roles[r] for r in ("limited", "unknown", "integrated state") if r in roles), ())
+            for side in ("min", "max"):
+                if len(of) == 1 and len(roles.get(side, ())) == 1:
+                    ou, su = unit_of(of[0]), unit_of(roles[side][0])
+                    if ou is not None and su is not None and not U.same(ou, su):
+                        lines.append(
+                            f"{cls.__name__}.{name}: {of[0]!r} [{ou}] and its {side} {roles[side][0]!r} "
+                            f"[{su}] have different units"
+                        )
             state, rate = roles.get("integrated state"), roles.get("rate")
             if state and rate:
                 vu, ru = unit_of(state[0]), unit_of(rate[0])

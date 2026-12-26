@@ -1,5 +1,5 @@
-"""What a problem asks for of what its system declares: ``tag=`` where something is declared, ``tags=`` at a
-verb.
+"""What a problem asks for of what its system declares: ``tag=`` where something is declared or on a component,
+``tags=`` at a verb.
 
 One rule for every kind of thing (`Selection.takes`): what has no tag is in every problem; what has one is
 in the problems that ask for it. A call without ``tags=`` asks for ``default``.
@@ -7,7 +7,8 @@ in the problems that ask for it. A call without ``tags=`` asks for ``default``.
 An entry of ``tags=`` is one of these, and a ``*`` in it is any text (`matcher`):
 
 - a tag, everything that carries it (``design``), or all of it inside one part (``turb.design``);
-- a path, the one thing there (``turb.A_t``; its limit ``turb.A_t.min``; the part ``turb``);
+- a path, the one thing there (``turb.A_t``; the part ``turb``; one side of a limit by the limit's path and
+  the side, ``turb.strong.max``, each of which may be a pattern: ``*.max``);
 - a kind, every one of it (`KINDS`).
 
 ``!entry`` leaves out what `entry` names, whatever else asks for it (a part with everything in it);
@@ -101,10 +102,17 @@ def _around(path) -> list:
     return out
 
 
-def names_it(entry, path, tags=(), kind=None) -> bool:
-    """whether an entry of ``tags=`` (without its ``!``) names the thing at `path`"""
-    matches = matcher(entry)
-    return any(matches(name) for name in _called(path, tuple(tags), kind))
+def names_it(entry, path, tags=(), kind=None, side=None) -> bool:
+    """whether an entry of ``tags=`` (without its ``!``) names the thing at `path`; of the limit there, its
+    side `side` (``max``), by the limit's path and the side with a dot between them (``*x`` names no max), by
+    its tags or as one of its kind"""
+    called = _called(path, tuple(tags), kind)
+    if side is not None:
+        head, _, tail = entry.rpartition(".")
+        if head and matcher(tail)(side) and matcher(head)(path):
+            return True
+        called = called[1:]
+    return any(map(matcher(entry), called))
 
 
 class Selection:
@@ -127,7 +135,7 @@ class Selection:
         return (self.take, self.leave, self.brought)
 
     def bringing(self, parts) -> "Selection":
-        """this selection with the parts at the paths `parts`, whatever their slots' tags"""
+        """this selection with the parts at the paths `parts`, whatever their tags"""
         out = Selection(())
         out.take, out.leave, out.brought = self.take, self.leave, frozenset(parts)
         return out
@@ -144,17 +152,17 @@ class Selection:
     def __repr__(self):
         return f"Selection({str(self)!r})"
 
-    def leaves(self, path, tags=(), kind=None):
-        """the exclusion that names the thing at `path`, or what holds it, as it was written (``!entry``);
-        None where none does"""
+    def leaves(self, path, tags=(), kind=None, side=None):
+        """the exclusion that names the thing at `path` (its side `side`: `names_it`), or what holds it, as it
+        was written (``!entry``); None where none does"""
         for e in self.leave:
-            if names_it(e, path, tags, kind) or any(map(matcher(e), _around(path))):
+            if names_it(e, path, tags, kind, side) or any(map(matcher(e), _around(path))):
                 return f"!{e}"
         return None
 
-    def asks(self, path, tags=(), kind=None) -> bool:
-        """whether an entry names the thing at `path`"""
-        return any(names_it(e, path, tags, kind) for e in self.take)
+    def asks(self, path, tags=(), kind=None, side=None) -> bool:
+        """whether an entry names the thing at `path` (its side `side`)"""
+        return any(names_it(e, path, tags, kind, side) for e in self.take)
 
     def takes(self, path, tags=(), kind=None, active=True) -> bool:
         """whether the problem has the thing at `path`, of the kind `kind`, that carries `tags`: not where
@@ -167,8 +175,9 @@ class Selection:
         return not tags or self.asks(path, tags, kind)
 
     def holds(self, path, tags=()) -> bool:
-        """whether the problem has the part at `path`, whose slot carries `tags`: as it has any other thing
-        (`takes`), and where an entry names something in it by the part's name (``turb.A_t``, ``turb.*``)"""
+        """whether the problem has the part at `path`, that carries `tags` (its slot's and its own): as it has
+        any other thing (`takes`), and where an entry names something in it by the part's name (``turb.A_t``,
+        ``turb.*``)"""
         if self.takes(path, tags, "parts"):
             return True
         if self.leaves(path, tags, "parts"):

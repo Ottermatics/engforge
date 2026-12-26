@@ -1,5 +1,6 @@
-from engforge.attributes import ATTR_BASE, AttributeInstance, takes_keywords
+from engforge.attributes import ATTR_BASE, AttributeInstance
 from engforge.dims import Dim
+from engforge.limits import given, sides
 from engforge.selection import own_tags
 
 
@@ -52,39 +53,23 @@ class Integrator(ATTR_BASE):
 
     #: the table a problem files integrators under ("time.var", "time.rate"), whatever their axis
     family = "time"
-    mode: str
     var: str
     rate: str
-    #: the axis the integrator marches along (`Time` unless another is given)
-    axis = None
-    constraints: list
+    axis: Dim  #: what it marches along
     instance_class = IntegratorInstance
 
     @classmethod
-    def integrate(
-        cls,
-        var: str,
-        rate: "system_property",
-        mode: str = "euler",
-        active=True,
-        tag=None,
-        axis=None,
-    ):
-        """Defines an ODE like integrator: `var` changes along `axis` (default `Time`) at `rate`.
-
-        Input should be of strings to look up the particular property or field
-        """
-        # Create A New Signals Class
-        new_name = f"TRANSIENT_{mode}_{var}_{rate}".replace(".", "_")
-        # new_name = new_name
+    def along(cls, axis, var, rate, *, min=None, max=None, tag=None, active=True):
+        """the integrator of `var` along `axis` at `rate` (`engforge.dims.Dim.integrate`)"""
+        at = f"{axis.name}.integrate({var!r})"
+        new_name = f"TRANSIENT_{var}_{rate}".replace(".", "_")
         new_dict = dict(
-            mode=mode,
             name=new_name,
             var=var,
-            rate=rate,
+            rate=given(rate, at, "rate"),
             active=active,
-            axis=axis if axis is not None else Time,
-            constraints=[],
+            axis=axis,
+            limits=sides(at, min=min, max=max),
             tags=own_tags(tag),
         )
         return cls._setup_cls(new_name, new_dict)
@@ -96,23 +81,6 @@ class Integrator(ATTR_BASE):
         from engforge.problem.graph import graph
 
         graph.check_declaration(instance, cls)
-
-    @classmethod
-    @takes_keywords
-    def add_var_constraint(cls, value, kind="min", *, tag=None, active=True):
-        """a limit of the integrated state: a march holds the state within its limits. Its rate is 0
-        where the state is at or past its min and the rate is negative, or at or past its max and the
-        rate is positive, and the state is written into its field within them
-        (`problem.drivers.integral_rate`). It goes with its state: a problem that has the state has its
-        limits, one with a tag where it asks for it. It is declared in the class body, after its
-        integrator: a built one takes no other.
-
-        :param value: a number, or a function of the integrator's system, f(system)
-        :param kind: "min" or "max"
-        :param tag: the names a problem asks for this limit by; ``active=False``: it is there only where
-            ``tags=`` gives its path (``x.min``)
-        """
-        cls._add_limit(value, kind, tag, active)
 
 
 #: the time axis, in seconds: `Time.integrate(var, rate)` declares an integrator in time
